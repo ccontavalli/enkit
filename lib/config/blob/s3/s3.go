@@ -17,6 +17,7 @@ import (
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/ccontavalli/enkit/lib/config/blob"
 )
 
@@ -198,6 +199,41 @@ func (s *Store) List() ([]blob.Descriptor, error) {
 		}
 	}
 	return out, nil
+}
+
+func statFromHead(out *s3.HeadObjectOutput) (blob.Stat, error) {
+	stat := blob.Stat{}
+	if out == nil {
+		return stat, fmt.Errorf("missing head object response")
+	}
+	if out.ContentLength != nil {
+		stat.Size = *out.ContentLength
+	}
+	if out.LastModified != nil {
+		stat.LastModified = *out.LastModified
+	}
+	if out.ChecksumCRC64NVME != nil && *out.ChecksumCRC64NVME != "" {
+		stat.Checksum = *out.ChecksumCRC64NVME
+		stat.ChecksumAlgorithm = "crc64nvme"
+	}
+	if stat.Checksum == "" {
+		return blob.Stat{}, fmt.Errorf("object has no backend checksum metadata")
+	}
+	return stat, nil
+}
+
+func (s *Store) Stat(desc blob.Descriptor) (blob.Stat, error) {
+	ctx := context.Background()
+	key := s.objectKey(desc.Key())
+	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket:       aws.String(s.bucket),
+		Key:          aws.String(key),
+		ChecksumMode: types.ChecksumModeEnabled,
+	})
+	if err != nil {
+		return blob.Stat{}, err
+	}
+	return statFromHead(head)
 }
 
 func (s *Store) DownloadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*url.URL, error) {

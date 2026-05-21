@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,16 @@ func TestCodecStoreList(t *testing.T) {
 	list, err := wrapped.List()
 	require.NoError(t, err)
 	assert.Equal(t, []Descriptor{Key("one"), Key("two")}, list)
+}
+
+func TestCodecStoreStat(t *testing.T) {
+	store := &testBlobStore{}
+	wrapped := WrapCodecStore(store, testCodec{})
+
+	stat, err := wrapped.Stat(Key("file"))
+	require.NoError(t, err)
+	assert.Equal(t, Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, stat)
+	assert.Equal(t, "e-file", store.lastKey)
 }
 
 func TestCodecStoreURL(t *testing.T) {
@@ -57,6 +68,11 @@ type testBlobStore struct {
 }
 
 func (t *testBlobStore) List() ([]Descriptor, error) { return t.list, nil }
+
+func (t *testBlobStore) Stat(desc Descriptor) (Stat, error) {
+	t.lastKey = desc.Key()
+	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
+}
 
 func (t *testBlobStore) DownloadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
 	t.lastKey = desc.Key()

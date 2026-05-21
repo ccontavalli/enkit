@@ -1,8 +1,12 @@
 package blob
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
+	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/khttp/protocol"
@@ -20,6 +25,52 @@ import (
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/stretchr/testify/assert"
 )
+
+type storeOnlyMetadata struct {
+	values map[string][]byte
+}
+
+func (m *storeOnlyMetadata) Read(_ StreamLoader, key string, meta interface{}) error {
+	if m.values == nil {
+		return os.ErrNotExist
+	}
+	state, ok := m.values[key]
+	if !ok {
+		return os.ErrNotExist
+	}
+	if meta == nil {
+		return nil
+	}
+	return json.Unmarshal(state, meta)
+}
+
+func (m *storeOnlyMetadata) Write(_ StreamLoader, key string, meta interface{}) error {
+	state, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	if m.values == nil {
+		m.values = map[string][]byte{}
+	}
+	m.values[key] = state
+	return nil
+}
+
+func (m *storeOnlyMetadata) Delete(_ StreamLoader, key string) error {
+	if m.values != nil {
+		delete(m.values, key)
+	}
+	return nil
+}
+
+type failingDeleteLoader struct {
+	StreamLoader
+	err error
+}
+
+func (l *failingDeleteLoader) Delete(string) error {
+	return l.err
+}
 
 func TestServeStoreUploadDownload(t *testing.T) {
 	dir := t.TempDir()
@@ -36,11 +87,12 @@ func TestServeStoreUploadDownload(t *testing.T) {
 		return
 	}
 
-	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadataStore(InlineMetadata{}))
-	assert.NoError(t, err, "NewServeStore")
+	store, err := BuildServeStore(loader, baseURL, WithPrefix("/blobs/"), WithMetadata(InlineMetadata{}))
+	assert.NoError(t, err, "BuildServeStore")
 	if err != nil {
 		return
 	}
+	assert.NoError(t, store.Register(mux.HandleFunc), "Register")
 
 	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
@@ -76,6 +128,440 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "override.bin", "unexpected override content-disposition")
 }
 
+func TestServeStoreStatHashesPayload(t *testing.T) {
+	dir := t.TempDir()
+	loader, err := directory.OpenDir(dir)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadata(InlineMetadata{}))
+	assert.NoError(t, err, "NewServeStore")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+
+	stat, err := store.Stat(Key("item"))
+	assert.NoError(t, err, "Stat")
+	if err != nil {
+		return
+	}
+
+	sum := sha256.Sum256([]byte("hello world"))
+	assert.Equal(t, int64(len("hello world")), stat.Size)
+	assert.False(t, stat.LastModified.IsZero())
+	assert.Equal(t, Stat{
+		Size:              int64(len("hello world")),
+		LastModified:      stat.LastModified,
+		Checksum:          base64.StdEncoding.EncodeToString(sum[:]),
+		ChecksumAlgorithm: "sha256",
+	}, stat)
+}
+
+func TestServeStoreListShowsBlobKeys(t *testing.T) {
+	dir := t.TempDir()
+	loader, err := directory.OpenDir(dir)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadata(InlineMetadata{}))
+	assert.NoError(t, err, "NewServeStore")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+
+	list, err := store.List()
+	assert.NoError(t, err)
+	assert.Equal(t, []Descriptor{Key("item")}, list)
+}
+
+func TestServeStoreWithStoreOnlyMetadata(t *testing.T) {
+	dir := t.TempDir()
+	loader, err := directory.OpenDir(dir)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	meta := &storeOnlyMetadata{}
+	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadata(meta))
+	assert.NoError(t, err, "NewServeStore")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+
+	raw, err := os.ReadFile(dir + "/item")
+	assert.NoError(t, err)
+	assert.Equal(t, "hello world", string(raw))
+
+	stat, err := store.Stat(Key("item"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256([]byte("hello world"))
+	assert.Equal(t, Stat{
+		Size:              int64(len("hello world")),
+		LastModified:      stat.LastModified,
+		Checksum:          base64.StdEncoding.EncodeToString(sum[:]),
+		ChecksumAlgorithm: "sha256",
+	}, stat)
+	assert.False(t, stat.LastModified.IsZero())
+
+	downloadURL, err := store.DownloadURL(Key("item"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	resp := fetch(t, downloadURL.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status)
+	assert.Equal(t, "text/plain", resp.headers.Get("Content-Type"))
+	assert.Contains(t, resp.headers.Get("Content-Disposition"), "item.txt")
+	assert.Equal(t, "hello world", string(resp.body))
+}
+
+func TestServeWorkspaceWithStoreOnlyMetadata(t *testing.T) {
+	raw := memory.NewMarshal()
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	meta := &storeOnlyMetadata{}
+	ws, err := BuildServeWorkspace(
+		WrapLoaderWorkspace(raw),
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithMetadata(meta),
+	)
+	assert.NoError(t, err, "BuildServeWorkspace")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, ws.Register(mux.HandleFunc), "Register")
+
+	store, err := ws.Open("profiles", "one")
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"))
+
+	stat, err := store.Stat(Key("avatar"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	assert.Equal(t, int64(len("one")), stat.Size)
+	assert.False(t, stat.LastModified.IsZero())
+
+	downloadURL, err := store.DownloadURL(Key("avatar"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	resp := fetch(t, downloadURL.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status)
+	assert.Equal(t, "one", string(resp.body))
+	assert.Equal(t, "text/plain", resp.headers.Get("Content-Type"))
+	assert.Contains(t, resp.headers.Get("Content-Disposition"), "one.txt")
+}
+
+func TestServeWorkspaceSupportsDynamicNamespaces(t *testing.T) {
+	raw := memory.NewMarshal()
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	ws, err := NewServeWorkspace(
+		WrapLoaderWorkspace(raw),
+		mux.HandleFunc,
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithMetadata(InlineMetadata{}),
+	)
+	assert.NoError(t, err, "NewServeWorkspace")
+	if err != nil {
+		return
+	}
+
+	profileA, err := ws.Open("profiles", "one")
+	assert.NoError(t, err, "Open profile one")
+	if err != nil {
+		return
+	}
+	profileB, err := ws.Open("profiles", "two")
+	assert.NoError(t, err, "Open profile two")
+	if err != nil {
+		return
+	}
+
+	uploadA, err := profileA.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL one")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadA, "one"), "upload one")
+
+	uploadB, err := profileB.UploadURL(Key("avatar"), WithFilename("two.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL two")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadB, "two"), "upload two")
+
+	downloadA, err := profileA.DownloadURL(Key("avatar"))
+	assert.NoError(t, err, "DownloadURL one")
+	if err != nil {
+		return
+	}
+	resp := fetch(t, downloadA.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status, "unexpected status one")
+	assert.Equal(t, "one", string(resp.body), "unexpected body one")
+	assert.Contains(t, resp.headers.Get("Content-Disposition"), "one.txt", "unexpected disposition one")
+
+	downloadB, err := profileB.DownloadURL(Key("avatar"))
+	assert.NoError(t, err, "DownloadURL two")
+	if err != nil {
+		return
+	}
+	resp = fetch(t, downloadB.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status, "unexpected status two")
+	assert.Equal(t, "two", string(resp.body), "unexpected body two")
+	assert.Contains(t, resp.headers.Get("Content-Disposition"), "two.txt", "unexpected disposition two")
+}
+
+func TestServeWorkspaceTokenCodecRejectsNamespaceTampering(t *testing.T) {
+	raw := memory.NewMarshal()
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	codec, err := NewTokenCodec(WithTokenRand(rand.New(rand.NewSource(26))))
+	assert.NoError(t, err, "NewTokenCodec")
+	if err != nil {
+		return
+	}
+
+	ws, err := NewServeWorkspace(
+		WrapLoaderWorkspace(raw),
+		mux.HandleFunc,
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithMetadata(InlineMetadata{}),
+		WithCodec(codec),
+	)
+	assert.NoError(t, err, "NewServeWorkspace")
+	if err != nil {
+		return
+	}
+
+	store, err := ws.Open("profiles", "one")
+	assert.NoError(t, err, "Open profile one")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"), "upload")
+
+	downloadURL, err := store.DownloadURL(Key("avatar"))
+	assert.NoError(t, err, "DownloadURL")
+	if err != nil {
+		return
+	}
+
+	tamperedURL := *downloadURL
+	tamperedURL.Path = strings.Replace(downloadURL.Path, "/one/", "/two/", 1)
+
+	resp := fetch(t, tamperedURL.String(), nil)
+	assert.Equal(t, http.StatusBadRequest, resp.status, "unexpected status")
+	assert.NotEmpty(t, string(resp.body), "unexpected empty error")
+}
+
+func TestServeWorkspaceCloseLeavesOpenedStoresUsableButHandlersFailClosed(t *testing.T) {
+	raw := memory.NewMarshal()
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	ws, err := NewServeWorkspace(
+		WrapLoaderWorkspace(raw),
+		mux.HandleFunc,
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithMetadata(InlineMetadata{}),
+	)
+	assert.NoError(t, err, "NewServeWorkspace")
+	if err != nil {
+		return
+	}
+
+	store, err := ws.Open("profiles", "one")
+	assert.NoError(t, err, "Open profile one")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"), "upload")
+
+	downloadURL, err := store.DownloadURL(Key("avatar"))
+	assert.NoError(t, err, "DownloadURL")
+	if err != nil {
+		return
+	}
+
+	assert.NoError(t, ws.Close(), "Close")
+
+	list, err := store.List()
+	assert.NoError(t, err)
+	assert.Len(t, list, 1)
+
+	stat, err := store.Stat(Key("avatar"))
+	assert.NoError(t, err)
+	assert.Equal(t, int64(3), stat.Size)
+
+	_, err = ws.Open("profiles", "two")
+	assert.ErrorIs(t, err, fs.ErrClosed)
+
+	resp := fetch(t, downloadURL.String(), nil)
+	assert.Equal(t, http.StatusInternalServerError, resp.status, "unexpected status")
+	assert.Contains(t, string(resp.body), fs.ErrClosed.Error(), "unexpected handler error")
+
+	assert.NoError(t, store.Delete(Key("avatar")))
+	assert.NoError(t, store.Close())
+}
+
+func TestServeStoreDeleteKeepsSidecarMetadataWhenPayloadDeleteFails(t *testing.T) {
+	raw := memory.Open()
+	loader := &failingDeleteLoader{
+		StreamLoader: raw,
+		err:          fmt.Errorf("delete failed"),
+	}
+	mux := http.NewServeMux()
+
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	meta := &storeOnlyMetadata{}
+	store, err := NewServeStore(
+		loader,
+		mux.HandleFunc,
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithMetadata(meta),
+	)
+	assert.NoError(t, err, "NewServeStore")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"), "upload")
+
+	err = store.Delete(Key("avatar"))
+	assert.EqualError(t, err, "delete failed")
+	_, ok := meta.values["avatar"]
+	assert.True(t, ok, "sidecar metadata should remain when payload delete fails")
+
+	stat, err := store.Stat(Key("avatar"))
+	assert.NoError(t, err)
+	assert.Equal(t, int64(len("one")), stat.Size)
+
+	downloadURL, err := store.DownloadURL(Key("avatar"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	resp := fetch(t, downloadURL.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status)
+	assert.Equal(t, "one", string(resp.body))
+	assert.Equal(t, "text/plain", resp.headers.Get("Content-Type"))
+	assert.Contains(t, resp.headers.Get("Content-Disposition"), "one.txt")
+}
+
 func TestServeStoreTokenCodecIgnoresUnsignedQueryOverrides(t *testing.T) {
 	dir := t.TempDir()
 	loader, err := directory.OpenDir(dir)
@@ -103,7 +589,7 @@ func TestServeStoreTokenCodecIgnoresUnsignedQueryOverrides(t *testing.T) {
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadataStore(InlineMetadata{}),
+		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -164,7 +650,7 @@ func TestServeStoreTokenCodecRejectsMissingTokenWithUnsignedQueryOverrides(t *te
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadataStore(InlineMetadata{}),
+		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -222,7 +708,7 @@ func TestServeStoreTokenParamsCodecBindsClearPathKey(t *testing.T) {
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadataStore(InlineMetadata{}),
+		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -244,11 +730,81 @@ func TestServeStoreTokenParamsCodecBindsClearPathKey(t *testing.T) {
 	}
 
 	tamperedURL := *downloadURL
-	tamperedURL.Path = "/blobs/download/other"
+	tamperedURL.Path = "/blobs/other"
 
 	resp := fetch(t, tamperedURL.String(), nil)
 	assert.Equal(t, http.StatusBadRequest, resp.status, "unexpected status")
 	assert.NotEmpty(t, string(resp.body), "unexpected empty error")
+}
+
+func TestServeStoreTokenCodecBindsTransferOperation(t *testing.T) {
+	dir := t.TempDir()
+	loader, err := directory.OpenDir(dir)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+
+	mux := http.NewServeMux()
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err, "StartURL")
+	if err != nil {
+		return
+	}
+
+	rng := rand.New(rand.NewSource(27))
+	codec, err := NewTokenCodec(WithTokenRand(rng))
+	assert.NoError(t, err, "NewTokenCodec")
+	if err != nil {
+		return
+	}
+
+	store, err := NewServeStore(
+		loader,
+		mux.HandleFunc,
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithMetadata(InlineMetadata{}),
+		WithCodec(codec),
+	)
+	assert.NoError(t, err, "NewServeStore")
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	assert.NoError(t, err, "UploadURL")
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+
+	downloadURL, err := store.DownloadURL(Key("item"))
+	assert.NoError(t, err, "DownloadURL")
+	if err != nil {
+		return
+	}
+
+	var status int
+	err = protocol.Do(http.MethodPut, downloadURL.String(), func(url string, resp *http.Response, err error) error {
+		if err != nil {
+			return err
+		}
+		status = resp.StatusCode
+		return nil
+	}, protocol.WithContent(strings.NewReader("bad payload")))
+	assert.NoError(t, err, "PUT read URL")
+	assert.Equal(t, http.StatusBadRequest, status)
+
+	err = protocol.Do(http.MethodGet, uploadURL.String(), func(url string, resp *http.Response, err error) error {
+		if err != nil {
+			return err
+		}
+		status = resp.StatusCode
+		return nil
+	})
+	assert.NoError(t, err, "GET write URL")
+	assert.Equal(t, http.StatusBadRequest, status)
 }
 
 func TestServeStoreTokenParamsCodecRejectsMissingToken(t *testing.T) {
@@ -278,7 +834,7 @@ func TestServeStoreTokenParamsCodecRejectsMissingToken(t *testing.T) {
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadataStore(InlineMetadata{}),
+		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -342,7 +898,7 @@ func ExampleServeStore() {
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadataStore(InlineMetadata{}),
+		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	// No output: example is for documentation.
@@ -392,7 +948,7 @@ func ExampleServeStore_stableNonce() {
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadataStore(InlineMetadata{}),
+		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	// No output: example is for documentation.

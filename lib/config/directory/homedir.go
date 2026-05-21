@@ -173,6 +173,10 @@ func (w *atomicFileWriter) Write(p []byte) (int, error) {
 	return w.file.Write(p)
 }
 
+func (w *atomicFileWriter) Seek(offset int64, whence int) (int64, error) {
+	return w.file.Seek(offset, whence)
+}
+
 func (w *atomicFileWriter) Close() error {
 	if err := w.file.Close(); err != nil {
 		w.root.Remove(w.tmpName)

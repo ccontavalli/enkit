@@ -3,6 +3,7 @@ package blob
 import (
 	"io"
 	"net/url"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 )
@@ -42,6 +43,13 @@ type StreamWorkspace interface {
 type Store interface {
 	List() ([]Descriptor, error)
 
+	// Stat returns blob metadata without reading blob payload bytes.
+	//
+	// Checksum and ChecksumAlgorithm report the checksum metadata the backend
+	// computed and stored for the object. Stat must not depend on the client
+	// having provided a checksum and must not read blob payload bytes.
+	Stat(desc Descriptor) (Stat, error)
+
 	// DownloadURL returns a URL to download the blob content.
 	DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error)
 
@@ -57,6 +65,17 @@ type Store interface {
 	Close() error
 }
 
+// Stat describes backend-observed blob metadata.
+//
+// Checksum and ChecksumAlgorithm always come from checksum metadata the backend
+// computed and stored for the object. Stat must not read blob payload bytes.
+type Stat struct {
+	Size              int64
+	LastModified      time.Time
+	Checksum          string
+	ChecksumAlgorithm string
+}
+
 // StreamLoader provides streaming access to a backend.
 type StreamLoader interface {
 	List(mods ...config.ListModifier) ([]string, error)
@@ -67,6 +86,11 @@ type StreamLoader interface {
 	Reader(name string) (io.ReadCloser, error)
 
 	// Writer returns a stream writer for a blob key.
+	//
+	// Newly written data must not become visible through Reader, List, or any
+	// backend-specific stat/file-info path until the returned writer has been
+	// closed successfully. After Close succeeds, the new object should become
+	// atomically visible.
 	Writer(name string) (io.WriteCloser, error)
 
 	// Delete removes a blob.

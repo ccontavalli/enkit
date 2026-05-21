@@ -155,6 +155,10 @@ func (s *prefixedStore) List() ([]Descriptor, error) {
 	return out, nil
 }
 
+func (s *prefixedStore) Stat(desc Descriptor) (Stat, error) {
+	return s.store.Stat(Key(s.prefix + desc.Key()))
+}
+
 func (s *prefixedStore) DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
 	return s.store.DownloadURL(Key(s.prefix+desc.Key()), opts...)
 }

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"io"
+	"io/fs"
 	"os"
 	"sort"
 	"testing"
@@ -64,4 +65,13 @@ func TestLoaderStreamIO(t *testing.T) {
 	payload, err := io.ReadAll(reader)
 	assert.NoError(t, err)
 	assert.Equal(t, []byte("streamed"), payload)
+
+	statter, ok := reader.(interface{ Stat() (fs.FileInfo, error) })
+	assert.True(t, ok)
+	if ok {
+		info, err := statter.Stat()
+		assert.NoError(t, err)
+		assert.Equal(t, int64(len("streamed")), info.Size())
+		assert.False(t, info.ModTime().IsZero())
+	}
 }

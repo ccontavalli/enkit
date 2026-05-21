@@ -77,6 +77,14 @@ func (s *CodecStore) List() ([]Descriptor, error) {
 	return out, nil
 }
 
+func (s *CodecStore) Stat(desc Descriptor) (Stat, error) {
+	key, err := s.codec.Encode(desc.Key())
+	if err != nil {
+		return Stat{}, err
+	}
+	return s.store.Stat(Key(key))
+}
+
 func (s *CodecStore) DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
 	key, err := s.codec.Encode(desc.Key())
 	if err != nil {

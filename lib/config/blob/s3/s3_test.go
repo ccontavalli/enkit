@@ -2,7 +2,10 @@ package s3
 
 import (
 	"testing"
+	"time"
 
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/ccontavalli/enkit/lib/config/blob"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -39,4 +42,28 @@ func TestFromFlags(t *testing.T) {
 	assert.Equal(t, "prefix/", opts.prefix)
 	assert.Equal(t, "https://s3.example.com", opts.endpoint)
 	assert.True(t, opts.pathStyle)
+}
+
+func TestStatFromHeadUsesBackendChecksum(t *testing.T) {
+	checksum := "abc123"
+	size := int64(42)
+	modified := time.Unix(123, 0)
+	stat, err := statFromHead(&awss3.HeadObjectOutput{
+		ChecksumCRC64NVME: &checksum,
+		ContentLength:     &size,
+		LastModified:      &modified,
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, blob.Stat{Size: size, LastModified: modified, Checksum: checksum, ChecksumAlgorithm: "crc64nvme"}, stat)
+}
+
+func TestStatFromHeadRequiresChecksum(t *testing.T) {
+	_, err := statFromHead(&awss3.HeadObjectOutput{})
+	assert.EqualError(t, err, "object has no backend checksum metadata")
+}
+
+func TestStatFromHeadRejectsClientProvidedChecksumKinds(t *testing.T) {
+	checksum := "sha256value"
+	_, err := statFromHead(&awss3.HeadObjectOutput{ChecksumSHA256: &checksum})
+	assert.EqualError(t, err, "object has no backend checksum metadata")
 }

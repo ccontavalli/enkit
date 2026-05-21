@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/memory"
@@ -22,14 +23,20 @@ var _ StreamLoader = (*prefixedStreamLoader)(nil)
 var _ config.Loader = (*prefixedStreamLoader)(nil)
 
 type workspaceTestStore struct {
-	list       []Descriptor
-	lastURLKey string
-	lastDelKey string
-	closeErr   error
-	closeCount int
+	list        []Descriptor
+	lastURLKey  string
+	lastStatKey string
+	lastDelKey  string
+	closeErr    error
+	closeCount  int
 }
 
 func (t *workspaceTestStore) List() ([]Descriptor, error) { return t.list, nil }
+
+func (t *workspaceTestStore) Stat(desc Descriptor) (Stat, error) {
+	t.lastStatKey = desc.Key()
+	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
+}
 
 func (t *workspaceTestStore) DownloadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
 	t.lastURLKey = desc.Key()
@@ -73,12 +80,17 @@ func (loaderOnlyWorkspace) ParsePath(path string) (config.ParsedPath, error) {
 func (loaderOnlyWorkspace) Close() error { return nil }
 
 type scopeOpenStore struct {
-	closeErr   error
-	closeCount int
-	lastURLKey string
+	closeErr    error
+	closeCount  int
+	lastURLKey  string
+	lastStatKey string
 }
 
 func (s *scopeOpenStore) List() ([]Descriptor, error) { return nil, nil }
+func (s *scopeOpenStore) Stat(desc Descriptor) (Stat, error) {
+	s.lastStatKey = desc.Key()
+	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
+}
 func (s *scopeOpenStore) DownloadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
 	s.lastURLKey = desc.Key()
 	return &url.URL{Path: "/" + desc.Key()}, nil
@@ -130,6 +142,11 @@ func TestWorkspacePrefixesStoreKeys(t *testing.T) {
 	_, err = store.DownloadURL(Key("avatar"))
 	require.NoError(t, err)
 	assert.Equal(t, "profiles/1234/avatar", root.lastURLKey)
+
+	stat, err := store.Stat(Key("avatar"))
+	require.NoError(t, err)
+	assert.Equal(t, Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, stat)
+	assert.Equal(t, "profiles/1234/avatar", root.lastStatKey)
 
 	err = store.Delete(Key("docs/resume"))
 	require.NoError(t, err)

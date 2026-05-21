@@ -7,6 +7,7 @@ go_library(
         "codec_store.go",
         "metadata.go",
         "scope.go",
+        "stat.go",
         "serve.go",
         "url_codec.go",
         "workspace.go",

@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 )
@@ -17,12 +20,17 @@ import (
 // Data is stored in memory only and is lost on process exit.
 type Loader struct {
 	mu   sync.RWMutex
-	data map[string][]byte
+	data map[string]entry
+}
+
+type entry struct {
+	data    []byte
+	modTime time.Time
 }
 
 // Open returns a new in-memory loader.
 func Open() *Loader {
-	return &Loader{data: make(map[string][]byte)}
+	return &Loader{data: make(map[string]entry)}
 }
 
 // List returns the stored keys in sorted order.
@@ -45,18 +53,21 @@ func (m *Loader) List(mods ...config.ListModifier) ([]string, error) {
 func (m *Loader) Read(name string) ([]byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	data, ok := m.data[name]
+	entry, ok := m.data[name]
 	if !ok {
 		return nil, os.ErrNotExist
 	}
-	return append([]byte(nil), data...), nil
+	return append([]byte(nil), entry.data...), nil
 }
 
 // Write stores a copy of the data.
 func (m *Loader) Write(name string, data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.data[name] = append([]byte(nil), data...)
+	m.data[name] = entry{
+		data:    append([]byte(nil), data...),
+		modTime: time.Now(),
+	}
 	return nil
 }
 
@@ -77,11 +88,21 @@ func (m *Loader) Close() error {
 
 // Reader returns a seekable reader for the stored data.
 func (m *Loader) Reader(name string) (io.ReadCloser, error) {
-	data, err := m.Read(name)
-	if err != nil {
-		return nil, err
+	m.mu.RLock()
+	entry, ok := m.data[name]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, os.ErrNotExist
 	}
-	return &readSeekerCloser{Reader: bytes.NewReader(data)}, nil
+	data := append([]byte(nil), entry.data...)
+	return &readSeekerCloser{
+		Reader: bytes.NewReader(data),
+		info: memoryFileInfo{
+			name:    filepath.Base(name),
+			size:    int64(len(data)),
+			modTime: entry.modTime,
+		},
+	}, nil
 }
 
 // Writer returns a write-closer that stores the written data on close.
@@ -91,30 +112,81 @@ func (m *Loader) Writer(name string) (io.WriteCloser, error) {
 
 type readSeekerCloser struct {
 	*bytes.Reader
+	info memoryFileInfo
 }
 
 func (r *readSeekerCloser) Close() error {
 	return nil
 }
 
+func (r *readSeekerCloser) Stat() (fs.FileInfo, error) {
+	return r.info, nil
+}
+
+type memoryFileInfo struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func (m memoryFileInfo) Name() string       { return m.name }
+func (m memoryFileInfo) Size() int64        { return m.size }
+func (m memoryFileInfo) Mode() fs.FileMode  { return 0o600 }
+func (m memoryFileInfo) ModTime() time.Time { return m.modTime }
+func (m memoryFileInfo) IsDir() bool        { return false }
+func (m memoryFileInfo) Sys() interface{}   { return nil }
+
 type memoryWriter struct {
 	loader *Loader
 	key    string
-	buf    bytes.Buffer
+	data   []byte
+	offset int64
 }
 
 func (w *memoryWriter) Write(p []byte) (int, error) {
 	if w.loader == nil {
 		return 0, fmt.Errorf("writer already closed")
 	}
-	return w.buf.Write(p)
+	end := int(w.offset) + len(p)
+	if end > len(w.data) {
+		grown := make([]byte, end)
+		copy(grown, w.data)
+		w.data = grown
+	}
+	copy(w.data[int(w.offset):end], p)
+	w.offset += int64(len(p))
+	return len(p), nil
+}
+
+func (w *memoryWriter) Seek(offset int64, whence int) (int64, error) {
+	if w.loader == nil {
+		return 0, fmt.Errorf("writer already closed")
+	}
+	var base int64
+	switch whence {
+	case io.SeekStart:
+		base = 0
+	case io.SeekCurrent:
+		base = w.offset
+	case io.SeekEnd:
+		base = int64(len(w.data))
+	default:
+		return 0, fmt.Errorf("unsupported seek mode: %d", whence)
+	}
+	next := base + offset
+	if next < 0 {
+		return 0, fmt.Errorf("negative seek offset")
+	}
+	w.offset = next
+	return next, nil
 }
 
 func (w *memoryWriter) Close() error {
 	if w.loader == nil {
 		return nil
 	}
-	w.loader.Write(w.key, w.buf.Bytes())
+	w.loader.Write(w.key, w.data)
 	w.loader = nil
+	w.data = nil
 	return nil
 }
