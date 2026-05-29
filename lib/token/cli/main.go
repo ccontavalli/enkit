@@ -146,6 +146,47 @@ func CreateAsymmetric(rng *rand.Rand) *cobra.Command {
 	return cmd
 }
 
+func CreateStream(rng *rand.Rand) *cobra.Command {
+	_ = rng
+	cmd := &cobra.Command{
+		Use:   "stream",
+		Short: "Commands to deal with streaming encryption keysets",
+	}
+	generate := &cobra.Command{
+		Use:   "generate",
+		Short: "Generates a streaming encryption keyset",
+		Args:  cobra.NoArgs,
+	}
+
+	options := struct {
+		KeyFile  string
+		Template string
+	}{
+		Template: string(token.DefaultStreamKeyTemplate()),
+	}
+
+	generate.Flags().StringVarP(&options.KeyFile, "key-file", "k", "", "Path where to store the keyset")
+	generate.Flags().StringVar(&options.Template, "template", options.Template, "Streaming key template to use")
+
+	generate.RunE = func(cmd *cobra.Command, args []string) error {
+		keyset, err := token.GenerateStreamingKeyset(token.StreamKeyTemplate(options.Template))
+		if err != nil {
+			return err
+		}
+		if options.KeyFile != "" {
+			if err := ioutil.WriteFile(options.KeyFile, keyset, 0400); err != nil {
+				return fmt.Errorf("couldn't save streaming keyset: %w", err)
+			}
+			return nil
+		}
+		fmt.Printf("keyset: %x\n", keyset)
+		return nil
+	}
+
+	cmd.AddCommand(generate)
+	return cmd
+}
+
 func main() {
 	rng := rand.New(srand.Source)
 
@@ -157,6 +198,7 @@ func main() {
 	root.AddCommand(CreateSymmetric(rng))
 	root.AddCommand(CreateSigning(rng))
 	root.AddCommand(CreateAsymmetric(rng))
+	root.AddCommand(CreateStream(rng))
 
 	cobra.EnablePrefixMatching = true
 	kcobra.Run(root)

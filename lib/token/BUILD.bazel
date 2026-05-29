@@ -6,6 +6,7 @@ go_library(
         "asymmetric.go",
         "flags.go",
         "multi.go",
+        "stream.go",
         "symmetric.go",
         "time.go",
         "token.go",
@@ -16,6 +17,11 @@ go_library(
         "//lib/config/marshal",
         "//lib/kflags",
         "//lib/multierror",
+        "@com_github_tink_crypto_tink_go_v2//insecurecleartextkeyset",
+        "@com_github_tink_crypto_tink_go_v2//keyset",
+        "@com_github_tink_crypto_tink_go_v2//proto/tink_go_proto",
+        "@com_github_tink_crypto_tink_go_v2//streamingaead",
+        "@com_github_tink_crypto_tink_go_v2//tink",
         "@org_golang_x_crypto//nacl/box",
         "@org_golang_x_crypto//nacl/sign",
     ],
@@ -26,6 +32,7 @@ go_test(
     srcs = [
         "asymmetric_test.go",
         "multi_test.go",
+        "stream_test.go",
         "symmetric_test.go",
         "time_test.go",
         "token_test.go",
@@ -34,5 +41,6 @@ go_test(
     deps = [
         "//lib/config/marshal",
         "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
     ],
 )

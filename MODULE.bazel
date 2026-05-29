@@ -263,6 +263,7 @@ use_repo(
     "com_github_spf13_cobra",
     "com_github_spf13_pflag",
     "com_github_stretchr_testify",
+    "com_github_tink_crypto_tink_go_v2",
     "com_github_tchap_zapext",
     "com_github_ulikunitz_xz",
     "com_github_valyala_bytebufferpool",
