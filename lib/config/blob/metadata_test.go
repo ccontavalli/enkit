@@ -2,35 +2,13 @@ package blob
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
-
-type trackingWriteCloser struct {
-	closed bool
-}
-
-func (w *trackingWriteCloser) Write(p []byte) (int, error) {
-	return len(p), nil
-}
-
-func (w *trackingWriteCloser) Close() error {
-	w.closed = true
-	return nil
-}
-
-type failingSeekWriteCloser struct {
-	trackingWriteCloser
-	err error
-}
-
-func (w *failingSeekWriteCloser) Seek(offset int64, whence int) (int64, error) {
-	return 0, w.err
-}
 
 func TestHeaderRoundTrip(t *testing.T) {
 	meta := Metadata{
@@ -104,19 +82,11 @@ func TestHeaderRoundTripOpaqueState(t *testing.T) {
 	assert.Equal(t, state, decoded, "state mismatch")
 }
 
-func TestInlineMetadataWrapWriterDoesNotCloseCallerWriterOnSetupFailure(t *testing.T) {
-	codec := InlineMetadata{}
-
-	notSeekable := &trackingWriteCloser{}
-	wrapped, err := codec.WrapWriter("key", notSeekable, struct{}{})
-	assert.Nil(t, wrapped)
-	assert.Error(t, err)
-	assert.False(t, notSeekable.closed)
-
-	seekErr := errors.New("seek failed")
-	seeking := &failingSeekWriteCloser{err: seekErr}
-	wrapped, err = codec.WrapWriter("key", seeking, struct{}{})
-	assert.Nil(t, wrapped)
-	assert.ErrorIs(t, err, seekErr)
-	assert.False(t, seeking.closed)
+func TestNilHeaderDecodesAsEmptyMetadata(t *testing.T) {
+	buf, err := encodeHeader(nil)
+	assert.NoError(t, err)
+	assert.Equal(t, uint32(0), binary.BigEndian.Uint32(buf[len(headerMagic)+4:headerFixedSize]))
+	raw, err := readHeaderRaw(bytes.NewReader(buf))
+	assert.NoError(t, err)
+	assert.Nil(t, raw)
 }

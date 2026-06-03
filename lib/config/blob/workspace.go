@@ -12,9 +12,8 @@ import (
 )
 
 type storeWorkspace struct {
-	mu     sync.Mutex
-	store  Store
-	closed bool
+	mu    sync.Mutex
+	store Store
 }
 
 // NewWorkspace wraps a flat blob store and exposes namespace-scoped opens by
@@ -30,11 +29,8 @@ func NewWorkspace(store Store) Workspace {
 func (w *storeWorkspace) Open(name string, namespace ...string) (Store, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
-		return nil, fs.ErrClosed
-	}
 	if w.store == nil {
-		return nil, fmt.Errorf("blob store is required")
+		return nil, fs.ErrClosed
 	}
 	prefix, err := scopePrefix(name, namespace...)
 	if err != nil {
@@ -46,7 +42,7 @@ func (w *storeWorkspace) Open(name string, namespace ...string) (Store, error) {
 func (w *storeWorkspace) Close() error {
 	w.mu.Lock()
 	store := w.store
-	w.closed = true
+	w.store = nil
 	w.mu.Unlock()
 	if store == nil {
 		return nil
@@ -57,7 +53,6 @@ func (w *storeWorkspace) Close() error {
 type streamWorkspace struct {
 	mu     sync.Mutex
 	loader StreamLoader
-	closed bool
 }
 
 // NewStreamWorkspace wraps a flat blob stream loader and exposes
@@ -73,11 +68,8 @@ func NewStreamWorkspace(loader StreamLoader) StreamWorkspace {
 func (w *streamWorkspace) Open(name string, namespace ...string) (StreamLoader, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
-		return nil, fs.ErrClosed
-	}
 	if w.loader == nil {
-		return nil, fmt.Errorf("blob stream loader is required")
+		return nil, fs.ErrClosed
 	}
 	prefix, err := scopePrefix(name, namespace...)
 	if err != nil {
@@ -89,7 +81,7 @@ func (w *streamWorkspace) Open(name string, namespace ...string) (StreamLoader, 
 func (w *streamWorkspace) Close() error {
 	w.mu.Lock()
 	loader := w.loader
-	w.closed = true
+	w.loader = nil
 	w.mu.Unlock()
 	if loader == nil {
 		return nil

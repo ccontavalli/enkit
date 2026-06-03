@@ -16,7 +16,8 @@ import (
 //
 //	mux := http.NewServeMux()
 //	baseURL, _ := url.Parse("https://example.com")
-//	blobStore, _ := blob.NewServeStore(streamLoader, mux.HandleFunc, baseURL, blob.WithPrefix("/blobs/"))
+//	layout, _ := blob.NewHeaderLayout(streamLoader, nil)
+//	blobStore, _ := blob.NewServeStore(layout, mux.HandleFunc, baseURL, blob.WithPrefix("/blobs/"))
 //
 // If you need to prevent tampering with keys or download parameters, use
 // URL codecs. For example, use TokenCodec with a symmetric token
@@ -36,6 +37,12 @@ type Workspace interface {
 // StreamWorkspace opens namespace-scoped blob stream loaders.
 type StreamWorkspace interface {
 	Open(name string, namespace ...string) (StreamLoader, error)
+	Close() error
+}
+
+// ObjectWorkspace opens namespace-scoped object layouts.
+type ObjectWorkspace interface {
+	Open(name string, namespace ...string) (ObjectLayout, error)
 	Close() error
 }
 
@@ -100,6 +107,98 @@ type StreamLoader interface {
 
 	// Close releases any resources owned by the loader.
 	Close() error
+}
+
+// ObjectLayout describes how a logical blob object is represented.
+type ObjectLayout interface {
+	List() ([]string, error)
+
+	// Reader opens a fully initialized object reader.
+	//
+	// Payload setup errors are returned from Reader, not from ObjectReader.Payload.
+	Reader(key string) (ObjectReader, error)
+
+	// Writer opens a fully initialized object writer.
+	//
+	// Payload setup errors are returned from Writer, not from ObjectWriter.Payload.
+	Writer(key string) (ObjectWriter, error)
+	Stat(key string) (Stat, error)
+	Delete(key string) error
+	Close() error
+}
+
+// ObjectReader reads one logical blob object.
+type ObjectReader interface {
+	// Payload returns the object payload stream.
+	//
+	// The returned reader is borrowed from the ObjectReader and remains valid until
+	// Close. The caller must not close the returned reader. Calling Payload more
+	// than once is invalid.
+	//
+	// If the layout can expose the payload as an io.ReadSeeker, Payload should
+	// return a reader implementing io.ReadSeeker so callers can support features
+	// such as range downloads. Callers may type-assert the returned reader to
+	// io.ReadSeeker; if the assertion succeeds, seeking is supported and uses
+	// payload-relative offsets. Stream and sidecar layouts preserve seekability
+	// from the underlying payload reader. Header layout preserves seekability
+	// by making seeks relative to the payload, not the physical object header.
+	// Payload transforms, such as streaming encryption, may remove seekability.
+	Payload() io.Reader
+
+	// Metadata unmarshals object metadata into metadata.
+	//
+	// Passing nil is unsupported. Layouts that do not support metadata return
+	// ErrMetadataUnsupported.
+	Metadata(metadata any) error
+
+	// Close releases any resources owned by the reader, including resources
+	// backing a payload reader returned by Payload.
+	Close() error
+}
+
+// ObjectWriter writes one logical blob object.
+type ObjectWriter interface {
+	// Payload returns the object payload stream.
+	//
+	// The returned writer is borrowed from the ObjectWriter and remains valid until
+	// Commit or Abort. The caller must not close the returned writer. Calling
+	// Payload more than once is invalid.
+	Payload() io.Writer
+
+	// Metadata stores object metadata for the pending write.
+	//
+	// Passing nil is unsupported. Layouts that do not support metadata return
+	// ErrMetadataUnsupported.
+	Metadata(metadata any) error
+
+	// Commit publishes the object.
+	//
+	// Commit closes/finalizes the payload stream. After Commit is called, the
+	// caller must not call Abort or use the writer again.
+	Commit() error
+
+	// Abort discards the pending object.
+	//
+	// Abort closes/discards the payload stream. After Abort is called, the caller
+	// must not call Commit or use the writer again.
+	Abort() error
+}
+
+// PayloadCodec wraps HeaderLayout payload streams without changing metadata
+// layout.
+//
+// Most payload transforms should wrap the StreamLoader before it is passed to a
+// layout. PayloadCodec exists for HeaderLayout's special case: keep the inline
+// metadata header cleartext while transforming only the payload bytes that
+// follow the header.
+//
+// On success, WrapWriter and WrapReader transfer ownership of the supplied
+// closer to the returned closer. Callers must close the returned object and
+// must not also close the original closer. On error, ownership is not
+// transferred and callers remain responsible for the original closer.
+type PayloadCodec interface {
+	WrapWriter(key string, w io.WriteCloser) (io.WriteCloser, error)
+	WrapReader(key string, r io.ReadCloser) (io.ReadCloser, error)
 }
 
 type transferOptions struct {

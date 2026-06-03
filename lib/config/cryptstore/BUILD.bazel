@@ -6,6 +6,9 @@ go_library(
         "cryptstore.go",
         "doc.go",
         "flags.go",
+        "list.go",
+        "payload_codec.go",
+        "stream_wrappers.go",
         "token_codec.go",
         "wrappers.go",
     ],
@@ -13,6 +16,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//lib/config",
+        "//lib/config/blob",
         "//lib/kflags",
         "//lib/token",
     ],
@@ -20,14 +24,19 @@ go_library(
 
 go_test(
     name = "cryptstore_test",
-    srcs = ["cryptstore_test.go"],
+    srcs = [
+        "cryptstore_test.go",
+        "stream_wrappers_test.go",
+    ],
     embed = [":cryptstore"],
     deps = [
         "//lib/config",
+        "//lib/config/blob",
         "//lib/config/directory",
         "//lib/config/marshal",
         "//lib/config/memory",
         "//lib/kflags",
+        "//lib/khttp/ktest",
         "//lib/token",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",

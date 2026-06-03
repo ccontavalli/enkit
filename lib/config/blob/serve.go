@@ -3,6 +3,7 @@ package blob
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -27,13 +28,13 @@ import (
 // - If you need deterministic URLs for caching, use a stable nonce, but be
 //   aware this is cryptographically weaker because it reveals repeats.
 //
-// Example: serve blob URLs with inline metadata.
+// Example: serve blob URLs with header metadata.
 //
 //    mux := http.NewServeMux()
 //    baseURL, _ := url.Parse("https://example.com")
-//    store, _ := blob.NewServeStore(loader, mux.HandleFunc, baseURL,
-//        blob.WithPrefix("/blobs/"),
-//        blob.WithMetadata(blob.InlineMetadata{}))
+//    layout, _ := blob.NewHeaderLayout(loader, nil)
+//    store, _ := blob.NewServeStore(layout, mux.HandleFunc, baseURL,
+//        blob.WithPrefix("/blobs/"))
 //
 //    // In a handler:
 //    url, _ := store.DownloadURL(blob.Key("report.pdf"),
@@ -48,35 +49,29 @@ const (
 )
 
 type ServeStore struct {
-	loader        StreamLoader
-	baseURL       *url.URL
-	prefix        string
-	metadataCodec MetadataCodec
-	metadataStore MetadataStore
-	codec         URLCodec
+	layout  ObjectLayout
+	baseURL *url.URL
+	prefix  string
+	codec   URLCodec
 }
 
 type ServeWorkspace struct {
-	mu            sync.RWMutex
-	stream        StreamWorkspace
-	baseURL       *url.URL
-	prefix        string
-	metadataCodec MetadataCodec
-	metadataStore MetadataStore
-	codec         URLCodec
+	mu        sync.RWMutex
+	workspace ObjectWorkspace
+	baseURL   *url.URL
+	prefix    string
+	codec     URLCodec
 }
 
 type ServeStoreOption func(*serveStoreOptions)
 
 type serveStoreOptions struct {
-	prefix        string
-	metadataCodec MetadataCodec
-	metadataStore MetadataStore
-	codec         URLCodec
-	err           error
+	prefix string
+	codec  URLCodec
+	err    error
 }
 
-type serveStoredState struct {
+type serveObjectMetadata struct {
 	Metadata Metadata `json:"metadata,omitempty"`
 	Stat     Stat     `json:"stat,omitempty"`
 }
@@ -88,57 +83,9 @@ const (
 	transferWrite transferOperation = "write"
 )
 
-func bindMetadata(loader StreamLoader, codec MetadataCodec, store MetadataStore) (MetadataCodec, MetadataStore) {
-	if codec == nil && store != nil {
-		codec = StoreMetadataToCodec{Loader: loader, Store: store}
-	}
-	if store == nil && codec != nil {
-		store = CodecMetadataToStore{Codec: codec}
-	}
-	return codec, store
-}
-
 func WithPrefix(prefix string) ServeStoreOption {
 	return func(o *serveStoreOptions) {
 		o.prefix = prefix
-	}
-}
-
-func WithMetadata(provider interface{}) ServeStoreOption {
-	return func(o *serveStoreOptions) {
-		if provider == nil {
-			o.err = fmt.Errorf("metadata provider is required")
-			return
-		}
-		codec, hasCodec := provider.(MetadataCodec)
-		store, hasStore := provider.(MetadataStore)
-		if !hasCodec && !hasStore {
-			o.err = fmt.Errorf("metadata provider %T implements neither blob.MetadataCodec nor blob.MetadataStore", provider)
-			return
-		}
-		if hasCodec {
-			o.metadataCodec = codec
-		}
-		if hasStore {
-			o.metadataStore = store
-		}
-	}
-}
-
-func WithMetadataCodec(codec MetadataCodec) ServeStoreOption {
-	return func(o *serveStoreOptions) {
-		o.metadataCodec = codec
-	}
-}
-
-func WithMetadataStore(store MetadataStore) ServeStoreOption {
-	return func(o *serveStoreOptions) {
-		o.metadataStore = store
-		if o.metadataCodec == nil {
-			if codec, ok := store.(MetadataCodec); ok {
-				o.metadataCodec = codec
-			}
-		}
 	}
 }
 
@@ -164,16 +111,13 @@ func resolveServeStoreOptions(mods ...ServeStoreOption) (serveStoreOptions, erro
 	if opts.codec == nil {
 		opts.codec = PlainCodec{}
 	}
-	if opts.metadataCodec == nil && opts.metadataStore == nil {
-		opts.metadataCodec = InlineMetadata{}
-	}
 	return opts, nil
 }
 
 // BuildServeStore constructs a ServeStore without registering any HTTP routes.
-func BuildServeStore(loader StreamLoader, baseURL *url.URL, mods ...ServeStoreOption) (*ServeStore, error) {
-	if loader == nil {
-		return nil, fmt.Errorf("stream loader is required")
+func BuildServeStore(layout ObjectLayout, baseURL *url.URL, mods ...ServeStoreOption) (*ServeStore, error) {
+	if layout == nil {
+		return nil, fmt.Errorf("object layout is required")
 	}
 	if baseURL == nil {
 		return nil, fmt.Errorf("base URL is required")
@@ -183,14 +127,11 @@ func BuildServeStore(loader StreamLoader, baseURL *url.URL, mods ...ServeStoreOp
 		return nil, err
 	}
 	prefix := normalizePrefix(opts.prefix)
-	metadataCodec, metadataStore := bindMetadata(loader, opts.metadataCodec, opts.metadataStore)
 	store := &ServeStore{
-		loader:        loader,
-		baseURL:       baseURL,
-		prefix:        prefix,
-		metadataCodec: metadataCodec,
-		metadataStore: metadataStore,
-		codec:         opts.codec,
+		layout:  layout,
+		baseURL: baseURL,
+		prefix:  prefix,
+		codec:   opts.codec,
 	}
 	return store, nil
 }
@@ -205,8 +146,8 @@ func (s *ServeStore) Register(register khttp.RegisterFunc) error {
 }
 
 // NewServeStore is a convenience wrapper around BuildServeStore + Register.
-func NewServeStore(loader StreamLoader, register khttp.RegisterFunc, baseURL *url.URL, mods ...ServeStoreOption) (*ServeStore, error) {
-	store, err := BuildServeStore(loader, baseURL, mods...)
+func NewServeStore(layout ObjectLayout, register khttp.RegisterFunc, baseURL *url.URL, mods ...ServeStoreOption) (*ServeStore, error) {
+	store, err := BuildServeStore(layout, baseURL, mods...)
 	if err != nil {
 		return nil, err
 	}
@@ -221,9 +162,9 @@ func NewServeStore(loader StreamLoader, register khttp.RegisterFunc, baseURL *ur
 //
 // Open returns namespace-scoped blob stores whose URLs route back through the
 // shared handlers registered by this workspace.
-func BuildServeWorkspace(stream StreamWorkspace, baseURL *url.URL, mods ...ServeStoreOption) (*ServeWorkspace, error) {
-	if stream == nil {
-		return nil, fmt.Errorf("stream workspace is required")
+func BuildServeWorkspace(workspace ObjectWorkspace, baseURL *url.URL, mods ...ServeStoreOption) (*ServeWorkspace, error) {
+	if workspace == nil {
+		return nil, fmt.Errorf("object workspace is required")
 	}
 	if baseURL == nil {
 		return nil, fmt.Errorf("base URL is required")
@@ -234,12 +175,10 @@ func BuildServeWorkspace(stream StreamWorkspace, baseURL *url.URL, mods ...Serve
 	}
 	prefix := normalizePrefix(opts.prefix)
 	ws := &ServeWorkspace{
-		stream:        stream,
-		baseURL:       baseURL,
-		prefix:        prefix,
-		metadataCodec: opts.metadataCodec,
-		metadataStore: opts.metadataStore,
-		codec:         opts.codec,
+		workspace: workspace,
+		baseURL:   baseURL,
+		prefix:    prefix,
+		codec:     opts.codec,
 	}
 	return ws, nil
 }
@@ -254,8 +193,8 @@ func (s *ServeWorkspace) Register(register khttp.RegisterFunc) error {
 }
 
 // NewServeWorkspace is a convenience wrapper around BuildServeWorkspace + Register.
-func NewServeWorkspace(stream StreamWorkspace, register khttp.RegisterFunc, baseURL *url.URL, mods ...ServeStoreOption) (*ServeWorkspace, error) {
-	ws, err := BuildServeWorkspace(stream, baseURL, mods...)
+func NewServeWorkspace(workspace ObjectWorkspace, register khttp.RegisterFunc, baseURL *url.URL, mods ...ServeStoreOption) (*ServeWorkspace, error) {
+	ws, err := BuildServeWorkspace(workspace, baseURL, mods...)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +219,7 @@ func normalizePrefix(prefix string) string {
 }
 
 func (s *ServeStore) List() ([]Descriptor, error) {
-	names, err := s.loader.List()
+	names, err := s.layout.List()
 	if err != nil {
 		return nil, err
 	}
@@ -292,14 +231,7 @@ func (s *ServeStore) List() ([]Descriptor, error) {
 }
 
 func (s *ServeStore) Stat(desc Descriptor) (Stat, error) {
-	if s.metadataStore == nil {
-		return Stat{}, ErrMetadataUnsupported
-	}
-	var state serveStoredState
-	if err := s.metadataStore.Read(s.loader, desc.Key(), &state); err != nil {
-		return Stat{}, err
-	}
-	return state.Stat, nil
+	return s.layout.Stat(desc.Key())
 }
 
 func (s *ServeStore) DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
@@ -311,19 +243,11 @@ func (s *ServeStore) UploadURL(desc Descriptor, opts ...TransferOption) (*url.UR
 }
 
 func (s *ServeStore) Delete(desc Descriptor) error {
-	if err := s.loader.Delete(desc.Key()); err != nil {
-		return err
-	}
-	if s.metadataStore != nil {
-		if err := s.metadataStore.Delete(s.loader, desc.Key()); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.layout.Delete(desc.Key())
 }
 
 func (s *ServeStore) Close() error {
-	return s.loader.Close()
+	return s.layout.Close()
 }
 
 func (s *ServeWorkspace) Open(name string, namespace ...string) (Store, error) {
@@ -331,34 +255,32 @@ func (s *ServeWorkspace) Open(name string, namespace ...string) (Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	loader, err := s.openStream(name, namespace...)
+	layout, err := s.openLayout(name, namespace...)
 	if err != nil {
 		return nil, err
 	}
 	return BuildServeStore(
-		loader,
+		layout,
 		s.baseURL,
 		WithPrefix(prefix),
-		WithMetadataCodec(s.metadataCodec),
-		WithMetadataStore(s.metadataStore),
 		WithCodec(s.codec),
 	)
 }
 
 func (s *ServeWorkspace) Close() error {
 	s.mu.Lock()
-	if s.stream == nil {
+	if s.workspace == nil {
 		s.mu.Unlock()
 		return nil
 	}
-	stream := s.stream
-	s.stream = nil
+	workspace := s.workspace
+	s.workspace = nil
 	s.mu.Unlock()
-	return stream.Close()
+	return workspace.Close()
 }
 
 func (s *ServeStore) handleDownloadFromKey(key string, overrides transferOptions, w http.ResponseWriter, r *http.Request) {
-	reader, err := s.loader.Reader(key)
+	reader, err := s.layout.Reader(key)
 	if err != nil {
 		if os.IsNotExist(err) {
 			http.Error(w, err.Error(), http.StatusNotFound)
@@ -367,15 +289,14 @@ func (s *ServeStore) handleDownloadFromKey(key string, overrides transferOptions
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	defer reader.Close()
 
-	state := serveStoredState{}
-	data, err := s.metadataCodec.WrapReader(key, reader, &state)
-	if err != nil {
-		_ = reader.Close()
+	state := serveObjectMetadata{}
+	if err := reader.Metadata(&state); err != nil && !missingObjectMetadata(err) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	defer data.Close()
+	data := reader.Payload()
 
 	if overrides.Filename != "" {
 		state.Metadata.Filename = overrides.Filename
@@ -403,46 +324,48 @@ func (s *ServeStore) handleDownloadFromKey(key string, overrides transferOptions
 }
 
 func (s *ServeStore) handleUploadToKey(key string, queryOpts transferOptions, w http.ResponseWriter, r *http.Request) {
-	writer, err := s.loader.Writer(key)
+	writer, err := s.layout.Writer(key)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	abortPending := true
+	defer func() {
+		if abortPending {
+			_ = writer.Abort()
+		}
+	}()
+
+	payload := writer.Payload()
+
+	size, checksum, err := copyAndHash(payload, r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	state := &serveStoredState{Metadata: uploadMetadata(queryOpts, r)}
-	wrapped, err := s.metadataCodec.WrapWriter(key, writer, state)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	size, checksum, err := copyAndHash(wrapped, r.Body)
-	if err != nil {
-		_ = wrapped.Close()
-		_ = s.loader.Delete(key)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
+	state := &serveObjectMetadata{Metadata: uploadMetadata(queryOpts, r)}
 	state.Stat = Stat{
 		Size:              size,
 		LastModified:      time.Now(),
 		Checksum:          checksum,
 		ChecksumAlgorithm: statChecksumAlgorithm,
 	}
-	if err := s.metadataCodec.CommitWriter(key, wrapped, state); err != nil {
-		_ = wrapped.Close()
-		_ = s.loader.Delete(key)
+	if err := writer.Metadata(state); err != nil && !errors.Is(err, ErrMetadataUnsupported) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if err := wrapped.Close(); err != nil {
-		_ = s.loader.Delete(key)
+	abortPending = false
+	if err := writer.Commit(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+func missingObjectMetadata(err error) bool {
+	return errors.Is(err, ErrMetadataUnsupported) || os.IsNotExist(err)
 }
 
 func (s *ServeStore) handleRequest(w http.ResponseWriter, r *http.Request) {
@@ -490,21 +413,19 @@ func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	loader, err := s.openStream(name, namespace...)
+	layout, err := s.openLayout(name, namespace...)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	store, err := BuildServeStore(
-		loader,
+		layout,
 		s.baseURL,
 		WithPrefix(prefix),
-		WithMetadataCodec(s.metadataCodec),
-		WithMetadataStore(s.metadataStore),
 		WithCodec(s.codec),
 	)
 	if err != nil {
-		_ = loader.Close()
+		_ = layout.Close()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -562,13 +483,13 @@ func decodeTransferPayload(expected transferOperation, raw string) (string, erro
 	return canonicalPath, nil
 }
 
-func (s *ServeWorkspace) openStream(name string, namespace ...string) (StreamLoader, error) {
+func (s *ServeWorkspace) openLayout(name string, namespace ...string) (ObjectLayout, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.stream == nil {
+	if s.workspace == nil {
 		return nil, fs.ErrClosed
 	}
-	return s.stream.Open(name, namespace...)
+	return s.workspace.Open(name, namespace...)
 }
 
 func scopedStorePrefix(basePrefix string, name string, namespace ...string) (string, error) {

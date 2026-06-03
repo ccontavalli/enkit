@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/config/memory"
@@ -30,38 +31,48 @@ type storeOnlyMetadata struct {
 	values map[string][]byte
 }
 
-func (m *storeOnlyMetadata) Read(_ StreamLoader, key string, meta interface{}) error {
-	if m.values == nil {
-		return os.ErrNotExist
+func (m *storeOnlyMetadata) List(mods ...config.ListModifier) ([]config.Descriptor, error) {
+	descs := make([]config.Descriptor, 0, len(m.values))
+	for key := range m.values {
+		descs = append(descs, config.Key(key))
 	}
-	state, ok := m.values[key]
-	if !ok {
-		return os.ErrNotExist
-	}
-	if meta == nil {
-		return nil
-	}
-	return json.Unmarshal(state, meta)
+	return descs, nil
 }
 
-func (m *storeOnlyMetadata) Write(_ StreamLoader, key string, meta interface{}) error {
-	state, err := json.Marshal(meta)
+func (m *storeOnlyMetadata) Marshal(desc config.Descriptor, value interface{}) error {
+	state, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
 	if m.values == nil {
 		m.values = map[string][]byte{}
 	}
-	m.values[key] = state
+	m.values[desc.Key()] = state
 	return nil
 }
 
-func (m *storeOnlyMetadata) Delete(_ StreamLoader, key string) error {
+func (m *storeOnlyMetadata) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
+	if m.values == nil {
+		return nil, os.ErrNotExist
+	}
+	state, ok := m.values[desc.Key()]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if value == nil {
+		return desc, nil
+	}
+	return desc, json.Unmarshal(state, value)
+}
+
+func (m *storeOnlyMetadata) Delete(desc config.Descriptor) error {
 	if m.values != nil {
-		delete(m.values, key)
+		delete(m.values, desc.Key())
 	}
 	return nil
 }
+
+func (m *storeOnlyMetadata) Close() error { return nil }
 
 type failingDeleteLoader struct {
 	StreamLoader
@@ -71,6 +82,41 @@ type failingDeleteLoader struct {
 func (l *failingDeleteLoader) Delete(string) error {
 	return l.err
 }
+
+func mustHeaderLayout(t *testing.T, loader StreamLoader) ObjectLayout {
+	t.Helper()
+	layout, err := NewHeaderLayout(loader, nil)
+	assert.NoError(t, err)
+	return layout
+}
+
+func mustSidecarLayout(t *testing.T, payload StreamLoader, metadata config.Store) ObjectLayout {
+	t.Helper()
+	layout, err := NewSidecarLayout(payload, metadata)
+	assert.NoError(t, err)
+	return layout
+}
+
+type writerSetupFailureLayout struct {
+	err error
+}
+
+func (l *writerSetupFailureLayout) List() ([]string, error) { return nil, nil }
+
+func (l *writerSetupFailureLayout) Reader(string) (ObjectReader, error) {
+	return nil, os.ErrNotExist
+}
+
+func (l *writerSetupFailureLayout) Writer(string) (ObjectWriter, error) {
+	return nil, l.err
+}
+
+func (l *writerSetupFailureLayout) Stat(string) (Stat, error) {
+	return Stat{}, ErrMetadataUnsupported
+}
+
+func (l *writerSetupFailureLayout) Delete(string) error { return nil }
+func (l *writerSetupFailureLayout) Close() error        { return nil }
 
 func TestServeStoreUploadDownload(t *testing.T) {
 	dir := t.TempDir()
@@ -87,7 +133,7 @@ func TestServeStoreUploadDownload(t *testing.T) {
 		return
 	}
 
-	store, err := BuildServeStore(loader, baseURL, WithPrefix("/blobs/"), WithMetadata(InlineMetadata{}))
+	store, err := BuildServeStore(mustHeaderLayout(t, loader), baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "BuildServeStore")
 	if err != nil {
 		return
@@ -128,6 +174,69 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "override.bin", "unexpected override content-disposition")
 }
 
+func TestServeStoreStreamLayoutPayloadOnlyUploadDownload(t *testing.T) {
+	raw := memory.Open()
+	layout, err := NewStreamLayout(raw)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	mux := http.NewServeMux()
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	store, err := NewServeStore(layout, mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+
+	uploadURL, err := store.UploadURL(Key("item"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "payload"))
+
+	downloadURL, err := store.DownloadURL(Key("item"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	resp := fetch(t, downloadURL.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status)
+	assert.Equal(t, "payload", string(resp.body))
+
+	_, err = store.Stat(Key("item"))
+	assert.ErrorIs(t, err, ErrMetadataUnsupported)
+}
+
+func TestServeStoreWriterSetupFailureReturnsError(t *testing.T) {
+	setupErr := fmt.Errorf("writer setup failed")
+	layout := &writerSetupFailureLayout{err: setupErr}
+	mux := http.NewServeMux()
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	store, err := NewServeStore(layout, mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	uploadURL, err := store.UploadURL(Key("item"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+
+	err = doRequest(http.MethodPut, uploadURL, "payload")
+	assert.Error(t, err)
+}
+
 func TestServeStoreStatHashesPayload(t *testing.T) {
 	dir := t.TempDir()
 	loader, err := directory.OpenDir(dir)
@@ -143,7 +252,7 @@ func TestServeStoreStatHashesPayload(t *testing.T) {
 		return
 	}
 
-	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadata(InlineMetadata{}))
+	store, err := NewServeStore(mustHeaderLayout(t, loader), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
 		return
@@ -188,7 +297,7 @@ func TestServeStoreListShowsBlobKeys(t *testing.T) {
 		return
 	}
 
-	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadata(InlineMetadata{}))
+	store, err := NewServeStore(mustHeaderLayout(t, loader), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
 		return
@@ -222,7 +331,7 @@ func TestServeStoreWithStoreOnlyMetadata(t *testing.T) {
 	}
 
 	meta := &storeOnlyMetadata{}
-	store, err := NewServeStore(loader, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithMetadata(meta))
+	store, err := NewServeStore(mustSidecarLayout(t, loader, meta), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
 		return
@@ -265,8 +374,52 @@ func TestServeStoreWithStoreOnlyMetadata(t *testing.T) {
 	assert.Equal(t, "hello world", string(resp.body))
 }
 
+func TestServeStoreSidecarDownloadIgnoresMissingMetadata(t *testing.T) {
+	payload := memory.Open()
+	metadata := config.OpenSimple(memory.Open(), marshal.Json)
+	layout, err := NewSidecarLayout(payload, metadata)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+
+	writer, err := payload.Writer("item")
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	_, err = io.WriteString(writer, "payload")
+	assert.NoError(t, err)
+	assert.NoError(t, writer.Close())
+
+	mux := http.NewServeMux()
+	baseURL, err := ktest.StartURL(mux)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	store, err := NewServeStore(layout, mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+
+	downloadURL, err := store.DownloadURL(Key("item"))
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	resp := fetch(t, downloadURL.String(), nil)
+	assert.Equal(t, http.StatusOK, resp.status)
+	assert.Equal(t, "payload", string(resp.body))
+
+	_, err = store.Stat(Key("item"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
 func TestServeWorkspaceWithStoreOnlyMetadata(t *testing.T) {
 	raw := memory.NewMarshal()
+	metaRaw := memory.NewMarshal()
 	mux := http.NewServeMux()
 
 	baseURL, err := ktest.StartURL(mux)
@@ -275,12 +428,10 @@ func TestServeWorkspaceWithStoreOnlyMetadata(t *testing.T) {
 		return
 	}
 
-	meta := &storeOnlyMetadata{}
 	ws, err := BuildServeWorkspace(
-		WrapLoaderWorkspace(raw),
+		NewSidecarLayoutWorkspace(WrapLoaderWorkspace(raw), config.NewSimple(metaRaw, marshal.Json)),
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(meta),
 	)
 	assert.NoError(t, err, "BuildServeWorkspace")
 	if err != nil {
@@ -332,11 +483,10 @@ func TestServeWorkspaceSupportsDynamicNamespaces(t *testing.T) {
 	}
 
 	ws, err := NewServeWorkspace(
-		WrapLoaderWorkspace(raw),
+		NewHeaderLayoutWorkspace(WrapLoaderWorkspace(raw), nil),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 	)
 	assert.NoError(t, err, "NewServeWorkspace")
 	if err != nil {
@@ -406,11 +556,10 @@ func TestServeWorkspaceTokenCodecRejectsNamespaceTampering(t *testing.T) {
 	}
 
 	ws, err := NewServeWorkspace(
-		WrapLoaderWorkspace(raw),
+		NewHeaderLayoutWorkspace(WrapLoaderWorkspace(raw), nil),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeWorkspace")
@@ -456,11 +605,10 @@ func TestServeWorkspaceCloseLeavesOpenedStoresUsableButHandlersFailClosed(t *tes
 	}
 
 	ws, err := NewServeWorkspace(
-		WrapLoaderWorkspace(raw),
+		NewHeaderLayoutWorkspace(WrapLoaderWorkspace(raw), nil),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 	)
 	assert.NoError(t, err, "NewServeWorkspace")
 	if err != nil {
@@ -523,11 +671,10 @@ func TestServeStoreDeleteKeepsSidecarMetadataWhenPayloadDeleteFails(t *testing.T
 
 	meta := &storeOnlyMetadata{}
 	store, err := NewServeStore(
-		loader,
+		mustSidecarLayout(t, loader, meta),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(meta),
 	)
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
@@ -585,11 +732,10 @@ func TestServeStoreTokenCodecIgnoresUnsignedQueryOverrides(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		loader,
+		mustHeaderLayout(t, loader),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -646,11 +792,10 @@ func TestServeStoreTokenCodecRejectsMissingTokenWithUnsignedQueryOverrides(t *te
 	}
 
 	store, err := NewServeStore(
-		loader,
+		mustHeaderLayout(t, loader),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -704,11 +849,10 @@ func TestServeStoreTokenParamsCodecBindsClearPathKey(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		loader,
+		mustHeaderLayout(t, loader),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -760,11 +904,10 @@ func TestServeStoreTokenCodecBindsTransferOperation(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		loader,
+		mustHeaderLayout(t, loader),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -830,11 +973,10 @@ func TestServeStoreTokenParamsCodecRejectsMissingToken(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		loader,
+		mustHeaderLayout(t, loader),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
 		WithCodec(codec),
 	)
 	assert.NoError(t, err, "NewServeStore")
@@ -893,14 +1035,11 @@ func ExampleServeStore() {
 	// nonces per URL. Old URLs remain valid as long as the key stays the same,
 	// so restarting without a persisted key will invalidate old URLs.
 
-	_, _ = NewServeStore(
-		loader,
-		mux.HandleFunc,
-		baseURL,
-		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
-		WithCodec(codec),
-	)
+	layout, err := NewHeaderLayout(loader, nil)
+	if err != nil {
+		return
+	}
+	_, _ = NewServeStore(layout, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithCodec(codec))
 	// No output: example is for documentation.
 }
 
@@ -943,14 +1082,11 @@ func ExampleServeStore_stableNonce() {
 		return
 	}
 
-	_, _ = NewServeStore(
-		loader,
-		mux.HandleFunc,
-		baseURL,
-		WithPrefix("/blobs/"),
-		WithMetadata(InlineMetadata{}),
-		WithCodec(codec),
-	)
+	layout, err := NewHeaderLayout(loader, nil)
+	if err != nil {
+		return
+	}
+	_, _ = NewServeStore(layout, mux.HandleFunc, baseURL, WithPrefix("/blobs/"), WithCodec(codec))
 	// No output: example is for documentation.
 }
 

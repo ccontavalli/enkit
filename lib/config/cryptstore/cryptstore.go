@@ -21,8 +21,9 @@ type ListOptimizingKeyCodec interface {
 }
 
 type options struct {
-	keyCodec     config.KeyCodec
-	valueEncoder token.BinaryEncoder
+	keyCodec      config.KeyCodec
+	valueEncoder  token.BinaryEncoder
+	streamEncoder token.StreamEncoder
 }
 
 // Modifier configures cryptostore wrappers.
@@ -57,10 +58,32 @@ func WithValueEncoder(encoder token.BinaryEncoder) Modifier {
 	}
 }
 
+// WithStreamEncoder sets the encoder used to encrypt and decrypt stream payloads at rest.
+func WithStreamEncoder(encoder token.StreamEncoder) Modifier {
+	return func(o *options) error {
+		if encoder == nil {
+			return fmt.Errorf("stream encoder is required")
+		}
+		o.streamEncoder = encoder
+		return nil
+	}
+}
+
 func defaultOptions() options {
 	return options{
 		keyCodec: config.DefaultKeyCodec(),
 	}
+}
+
+func newValidatedOptions(validate func(options) error, mods ...Modifier) (options, error) {
+	opts := defaultOptions()
+	if err := Modifiers(mods).Apply(&opts); err != nil {
+		return options{}, err
+	}
+	if err := validate(opts); err != nil {
+		return options{}, err
+	}
+	return opts, nil
 }
 
 func (mods Modifiers) Apply(opts *options) error {
@@ -75,12 +98,29 @@ func (mods Modifiers) Apply(opts *options) error {
 	return nil
 }
 
-func (opts options) Validate() error {
+func (opts options) validateCommon() error {
 	if opts.keyCodec == nil {
 		return fmt.Errorf("key codec is required")
 	}
+	return nil
+}
+
+func (opts options) Validate() error {
+	if err := opts.validateCommon(); err != nil {
+		return err
+	}
 	if opts.valueEncoder == nil {
 		return fmt.Errorf("value encoder is required")
+	}
+	return nil
+}
+
+func (opts options) ValidateStream() error {
+	if err := opts.validateCommon(); err != nil {
+		return err
+	}
+	if opts.streamEncoder == nil {
+		return fmt.Errorf("stream encoder is required")
 	}
 	return nil
 }

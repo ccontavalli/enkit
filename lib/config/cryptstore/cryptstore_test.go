@@ -381,3 +381,15 @@ func TestLoaderWrapSimpleStorePreservesPlaintextListSemantics(t *testing.T) {
 	assert.Empty(t, descs)
 	assert.Equal(t, []string{"c=three", "d=four"}, got)
 }
+
+func TestWrapLoaderReturnsErrorInsteadOfPanicking(t *testing.T) {
+	wrapped, err := WrapLoader(nil, WithValueEncoder(mustValueEncoder(t)))
+	require.Error(t, err)
+	assert.Nil(t, wrapped)
+}
+
+func TestWrapLoaderWorkspaceReturnsErrorInsteadOfPanicking(t *testing.T) {
+	wrapped, err := WrapLoaderWorkspace(nil, WithValueEncoder(mustValueEncoder(t)))
+	require.Error(t, err)
+	assert.Nil(t, wrapped)
+}
