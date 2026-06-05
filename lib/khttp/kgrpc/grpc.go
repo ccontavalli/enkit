@@ -18,9 +18,25 @@ import (
 //
 // The returned http.Handler will check the request 'content-type', and dispatch
 // it accordingly to the correct mux. The returned handler supports both plain grpc,
-// as well as the grpcweb protocol.
+// as well as the grpcweb protocol. Cross-origin grpcweb requests are denied by
+// default; same-origin browser requests do not need CORS.
 func GRPCHandler(h http.Handler, grpcs *grpc.Server) http.Handler {
+	handler, err := GRPCHandlerWithGRPCWeb(h, grpcs)
+	if err != nil {
+		// No modifiers are passed above, so this should never fail.
+		panic(err)
+	}
+	return handler
+}
+
+// GRPCHandlerWithGRPCWeb is like GRPCHandler, but allows callers to configure
+// cross-origin grpcweb access.
+func GRPCHandlerWithGRPCWeb(h http.Handler, grpcs *grpc.Server, mods ...GRPCWebModifier) (http.Handler, error) {
 	reflection.Register(grpcs)
+	opts, err := newGRPCWebOptions(mods...)
+	if err != nil {
+		return nil, err
+	}
 
 	// grpcOrHttp handler will check if a request is a grpc or plain http request.
 	//
@@ -50,15 +66,15 @@ func GRPCHandler(h http.Handler, grpcs *grpc.Server) http.Handler {
 	// - method == OPTIONS && Access-Control-Request-Headers contain "x-grpc-web" (IsAcceptableGRPCCorsRequest)
 	//   _OR_
 	// - there's an Upgrade == "websocket" header && Sec-Websocket-Protocol contains "grpc-websockets"
-	grpcw := grpcweb.WrapHandler(
-		grpcOrHttp, grpcweb.WithAllowNonRootResource(true), grpcweb.WithWebsockets(true),
-		grpcweb.WithOriginFunc(func(string) bool { return true }),
+	gwopts := append(
+		opts.grpcwebOptions(),
 		grpcweb.WithEndpointsFunc(func() []string {
 			return grpcweb.ListGRPCResources(grpcs)
 		}),
 	)
+	grpcw := grpcweb.WrapHandler(grpcOrHttp, gwopts...)
 
-	return grpcw
+	return grpcw, nil
 }
 
 // NewServer creates a new khttp.Server capable of handling gRPC requests.

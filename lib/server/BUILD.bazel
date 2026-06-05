@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/ccontavalli/enkit/lib/server",
     visibility = ["//visibility:public"],
     deps = [
-        "@com_github_improbable_eng_grpc_web//go/grpcweb",
+        "//lib/khttp/kgrpc",
         "@com_github_soheilhy_cmux//:cmux",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//reflection",

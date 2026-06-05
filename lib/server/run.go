@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/improbable-eng/grpc-web/go/grpcweb"
+	"github.com/ccontavalli/enkit/lib/khttp/kgrpc"
 	"github.com/soheilhy/cmux"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
@@ -55,10 +55,13 @@ func Run(ctx context.Context, mux http.Handler, grpcs *grpc.Server, lis net.List
 		cml.Close()
 	}()
 
-	grpcw := grpcweb.WrapServer(grpcs, grpcweb.WithAllowNonRootResource(true), grpcweb.WithWebsockets(true), grpcweb.WithOriginFunc(func(string) bool { return true }))
+	grpcw, err := kgrpc.GRPCWebHandler(grpcs)
+	if err != nil {
+		return err
+	}
 
 	https := &http.Server{Handler: http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
-		if grpcw.IsGrpcWebRequest(req) {
+		if kgrpc.IsGRPCWebRequest(req) {
 			grpcw.ServeHTTP(resp, req)
 		} else {
 			mux.ServeHTTP(resp, req)

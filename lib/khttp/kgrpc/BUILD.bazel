@@ -4,11 +4,13 @@ go_library(
     name = "kgrpc",
     srcs = [
         "grpc.go",
+        "grpcweb.go",
         "origin.go",
     ],
     importpath = "github.com/ccontavalli/enkit/lib/khttp/kgrpc",
     visibility = ["//visibility:public"],
     deps = [
+        "//lib/kflags",
         "//lib/khttp",
         "@com_github_improbable_eng_grpc_web//go/grpcweb",
         "@org_golang_google_grpc//:grpc",
