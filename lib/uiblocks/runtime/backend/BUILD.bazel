@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "backend",
+    srcs = [
+        "collector.go",
+        "server.go",
+    ],
+    importpath = "github.com/ccontavalli/enkit/lib/uiblocks/runtime/backend",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/uiblocks/runtime/proto",
+        "@org_golang_google_grpc//:grpc",
+    ],
+)
+
+go_test(
+    name = "backend_test",
+    srcs = [
+        "collector_test.go",
+        "server_test.go",
+    ],
+    embed = [":backend"],
+    deps = [
+        "//lib/uiblocks/runtime/proto",
+    ],
+)

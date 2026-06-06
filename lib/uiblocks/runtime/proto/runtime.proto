@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package enkit.uiblocks.runtime;
+
+option go_package = "github.com/ccontavalli/enkit/lib/uiblocks/runtime/proto;runtimepb";
+
+service RuntimeDiagnostics {
+  rpc GetRuntimeDiagnostics(GetRuntimeDiagnosticsRequest) returns (RuntimeDiagnosticsResponse) {}
+}
+
+// Goroutine stack samples and child process command lines can expose
+// application internals. Mount this service behind application-appropriate
+// authentication.
+enum RuntimeGoroutineGroupingMode {
+  RUNTIME_GOROUTINE_GROUPING_MODE_UNSPECIFIED = 0;
+  RUNTIME_GOROUTINE_GROUPING_MODE_TOP_FUNCTION = 1;
+  RUNTIME_GOROUTINE_GROUPING_MODE_STACK = 2;
+  RUNTIME_GOROUTINE_GROUPING_MODE_NONE = 3;
+}
+
+// View-level preferences. The backend remains authoritative: it clamps limits,
+// applies configured defaults, and only collects sections enabled by the
+// mounted collector.
+message GetRuntimeDiagnosticsRequest {
+  int32 goroutine_group_limit = 1;
+  RuntimeGoroutineGroupingMode goroutine_grouping_mode = 2;
+  string goroutine_row_filter = 3;
+  int32 thread_limit = 4;
+  int32 child_process_limit = 5;
+}
+
+message RuntimeDiagnosticsResponse {
+  RuntimeDiagnosticsConfig config = 1;
+  RuntimeDiagnosticsData data = 2;
+  repeated string warnings = 3;
+}
+
+message RuntimeDiagnosticsConfig {
+  bool process_enabled = 1;
+  bool process_available = 2;
+  bool go_runtime_enabled = 3;
+  bool go_runtime_available = 4;
+  bool goroutines_enabled = 5;
+  bool goroutines_available = 6;
+  bool threads_enabled = 7;
+  bool threads_available = 8;
+  bool child_processes_enabled = 9;
+  bool child_processes_available = 10;
+
+  int32 default_goroutine_group_limit = 11;
+  int32 max_goroutine_group_limit = 12;
+  int32 effective_goroutine_group_limit = 13;
+  int32 default_thread_limit = 14;
+  int32 max_thread_limit = 15;
+  int32 effective_thread_limit = 16;
+  int32 default_child_process_limit = 17;
+  int32 max_child_process_limit = 18;
+  int32 effective_child_process_limit = 19;
+
+  int32 sample_stack_max_lines = 20;
+  int32 sample_stack_max_bytes = 21;
+  repeated RuntimeGoroutineGroupingMode allowed_goroutine_grouping_modes = 22;
+  RuntimeGoroutineGroupingMode effective_goroutine_grouping_mode = 23;
+  string effective_goroutine_row_filter = 24;
+}
+
+message RuntimeDiagnosticsData {
+  int64 collected_at_unix = 1;
+  RuntimeGoDiagnostics go_runtime = 2;
+  RuntimeProcessDiagnostics process = 3;
+  repeated RuntimeGoroutineGroup goroutine_groups = 4;
+  repeated RuntimeThread threads = 5;
+  repeated RuntimeChildProcess child_processes = 6;
+}
+
+message RuntimeGoDiagnostics {
+  int32 goroutines = 1;
+  int32 gomaxprocs = 2;
+  int32 num_cpu = 3;
+  int64 cgo_calls = 4;
+  int64 alloc_bytes = 5;
+  int64 total_alloc_bytes = 6;
+  int64 sys_bytes = 7;
+  int64 heap_alloc_bytes = 8;
+  int64 heap_objects = 9;
+  int64 gc_count = 10;
+  int64 last_gc_unix = 11;
+}
+
+message RuntimeProcessDiagnostics {
+  int32 pid = 1;
+  int32 ppid = 2;
+  string executable = 3;
+  int64 uptime_seconds = 4;
+  double cpu_seconds = 5;
+  double recent_cpu_percent = 6;
+  double average_cpu_percent = 7;
+  int64 rss_bytes = 8;
+  int32 thread_count = 9;
+  int32 open_fd_count = 10;
+}
+
+message RuntimeGoroutineGroup {
+  string state = 1;
+  string top_function = 2;
+  int32 count = 3;
+  string sample_stack = 4;
+}
+
+message RuntimeThread {
+  int32 tid = 1;
+  string name = 2;
+  string state = 3;
+  double cpu_seconds = 4;
+  string wait_channel = 5;
+}
+
+message RuntimeChildProcess {
+  int32 pid = 1;
+  string name = 2;
+  string state = 3;
+  double cpu_seconds = 4;
+  string command = 5;
+}

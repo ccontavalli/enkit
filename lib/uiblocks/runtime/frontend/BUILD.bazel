@@ -1,0 +1,41 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "client_ts",
+    srcs = [
+        "runtime_client.ts",
+        "runtime_format.ts",
+        "runtime_model.ts",
+    ],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = "//:tsconfig",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//:node_modules/@connectrpc/connect",
+        "//:node_modules/@types/node",
+        "//lib/uiblocks/runtime/proto:runtime_ts_proto",
+    ],
+)
+
+ts_project(
+    name = "mantine",
+    srcs = [
+        "RuntimeDiagnosticsBlock.mantine.tsx",
+        "RuntimeDiagnosticsControls.mantine.tsx",
+        "RuntimeDiagnosticsPanel.mantine.tsx",
+        "RuntimeDiagnosticsSummary.mantine.tsx",
+        "RuntimeDiagnosticsTables.mantine.tsx",
+    ],
+    declaration = True,
+    transpiler = "tsc",
+    tsconfig = "//:tsconfig",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":client_ts",
+        "//:node_modules/@mantine/core",
+        "//:node_modules/@types/node",
+        "//:node_modules/@types/react",
+        "//:node_modules/react",
+    ],
+)
