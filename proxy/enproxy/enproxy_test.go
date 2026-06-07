@@ -201,6 +201,14 @@ func sameProxyHandlerCache(one, two *proxyRuntimeModule) bool {
 	return reflect.ValueOf(one.handlers).Pointer() == reflect.ValueOf(two.handlers).Pointer()
 }
 
+func proxyHandlerForMapping(t *testing.T, module *proxyRuntimeModule, mapping httpp.Mapping) *proxyHandler {
+	effectiveKey, err := httpp.ModuleKey(mapping)
+	require.NoError(t, err)
+	handler := module.handlers[proxyHandlerCacheKey(mapping, effectiveKey)]
+	require.NotNil(t, handler)
+	return handler
+}
+
 func samePrometheusValue(one, two interface{}) bool {
 	if one == nil || two == nil {
 		return one == two
@@ -368,6 +376,49 @@ func TestConfigRejectsEmptyModuleMapKeys(t *testing.T) {
 	}
 	_, _, err = (&metricsConfig).Parse()
 	assert.Regexp(t, `metrics module map cannot use an empty name.*default`, err)
+}
+
+func TestConfigRejectsDuplicateRouteNames(t *testing.T) {
+	config := Config{
+		Mapping: ProxyMappings(
+			httpp.Mapping{
+				Name: "api",
+				From: httpp.HostPath{Host: "one.lan", Path: "/"},
+				Auth: httpp.MappingPublic,
+				To:   "https://backend-one.example.com",
+			},
+			httpp.Mapping{
+				Name: " api ",
+				From: httpp.HostPath{Host: "two.lan", Path: "/"},
+				Auth: httpp.MappingPublic,
+				To:   "https://backend-two.example.com",
+			},
+		),
+		Tunnels: []string{"*"},
+	}
+	_, _, err := (&config).Parse()
+	assert.ErrorContains(t, err, `duplicate route name "api"`)
+}
+
+func TestConfigAllowsDuplicateEmptyRouteNames(t *testing.T) {
+	config := Config{
+		Mapping: ProxyMappings(
+			httpp.Mapping{
+				From: httpp.HostPath{Host: "one.lan", Path: "/"},
+				Auth: httpp.MappingPublic,
+				To:   "https://backend-one.example.com",
+			},
+			httpp.Mapping{
+				Name: "   ",
+				From: httpp.HostPath{Host: "two.lan", Path: "/"},
+				Auth: httpp.MappingPublic,
+				To:   "https://backend-two.example.com",
+			},
+		),
+		Tunnels: []string{"*"},
+	}
+	_, _, err := (&config).Parse()
+	assert.NoError(t, err)
 }
 
 func TestInvalidConfigFileFailsStartup(t *testing.T) {
@@ -1589,14 +1640,75 @@ func TestApplyConfigStructReusesUnchangedProxyHandlers(t *testing.T) {
 	assert.NoError(t, err)
 
 	reused := singleProxyModule(t, ep.modules)
+	initialEffective := httpp.Mapping{
+		From: httpp.HostPath{Host: "test.lan", Path: "/"},
+		Auth: httpp.MappingPublic,
+		To:   s1,
+	}
+	updatedEffective := initialEffective
+	updatedEffective.To = s2
+	initialHandler := proxyHandlerForMapping(t, reused, initialEffective)
 
 	err = ep.ApplyConfigStruct(initial)
 	assert.NoError(t, err)
-	assert.True(t, sameProxyHandlerCache(reused, singleProxyModule(t, ep.modules)))
+	sameConfig := singleProxyModule(t, ep.modules)
+	assert.True(t, sameProxyHandlerCache(reused, sameConfig))
+	assert.Same(t, initialHandler, proxyHandlerForMapping(t, sameConfig, initialEffective))
 
 	err = ep.ApplyConfigStruct(updated)
 	assert.NoError(t, err)
-	assert.False(t, sameProxyHandlerCache(reused, singleProxyModule(t, ep.modules)))
+	changedConfig := singleProxyModule(t, ep.modules)
+	assert.True(t, sameProxyHandlerCache(reused, changedConfig))
+	assert.NotSame(t, initialHandler, proxyHandlerForMapping(t, changedConfig, updatedEffective))
+}
+
+func TestApplyConfigStructReusesNamedProxyHandlerAcrossBackendChange(t *testing.T) {
+	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
+	assert.NoError(t, err)
+	s2, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s2")))
+	assert.NoError(t, err)
+
+	initialMapping := httpp.Mapping{
+		Name: "api",
+		From: httpp.HostPath{Host: "test.lan", Path: "/"},
+		Auth: httpp.MappingPublic,
+		To:   s1,
+	}
+	updatedMapping := initialMapping
+	updatedMapping.To = s2
+	initial := Config{
+		Mapping: ProxyMappings(initialMapping),
+		Tunnels: []string{"*"},
+	}
+	updated := Config{
+		Mapping: ProxyMappings(updatedMapping),
+		Tunnels: []string{"*"},
+	}
+
+	rng := rand.New(rand.NewSource(1))
+	var fe string
+	var wg sync.WaitGroup
+	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	assert.NoError(t, err)
+
+	err = ep.Run()
+	assert.NoError(t, err)
+	wg.Wait()
+
+	body := ""
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	assert.NoError(t, err)
+	assert.Equal(t, "s1", body)
+
+	initialHandler := proxyHandlerForMapping(t, singleProxyModule(t, ep.modules), initialMapping)
+
+	err = ep.ApplyConfigStruct(updated)
+	assert.NoError(t, err)
+	assert.Same(t, initialHandler, proxyHandlerForMapping(t, singleProxyModule(t, ep.modules), updatedMapping))
+
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	assert.NoError(t, err)
+	assert.Equal(t, "s2", body)
 }
 
 func TestRejectedProxyReloadDoesNotCommitStagedHandlers(t *testing.T) {
@@ -1641,6 +1753,66 @@ func TestRejectedProxyReloadDoesNotCommitStagedHandlers(t *testing.T) {
 	assert.ErrorContains(t, err, "duplicate route")
 	assert.Same(t, module, singleProxyModule(t, ep.modules))
 	assert.Len(t, module.handlers, 1)
+}
+
+func TestRejectedNamedProxyReloadDoesNotSwapInnerHandler(t *testing.T) {
+	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
+	assert.NoError(t, err)
+	s2, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s2")))
+	assert.NoError(t, err)
+	s3, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s3")))
+	assert.NoError(t, err)
+
+	initialMapping := httpp.Mapping{
+		Name: "api",
+		From: httpp.HostPath{Host: "test.lan", Path: "/"},
+		Auth: httpp.MappingPublic,
+		To:   s1,
+	}
+	updatedMapping := initialMapping
+	updatedMapping.To = s2
+	initial := Config{
+		Mapping: ProxyMappings(initialMapping),
+		Tunnels: []string{"*"},
+	}
+	updated := Config{
+		Mapping: ProxyMappings(
+			updatedMapping,
+			httpp.Mapping{
+				From: httpp.HostPath{Host: "test.lan", Path: "/"},
+				Auth: httpp.MappingPublic,
+				To:   s3,
+			},
+		),
+		Tunnels: []string{"*"},
+	}
+
+	rng := rand.New(rand.NewSource(1))
+	var fe string
+	var wg sync.WaitGroup
+	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	assert.NoError(t, err)
+
+	err = ep.Run()
+	assert.NoError(t, err)
+	wg.Wait()
+
+	body := ""
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	assert.NoError(t, err)
+	assert.Equal(t, "s1", body)
+
+	module := singleProxyModule(t, ep.modules)
+	initialHandler := proxyHandlerForMapping(t, module, initialMapping)
+
+	err = ep.ApplyConfigStruct(updated)
+	assert.ErrorContains(t, err, "duplicate route")
+	assert.Same(t, module, singleProxyModule(t, ep.modules))
+	assert.Same(t, initialHandler, proxyHandlerForMapping(t, module, initialMapping))
+
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	assert.NoError(t, err)
+	assert.Equal(t, "s1", body)
 }
 
 func TestApplyConfigStructSharesModulesAcrossHosts(t *testing.T) {

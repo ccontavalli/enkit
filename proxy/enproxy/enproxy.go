@@ -161,6 +161,21 @@ func validateModuleNames[T any](kind string, modules map[string]T) error {
 	return nil
 }
 
+func validateRouteNames(mappings []Mapping) error {
+	seen := map[string]int{}
+	for ix, mapping := range mappings {
+		name := strings.TrimSpace(mapping.Name)
+		if name == "" {
+			continue
+		}
+		if previous, found := seen[name]; found {
+			return fmt.Errorf("mapping entry %d uses duplicate route name %q already used by mapping entry %d", ix, name, previous)
+		}
+		seen[name] = ix
+	}
+	return nil
+}
+
 func resolveModule[T any](kind string, modules map[string]T, name string) (T, error) {
 	name = canonicalModuleName(name)
 	var zero T
@@ -214,6 +229,7 @@ func (normalizer *ConfigNormalizer) NormalizeConfig(config Config) (Config, Warn
 
 	for ix, mapping := range config.Mapping {
 		normalizedMapping := mapping
+		normalizedMapping.Name = strings.TrimSpace(mapping.Name)
 		normalizedMapping.From.Host = utils.NormalizeHost(mapping.From.Host)
 		if normalizedMapping.From.Path == "" {
 			normalizedMapping.From.Path = "/"
@@ -304,6 +320,9 @@ func (config *Config) Parse() (utils.PatternList, Warnings, error) {
 				return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
 			}
 		}
+	}
+	if err := validateRouteNames(config.Mapping); err != nil {
+		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
 	}
 
 	for ix, mapping := range config.Mapping {
