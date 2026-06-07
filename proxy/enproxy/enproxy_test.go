@@ -840,7 +840,7 @@ func TestFromFlagsRejectsMissingDefaultConfigWhenPolicyIsError(t *testing.T) {
 	assert.Nil(t, ep)
 }
 
-func TestReloadConfigReloadsFromBoundStore(t *testing.T) {
+func TestReadAndApplyConfigReloadsFromBoundStore(t *testing.T) {
 	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
 	assert.NoError(t, err)
 	s2, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s2")))
@@ -869,7 +869,7 @@ func TestReloadConfigReloadsFromBoundStore(t *testing.T) {
 
 	writeDefaultConfigForFlags(t, flags.ConfigStore, PublicConfig("test.lan", "/", s2, "*"))
 
-	err = ep.ReloadConfig()
+	err = ep.ReadAndApplyConfig()
 	assert.NoError(t, err)
 
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -877,7 +877,7 @@ func TestReloadConfigReloadsFromBoundStore(t *testing.T) {
 	assert.Equal(t, "s2", body)
 }
 
-func TestReloadConfigMissingStoreEntryIsRuntimeError(t *testing.T) {
+func TestReadAndApplyConfigMissingStoreEntryIsRuntimeError(t *testing.T) {
 	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
 	assert.NoError(t, err)
 
@@ -893,11 +893,62 @@ func TestReloadConfigMissingStoreEntryIsRuntimeError(t *testing.T) {
 
 	deleteDefaultConfigForFlags(t, flags.ConfigStore)
 
-	err = ep.ReloadConfig()
+	err = ep.ReadAndApplyConfig()
 	assert.Error(t, err)
 	var usageErr *kflags.UsageError
 	assert.False(t, errors.As(err, &usageErr))
 	assert.Regexp(t, `configuration does not exist in the configured store`, err.Error())
+}
+
+func TestValidateAndWriteConfigStructWritesStoreWithoutApplyingRuntime(t *testing.T) {
+	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
+	assert.NoError(t, err)
+	s2, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s2")))
+	assert.NoError(t, err)
+
+	flags := DefaultFlags()
+	flags.ConfigStore = factory.DefaultAppConfigFlags()
+	flags.ConfigStore.Directory.Path = t.TempDir()
+	writeDefaultConfigForFlags(t, flags.ConfigStore, PublicConfig("test.lan", "/", s1, "*"))
+
+	ep, err := New(rand.New(rand.NewSource(1)), FromFlags(flags))
+	require.NoError(t, err)
+	defer ep.Close()
+
+	before := ep.GetActiveConfig()
+	require.Equal(t, uint64(1), before.AppliedGeneration)
+	require.Equal(t, defaultConfigTargetLabel, before.ConfigStore)
+	require.Equal(t, s1, before.Config.Mapping[0].Target.Proxy.To)
+
+	normalized, warnings, err := ep.ValidateAndWriteConfigStruct(PublicConfig("test.lan", "/", s2, "*"))
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+	require.Equal(t, s2, normalized.Mapping[0].Target.Proxy.To)
+
+	after := ep.GetActiveConfig()
+	assert.Equal(t, before.AppliedGeneration, after.AppliedGeneration)
+	assert.Equal(t, s1, after.Config.Mapping[0].Target.Proxy.To)
+
+	workspace, store, binding, _, err := OpenConfigBinding(rand.New(rand.NewSource(2)), flags)
+	require.NoError(t, err)
+	defer workspace.Close()
+	defer store.Close()
+	stored, _, err := ParseConfigBinding(binding, "")
+	require.NoError(t, err)
+	require.Len(t, stored.Mapping, 1)
+	assert.Equal(t, s2, stored.Mapping[0].Target.Proxy.To)
+}
+
+func TestReadAndApplyConfigWithoutStoreIsRuntimeError(t *testing.T) {
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(PublicConfig("test.lan", "/", "http://backend.test", "*")))
+	require.NoError(t, err)
+	defer ep.Close()
+
+	err = ep.ReadAndApplyConfig()
+	assert.Error(t, err)
+	var usageErr *kflags.UsageError
+	assert.False(t, errors.As(err, &usageErr))
+	assert.Regexp(t, `configuration store is not available`, err.Error())
 }
 
 func TestInvalidConfigDoesNotPollutePrometheusRegistry(t *testing.T) {

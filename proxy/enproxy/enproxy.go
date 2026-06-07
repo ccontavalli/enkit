@@ -44,6 +44,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/factory"
@@ -123,6 +124,7 @@ const (
 )
 
 var errMissingConfig = errors.New("missing config")
+var errConfigStoreUnavailable = errors.New("configuration store is not available")
 
 func (m MissingConfigPolicy) Valid() bool {
 	switch m {
@@ -305,6 +307,14 @@ func (w *Warnings) Print(printer logger.Printer) {
 	}
 }
 
+type ActiveConfig struct {
+	Config            Config
+	Warnings          Warnings
+	AppliedGeneration uint64
+	AppliedAt         time.Time
+	ConfigStore       string
+}
+
 // Parse verifies and indexes a loaded Config.
 //
 // Returns the parsed whitelist of tunnels allowed, followed by a list of warnings.
@@ -423,12 +433,13 @@ type Options struct {
 	gatherer prometheus.Gatherer
 	register prometheus.Registerer
 
-	configWorkspace config.StoreWorkspace
-	configStore     config.Store
-	configBinding   config.Binding
-	configMissing   MissingConfigPolicy
-	defaultConfig   *Config
-	config          *Config
+	configWorkspace  config.StoreWorkspace
+	configStore      config.Store
+	configBinding    config.Binding
+	configStoreLabel string
+	configMissing    MissingConfigPolicy
+	defaultConfig    *Config
+	config           *Config
 
 	pmods []httpp.Modifier
 	nmods []nasshp.Modifier
@@ -462,6 +473,7 @@ func (op *Options) closeConfigStore() error {
 	op.configBinding = nil
 	op.configStore = nil
 	op.configWorkspace = nil
+	op.configStoreLabel = ""
 
 	var errs []error
 	if store != nil {
@@ -499,7 +511,7 @@ func WithConfigFile(name string, data []byte) Modifier {
 	}
 }
 
-func withConfigStore(workspace config.StoreWorkspace, store config.Store, binding config.Binding, explicit bool) Modifier {
+func withConfigStore(workspace config.StoreWorkspace, store config.Store, binding config.Binding, explicit bool, label string) Modifier {
 	return func(op *Options) error {
 		if err := op.closeConfigStore(); err != nil {
 			return err
@@ -507,6 +519,7 @@ func withConfigStore(workspace config.StoreWorkspace, store config.Store, bindin
 		op.configWorkspace = workspace
 		op.configStore = store
 		op.configBinding = binding
+		op.configStoreLabel = strings.TrimSpace(label)
 
 		var loaded Config
 		err := binding.Unmarshal(&loaded)
@@ -559,7 +572,7 @@ func withConfigStore(workspace config.StoreWorkspace, store config.Store, bindin
 // to be used as the missing-config fallback when the missing-config policy
 // allows it.
 func WithConfigStore(workspace config.StoreWorkspace, store config.Store, binding config.Binding) Modifier {
-	return withConfigStore(workspace, store, binding, true)
+	return withConfigStore(workspace, store, binding, true, "configured store")
 }
 
 // WithDefaultConfigStore installs the implicit default config store binding and
@@ -570,7 +583,7 @@ func WithConfigStore(workspace config.StoreWorkspace, store config.Store, bindin
 // config to be used as the missing-config fallback when the missing-config
 // policy allows it.
 func WithDefaultConfigStore(workspace config.StoreWorkspace, store config.Store, binding config.Binding) Modifier {
-	return withConfigStore(workspace, store, binding, false)
+	return withConfigStore(workspace, store, binding, false, defaultConfigTargetLabel)
 }
 
 // WithDefaultConfigFile provides an embedded fallback config used when the
@@ -837,11 +850,11 @@ func FromFlags(flags *Flags) Modifier {
 			return err
 		}
 
-		applyStore := WithDefaultConfigStore
+		label := defaultConfigTargetLabel
 		if explicit {
-			applyStore = WithConfigStore
+			label = strings.TrimSpace(flags.ConfigPath)
 		}
-		if err := applyStore(workspace, store, binding)(op); err != nil {
+		if err := withConfigStore(workspace, store, binding, explicit, label)(op); err != nil {
 			return err
 		}
 		return nil
@@ -859,6 +872,11 @@ type Enproxy struct {
 	domains      []string
 	proxyStarted bool
 
+	activeConfig     Config
+	activeWarnings   Warnings
+	activeGeneration uint64
+	activeAppliedAt  time.Time
+
 	whitelist     *utils.ReplaceableWhitelist
 	modules       map[string]runtimeModule
 	moduleMetrics *moduleMetricsManager
@@ -866,9 +884,10 @@ type Enproxy struct {
 	register prometheus.Registerer
 	gatherer prometheus.Gatherer
 
-	configWorkspace config.StoreWorkspace
-	configStore     config.Store
-	configBinding   config.Binding
+	configWorkspace  config.StoreWorkspace
+	configStore      config.Store
+	configBinding    config.Binding
+	configStoreLabel string
 
 	proxy   Starter
 	metrics Starter
@@ -951,6 +970,7 @@ func New(rng *rand.Rand, mods ...Modifier) (*Enproxy, error) {
 	ep.configWorkspace = op.configWorkspace
 	ep.configStore = op.configStore
 	ep.configBinding = op.configBinding
+	ep.configStoreLabel = op.configStoreLabel
 
 	config := Config{}
 	if op.config != nil {
@@ -1015,6 +1035,71 @@ func collectDomains(desired *desiredState, plans map[string]modulePlan) []string
 	return normalizeDomains(domains)
 }
 
+func cloneWarnings(warnings Warnings) Warnings {
+	return append(Warnings{}, warnings...)
+}
+
+func (ep *Enproxy) GetActiveConfig() ActiveConfig {
+	ep.applyMu.Lock()
+	defer ep.applyMu.Unlock()
+
+	return ActiveConfig{
+		Config:            ep.activeConfig,
+		Warnings:          cloneWarnings(ep.activeWarnings),
+		AppliedGeneration: ep.activeGeneration,
+		AppliedAt:         ep.activeAppliedAt,
+		ConfigStore:       ep.configStoreLabel,
+	}
+}
+
+func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, error) {
+	normalized, wl, warns, err := normalizeAndParseConfig(config, ep.normalizer)
+	if err != nil {
+		return Config{}, nil, err
+	}
+
+	builder, err := httpp.NewBuilder(ep.pmods...)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	desired, err := compileDesiredState(builder, ep, normalized, wl, warns)
+	if err != nil {
+		return Config{}, nil, err
+	}
+
+	modules, _, err := reconcileModules(desired.Modules, map[string]runtimeModule{})
+	if err != nil {
+		return Config{}, nil, err
+	}
+	defer func() {
+		for _, module := range modules {
+			_ = module.Close()
+		}
+	}()
+
+	_, plans, err := planModules(desired.Modules, modules)
+	if err != nil {
+		return Config{}, nil, err
+	}
+
+	bindings := []httpp.Binding{}
+	seenBindings := map[string]int{}
+	for _, route := range desired.Routes {
+		plan := plans[route.ModuleID]
+		if err := plan.Map(route.Target, routeRegistrar(route.Target, route.Index, &bindings, seenBindings)); err != nil {
+			return Config{}, nil, fmt.Errorf("error in mapping entry %d - %w", route.Index, err)
+		}
+	}
+
+	domains := collectDomains(desired, plans)
+	ep.applyMu.Lock()
+	defer ep.applyMu.Unlock()
+	if ep.proxyStarted && !sameDomains(ep.domains, domains) {
+		return Config{}, nil, fmt.Errorf("cannot apply config changing listener domains after proxy start; restart required")
+	}
+	return normalized, warns, nil
+}
+
 func routeRegistrar(target moduleTarget, index int, bindings *[]httpp.Binding, seenBindings map[string]int) RouteRegistrar {
 	return func(from *httpp.HostPath, label string, handler http.Handler) error {
 		mount := target.From
@@ -1055,6 +1140,7 @@ func (ep *Enproxy) closeConfigStore() error {
 	ep.configBinding = nil
 	ep.configStore = nil
 	ep.configWorkspace = nil
+	ep.configStoreLabel = ""
 
 	var errs []error
 	if store != nil {
@@ -1066,8 +1152,11 @@ func (ep *Enproxy) closeConfigStore() error {
 	return errors.Join(errs...)
 }
 
-// ReloadConfig reloads the active config from the configured store binding.
-func (ep *Enproxy) ReloadConfig() error {
+// ReadAndApplyConfig reads the configured store binding and applies it to the runtime.
+func (ep *Enproxy) ReadAndApplyConfig() error {
+	if ep.configBinding == nil {
+		return errConfigStoreUnavailable
+	}
 	var loaded Config
 	err := ep.configBinding.Unmarshal(&loaded)
 	if err == nil {
@@ -1077,6 +1166,24 @@ func (ep *Enproxy) ReloadConfig() error {
 		return fmt.Errorf("configuration does not exist in the configured store")
 	}
 	return fmt.Errorf("failed to load configuration from the configured store: %w", err)
+}
+
+func (ep *Enproxy) ValidateAndWriteConfigStruct(config Config) (Config, Warnings, error) {
+	normalized, warnings, err := ep.ValidateConfigStruct(config)
+	if err != nil {
+		return Config{}, nil, err
+	}
+
+	ep.applyMu.Lock()
+	binding := ep.configBinding
+	ep.applyMu.Unlock()
+	if binding == nil {
+		return Config{}, nil, errConfigStoreUnavailable
+	}
+	if err := binding.Marshal(normalized); err != nil {
+		return Config{}, nil, err
+	}
+	return normalized, warnings, nil
 }
 
 func (ep *Enproxy) ApplyConfigStruct(config Config) error {
@@ -1133,6 +1240,10 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 	desired.Warnings.Print(ep.log.Warnf)
 	ep.modules = modules
 	ep.domains = domains
+	ep.activeConfig = normalized
+	ep.activeWarnings = cloneWarnings(desired.Warnings)
+	ep.activeGeneration++
+	ep.activeAppliedAt = time.Now()
 	ep.handler.Swap(mux)
 	for _, module := range stale {
 		if err := module.Close(); err != nil {
