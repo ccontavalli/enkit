@@ -61,21 +61,21 @@ import (
 )
 
 type ProxyModule struct {
-	To        string
-	Transform *httpp.Transform
+	To        string           `json:"to,omitempty" yaml:"to,omitempty" toml:"to,omitempty"`
+	Transform *httpp.Transform `json:"transform,omitempty" yaml:"transform,omitempty" toml:"transform,omitempty"`
 }
 
 type ProxyTarget struct {
-	To        string
-	Transform *httpp.Transform
+	To        string           `json:"to,omitempty" yaml:"to,omitempty" toml:"to,omitempty"`
+	Transform *httpp.Transform `json:"transform,omitempty" yaml:"transform,omitempty" toml:"transform,omitempty"`
 }
 
 type NasshModule struct {
-	RelayHost string
+	RelayHost string `json:"relayhost,omitempty" yaml:"relayhost,omitempty" toml:"relayhost,omitempty"`
 }
 
 type NasshTarget struct {
-	RelayHost string
+	RelayHost string `json:"relayhost,omitempty" yaml:"relayhost,omitempty" toml:"relayhost,omitempty"`
 }
 
 type MetricsModule struct {
@@ -85,33 +85,33 @@ type MetricsTarget struct {
 }
 
 type Target struct {
-	Proxy   *ProxyTarget
-	Nassh   *NasshTarget
-	Metrics *MetricsTarget
+	Proxy   *ProxyTarget   `json:"proxy,omitempty" yaml:"proxy,omitempty" toml:"proxy,omitempty"`
+	Nassh   *NasshTarget   `json:"nassh,omitempty" yaml:"nassh,omitempty" toml:"nassh,omitempty"`
+	Metrics *MetricsTarget `json:"metrics,omitempty" yaml:"metrics,omitempty" toml:"metrics,omitempty"`
 }
 
 type Mapping struct {
-	Name   string
-	From   httpp.HostPath
-	Auth   httpp.MappingAuth
-	Module string
-	Target Target
+	Name   string            `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
+	From   httpp.HostPath    `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
+	Auth   httpp.MappingAuth `json:"auth,omitempty" yaml:"auth,omitempty" toml:"auth,omitempty"`
+	Module string            `json:"module,omitempty" yaml:"module,omitempty" toml:"module,omitempty"`
+	Target Target            `json:"target,omitempty" yaml:"target,omitempty" toml:"target,omitempty"`
 }
 
 const defaultModuleName = "default"
 
 // Config is the content of the proxy configuration file.
 type Config struct {
-	ProxyModules   map[string]ProxyModule
-	NasshModules   map[string]NasshModule
-	MetricsModules map[string]MetricsModule
+	ProxyModules   map[string]ProxyModule   `json:"proxymodules,omitempty" yaml:"proxymodules,omitempty" toml:"proxymodules,omitempty"`
+	NasshModules   map[string]NasshModule   `json:"nasshmodules,omitempty" yaml:"nasshmodules,omitempty" toml:"nasshmodules,omitempty"`
+	MetricsModules map[string]MetricsModule `json:"metricsmodules,omitempty" yaml:"metricsmodules,omitempty" toml:"metricsmodules,omitempty"`
 
 	// Which URLs to map to which modules or targets.
-	Mapping []Mapping
+	Mapping []Mapping `json:"mapping,omitempty" yaml:"mapping,omitempty" toml:"mapping,omitempty"`
 	// Extra domains for which to obtain a certificate.
-	Domains []string
+	Domains []string `json:"domains,omitempty" yaml:"domains,omitempty" toml:"domains,omitempty"`
 	// List of allowed tunnels.
-	Tunnels []string
+	Tunnels []string `json:"tunnels,omitempty" yaml:"tunnels,omitempty" toml:"tunnels,omitempty"`
 }
 
 type MissingConfigPolicy string

@@ -13,29 +13,31 @@ import (
 )
 
 type HostPath struct {
-	Host, Path string
+	Host string `json:"host,omitempty" yaml:"host,omitempty" toml:"host,omitempty"`
+	Path string `json:"path,omitempty" yaml:"path,omitempty" toml:"path,omitempty"`
 }
 
 type Regex struct {
-	Match, Sub string
-	match      *regexp.Regexp
+	Match string `json:"match,omitempty" yaml:"match,omitempty" toml:"match,omitempty"`
+	Sub   string `json:"sub,omitempty" yaml:"sub,omitempty" toml:"sub,omitempty"`
+	match *regexp.Regexp
 }
 
 type HeaderGroupMapping struct {
 	// Header which should get a value
-	Header string
+	Header string `json:"header,omitempty" yaml:"header,omitempty" toml:"header,omitempty"`
 	// List of groups that should be tested. The header gets the value of the
 	// first group that matches the current request. If no match occurs, the
 	// request is rejected.
-	GroupMapping []ValueByGroup
+	GroupMapping []ValueByGroup `json:"groupmapping,omitempty" yaml:"groupmapping,omitempty" toml:"groupmapping,omitempty"`
 }
 
 type ValueByGroup struct {
 	// Name of the group this value should apply to. If set to the empty string,
 	// should match all requests (as a sort of "default case").
-	Group string
+	Group string `json:"group,omitempty" yaml:"group,omitempty" toml:"group,omitempty"`
 	// If the group specifier matches, this value is used.
-	Value string
+	Value string `json:"value,omitempty" yaml:"value,omitempty" toml:"value,omitempty"`
 }
 
 func (t *Regex) Compile() error {
@@ -75,29 +77,29 @@ const (
 
 type Transform struct {
 	// Apply a regular expression to adapt the resulting URL.
-	UrlRegex []Regex
+	UrlRegex []Regex `json:"urlregex,omitempty" yaml:"urlregex,omitempty" toml:"urlregex,omitempty"`
 	// Maintain the original path of the proxy. Normally, it is stripped.
 	// For example: if you map "proxy.address/path/p1/" to "backend.address/path2/", a request
 	// for "proxy.address/path/p1/test" will by default land to "backend.address/path2/test".
 	// If you set Maintain to true, it will instead land on "backend.address/path2/path/p1/test".
-	Maintain bool
+	Maintain bool `json:"maintain,omitempty" yaml:"maintain,omitempty" toml:"maintain,omitempty"`
 
 	// Defines what to do with the X-Forwarded-For header, and the IP of the client.
-	XForwardedFor XForwardedForTreatment
+	XForwardedFor XForwardedForTreatment `json:"xforwardedfor,omitempty" yaml:"xforwardedfor,omitempty" toml:"xforwardedfor,omitempty"`
 	// Defines whether to set additional headers signaling the user's identity on
 	// the request to the backend.
-	XWebauth XWebauthTreatment
+	XWebauth XWebauthTreatment `json:"xwebauth,omitempty" yaml:"xwebauth,omitempty" toml:"xwebauth,omitempty"`
 	// List of regular expressions defining which cookies to strip in requests to the backend.
-	StripCookie []string
+	StripCookie []string `json:"stripcookie,omitempty" yaml:"stripcookie,omitempty" toml:"stripcookie,omitempty"`
 	// By default, requests to the backend are forwarded with the Host field set to the
 	// value of the From.Host map. You can override that value with SetHost.
-	SetHost string
+	SetHost string `json:"sethost,omitempty" yaml:"sethost,omitempty" toml:"sethost,omitempty"`
 
 	// Re-map request headers. If the string is empty, the header is stripped.
 	// This is useful to propagate non-RFC compliant headers, or to strip headers.
 	// For example, by setting MapRequestHeaders to "Sec-Websocket-Key" to "Sec-WebSocket-Key"
 	// the case for WebSocket will be changed.
-	MapRequestHeaders map[string]string
+	MapRequestHeaders map[string]string `json:"maprequestheaders,omitempty" yaml:"maprequestheaders,omitempty" toml:"maprequestheaders,omitempty"`
 
 	// Add additional headers based on the groups the user is part of.
 	// This is useful to conditionally set headers based on the user's identity -
@@ -105,7 +107,7 @@ type Transform struct {
 	// the user's role in Grafana.
 	//
 	// TODO(INFRA-4919): Implement this feature
-	MapRequestHeadersByGroup []HeaderGroupMapping
+	MapRequestHeadersByGroup []HeaderGroupMapping `json:"maprequestheadersbygroup,omitempty" yaml:"maprequestheadersbygroup,omitempty" toml:"maprequestheadersbygroup,omitempty"`
 
 	stripCookie     []*regexp.Regexp
 	noSlashFromPath string
@@ -237,10 +239,10 @@ const (
 )
 
 type Mapping struct {
-	Name string
-	From HostPath
-	To   string
+	Name string   `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
+	From HostPath `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
+	To   string   `json:"to,omitempty" yaml:"to,omitempty" toml:"to,omitempty"`
 
-	Transform *Transform
-	Auth      MappingAuth
+	Transform *Transform  `json:"transform,omitempty" yaml:"transform,omitempty" toml:"transform,omitempty"`
+	Auth      MappingAuth `json:"auth,omitempty" yaml:"auth,omitempty" toml:"auth,omitempty"`
 }
