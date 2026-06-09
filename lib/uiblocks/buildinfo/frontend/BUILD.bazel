@@ -1,4 +1,4 @@
-load("@@aspect_rules_ts+//ts:defs.bzl", "ts_project")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 
 ts_project(
     name = "client_ts",
@@ -8,15 +8,15 @@ ts_project(
     ],
     declaration = True,
     transpiler = "tsc",
-    tsc = "@@aspect_rules_ts++ext+npm_typescript//:tsc",
-    tsc_worker = "@@aspect_rules_ts++ext+npm_typescript//:tsc_worker",
-    tsconfig = "@//:tsconfig",
-    validator = "@@aspect_rules_ts++ext+npm_typescript//:validator",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
     visibility = ["//visibility:public"],
     deps = [
+        "//:node_modules/@connectrpc/connect",
+        "//:node_modules/@types/node",
         "//lib/uiblocks/buildinfo/proto:buildinfo_ts_proto",
-        "@//:node_modules/@connectrpc/connect",
-        "@//:node_modules/@types/node",
     ],
 )
 
@@ -28,16 +28,16 @@ ts_project(
     ],
     declaration = True,
     transpiler = "tsc",
-    tsc = "@@aspect_rules_ts++ext+npm_typescript//:tsc",
-    tsc_worker = "@@aspect_rules_ts++ext+npm_typescript//:tsc_worker",
-    tsconfig = "@//:tsconfig",
-    validator = "@@aspect_rules_ts++ext+npm_typescript//:validator",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
     visibility = ["//visibility:public"],
     deps = [
         ":client_ts",
-        "@//:node_modules/@mantine/core",
-        "@//:node_modules/@types/node",
-        "@//:node_modules/@types/react",
-        "@//:node_modules/react",
+        "//:node_modules/@mantine/core",
+        "//:node_modules/@types/node",
+        "//:node_modules/@types/react",
+        "//:node_modules/react",
     ],
 )

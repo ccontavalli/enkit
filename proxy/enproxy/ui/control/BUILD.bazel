@@ -16,7 +16,10 @@ ts_project(
     declaration_dir = "control_ts",
     out_dir = "control_ts",
     transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
     tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
     deps = [
         "//:node_modules/@connectrpc/connect",
         "//:node_modules/@connectrpc/connect-web",

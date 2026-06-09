@@ -9,7 +9,10 @@ ts_project(
     ],
     declaration = True,
     transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
     tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
     visibility = ["//visibility:public"],
     deps = [
         "//:node_modules/@connectrpc/connect",
@@ -29,7 +32,10 @@ ts_project(
     ],
     declaration = True,
     transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
     tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
     visibility = ["//visibility:public"],
     deps = [
         ":client_ts",

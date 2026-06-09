@@ -1325,14 +1325,14 @@
     "@@aspect_rules_ts+//ts:extensions.bzl%ext": {
       "general": {
         "bzlTransitiveDigest": "o4LlGTQiq5EF4IsagZCPmQZ5kEs3Keerqtkd0zm3zxY=",
-        "usagesDigest": "IcDuNJeBsq+OPWmWdCBzYgiETnxrX/AcacaXrlDFTJs=",
+        "usagesDigest": "Bf2mlbgre/TcBLFVSDUmi934LTIV7ZnHYirEOJdVsvk=",
         "recordedFileInputs": {
           "@@//package.json": "f76335667969c3a212cb14994169abd45abd833c0f8909c505ee82dac711e11c"
         },
         "recordedDirentsInputs": {},
         "envVariables": {},
         "generatedRepoSpecs": {
-          "npm_typescript": {
+          "enkit_npm_typescript": {
             "repoRuleId": "@@aspect_rules_ts+//ts/private:npm_repositories.bzl%http_archive_version",
             "attributes": {
               "version": "",
@@ -1884,7 +1884,7 @@
     "@@rules_nodejs+//nodejs:extensions.bzl%node": {
       "general": {
         "bzlTransitiveDigest": "4pUxCNc22K4I+6+4Nxu52Hur12tFRfa1JMsN5mdDv60=",
-        "usagesDigest": "5UNewiFNQc1wBfCGJ5JFxX7k+kdKT9hv+wXw2b9Q4V8=",
+        "usagesDigest": "nf1NkphsNp043UZix2kzE2Gf6+l0iK7n9dXlvpsq+k4=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
         "envVariables": {},
