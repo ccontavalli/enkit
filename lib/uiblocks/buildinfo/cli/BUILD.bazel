@@ -1,0 +1,24 @@
+load("@@rules_go+//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cli",
+    srcs = ["command.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/uiblocks/buildinfo/cli",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/kflags",
+        "//lib/kflags/kcobra",
+        "//lib/uiblocks/cli",
+        "//lib/uiblocks/buildinfo/proto",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "cli_test",
+    srcs = ["command_test.go"],
+    embed = [":cli"],
+    deps = [
+        "//lib/uiblocks/buildinfo/proto",
+    ],
+)

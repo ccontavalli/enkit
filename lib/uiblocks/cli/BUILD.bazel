@@ -1,0 +1,19 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cli",
+    srcs = ["connection.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/uiblocks/cli",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/client",
+        "//lib/kflags",
+        "@org_golang_google_grpc//:grpc",
+    ],
+)
+
+go_test(
+    name = "cli_test",
+    srcs = ["connection_test.go"],
+    embed = [":cli"],
+)

@@ -9,8 +9,10 @@ go_library(
         "BuildUser": "{STABLE_ENKIT_USER}",
         "GitBranch": "{GIT_BRANCH}",
         "GitSha": "{COMMIT_SHA}",
+        "GitMasterDistance": "{STABLE_GIT_MASTER_DISTANCE}",
         "GitMasterSha": "{STABLE_GIT_MASTER_SHA}",
         "changedFiles": "{STABLE_GIT_CHANGES}",
+        "dirtyFiles": "{STABLE_GIT_DIRTY_FILES}",
         "buildTimestamp": "{BUILD_TIMESTAMP}",
     },
 )

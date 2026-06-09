@@ -6,9 +6,9 @@ go_library(
     importpath = "github.com/ccontavalli/enkit/lib/uiblocks/runtime/cli",
     visibility = ["//visibility:public"],
     deps = [
-        "//lib/client",
         "//lib/kflags",
         "//lib/kflags/kcobra",
+        "//lib/uiblocks/cli",
         "//lib/uiblocks/runtime/proto",
         "@com_github_spf13_cobra//:cobra",
     ],

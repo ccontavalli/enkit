@@ -7,12 +7,14 @@ import (
 )
 
 var (
-	BuildUser    = "<unknown>"
-	GitBranch    = "<unknown>"
-	GitSha       = "<unknown>"
-	GitMasterSha = "<unknown>"
+	BuildUser         = "<unknown>"
+	GitBranch         = "<unknown>"
+	GitSha            = "<unknown>"
+	GitMasterDistance = "<unknown>"
+	GitMasterSha      = "<unknown>"
 
 	changedFiles   = "<unknown>"
+	dirtyFiles     = "<unknown>"
 	buildTimestamp = "<unknown>"
 )
 
@@ -30,4 +32,35 @@ func BuildTimestamp() time.Time {
 		return time.Time{}
 	}
 	return time.Unix(ts, 0)
+}
+
+func BuildTimestampUnix() int64 {
+	ts, err := strconv.ParseInt(buildTimestamp, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return ts
+}
+
+func ChangedFiles() string {
+	return changedFiles
+}
+
+func DirtyFiles() []string {
+	return splitList(dirtyFiles)
+}
+
+func splitList(value string) []string {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "<unknown>" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }

@@ -6,59 +6,29 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ccontavalli/enkit/lib/client"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/kflags/kcobra"
+	uiblockcli "github.com/ccontavalli/enkit/lib/uiblocks/cli"
 	runtimepb "github.com/ccontavalli/enkit/lib/uiblocks/runtime/proto"
 	"github.com/spf13/cobra"
 )
 
-type Flags struct {
-	Server        string
-	AllowInsecure bool
-	Cookie        string
+type Flags = uiblockcli.Flags
+
+func ParseCookie(value string) (*http.Cookie, error) {
+	return uiblockcli.ParseCookie(value)
 }
 
-func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
-	set.StringVar(&fl.Server, prefix+"server", fl.Server, "Runtime diagnostics gRPC or gRPC-Web endpoint")
-	set.BoolVar(&fl.AllowInsecure, prefix+"allow-insecure", fl.AllowInsecure, "Allow insecure TLS when connecting to the runtime diagnostics endpoint")
-	set.StringVar(&fl.Cookie, prefix+"cookie", fl.Cookie, "Cookie to send with runtime diagnostics requests, formatted as name=value")
-	return fl
-}
-
-func (fl *Flags) Client() (runtimepb.RuntimeDiagnosticsClient, error) {
-	if strings.TrimSpace(fl.Server) == "" {
-		return nil, kflags.NewUsageErrorf("must specify --server")
-	}
-	mods := []client.GwcOrGrpcOptions{}
-	if fl.AllowInsecure {
-		mods = append(mods, client.WithInsecure())
-	}
-	if strings.TrimSpace(fl.Cookie) != "" {
-		cookie, err := ParseCookie(fl.Cookie)
-		if err != nil {
-			return nil, err
-		}
-		mods = append(mods, client.WithCookie(cookie))
-	}
-	conn, err := client.Connect(fl.Server, mods...)
+func runtimeClient(flags *Flags) (runtimepb.RuntimeDiagnosticsClient, error) {
+	conn, err := flags.Connect()
 	if err != nil {
 		return nil, err
 	}
 	return runtimepb.NewRuntimeDiagnosticsClient(conn), nil
 }
 
-func ParseCookie(value string) (*http.Cookie, error) {
-	name, cookieValue, found := strings.Cut(value, "=")
-	name = strings.TrimSpace(name)
-	if !found || name == "" {
-		return nil, kflags.NewUsageErrorf("--cookie must be formatted as name=value")
-	}
-	return &http.Cookie{Name: name, Value: cookieValue}, nil
-}
-
 func NewCommand(flags *Flags) *cobra.Command {
-	flags = ensureFlags(flags)
+	flags = uiblockcli.EnsureFlags(flags)
 	cmd := newBaseCommand()
 	flags.Register(&kcobra.FlagSet{FlagSet: cmd.PersistentFlags()}, "")
 	addCommands(cmd, flags)
@@ -66,7 +36,7 @@ func NewCommand(flags *Flags) *cobra.Command {
 }
 
 func NewSubcommand(flags *Flags) *cobra.Command {
-	flags = ensureFlags(flags)
+	flags = uiblockcli.EnsureFlags(flags)
 	cmd := newBaseCommand()
 	addCommands(cmd, flags)
 	return cmd
@@ -84,13 +54,6 @@ func NewDiagnosticsSubcommand(flags *Flags) *cobra.Command {
 	cmd.Use = "diagnostics"
 	cmd.Aliases = []string{"diag"}
 	return cmd
-}
-
-func ensureFlags(flags *Flags) *Flags {
-	if flags == nil {
-		return &Flags{}
-	}
-	return flags
 }
 
 func newBaseCommand() *cobra.Command {
@@ -205,7 +168,7 @@ func defaultRuntimeDiagnosticsRequest() *runtimepb.GetRuntimeDiagnosticsRequest 
 }
 
 func load(cmd *cobra.Command, flags *Flags, request *runtimepb.GetRuntimeDiagnosticsRequest) (*runtimepb.RuntimeDiagnosticsResponse, error) {
-	client, err := flags.Client()
+	client, err := runtimeClient(flags)
 	if err != nil {
 		return nil, err
 	}

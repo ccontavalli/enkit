@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package enkit.uiblocks.buildinfo;
+
+option go_package = "github.com/ccontavalli/enkit/lib/uiblocks/buildinfo/proto;buildinfopb";
+
+service BuildInfoService {
+  rpc GetBuildInfo(GetBuildInfoRequest) returns (BuildInfo) {}
+}
+
+message GetBuildInfoRequest {}
+
+message BuildInfo {
+  string git_commit = 1;
+  string git_branch = 2;
+  repeated string dirty_files = 3;
+  string builder = 4;
+  string git_base_sha = 5;
+  int32 git_base_distance = 6;
+  int64 build_timestamp_unix = 7;
+}

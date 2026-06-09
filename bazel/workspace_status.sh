@@ -3,50 +3,100 @@
 # To learn more about status commands, read:
 #    https://docs.bazel.build/versions/main/user-manual.html#workspace_status
 #
-# Make sure you mark variables as STABLE or not STABLE correctly.
+# Stable keys should only be used for values that should participate in action
+# cache keys. Do not emit always-changing timestamps as STABLE_* keys.
 #
-# Rule of thumb:
-#  - Things that always change -> not STABLE, like a timestamp, or random seed.
-#  - Things that rarely change, or if they change MUST trigger a rebuild -> STABLE.
-########
+# IMPORTANT: some variables are used as metadata by BuildBuddy. Keep the existing
+# names stable unless callers are migrated deliberately.
 
-# IMPORTANT: some variables are used as metadata by buildbuddy. Use the same naming
-# convention as described here: https://www.buildbuddy.io/docs/guide-metadata/.
+set -u
 
-# Person building the binary. Can be empty.
-echo "STABLE_ENKIT_USER $(sed -e 's@.*"\(.*\)"@\1@' < ~/.config/enkit/identity/default.toml 2>/dev/null || echo $USER)"
+git_or_empty() {
+  git "$@" 2>/dev/null || true
+}
 
-# Prints out current branch
-# FIXME(isaac): This is empty when we're in a detached head (as in the enkit release playbook)
-# and breaks everything downstream that depends on GIT_BRANCH
-GIT_BRANCH="$(git branch --show-current)"
-echo GIT_BRANCH "$GIT_BRANCH"
+default_branch() {
+  if git rev-parse --verify refs/heads/master >/dev/null 2>&1; then
+    echo master
+    return
+  fi
+  if git rev-parse --verify refs/heads/main >/dev/null 2>&1; then
+    echo main
+    return
+  fi
+  remote_head="$(git_or_empty symbolic-ref -q --short refs/remotes/origin/HEAD)"
+  if [[ -n "${remote_head}" ]]; then
+    echo "${remote_head}"
+    return
+  fi
+  if git rev-parse --verify refs/remotes/origin/master >/dev/null 2>&1; then
+    echo origin/master
+    return
+  fi
+  if git rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    echo origin/main
+    return
+  fi
+}
 
-# SHA of last commit in this branch
-GIT_SHA="$(git rev-parse HEAD)"
-echo COMMIT_SHA "$GIT_SHA"
+builder="$(sed -e 's@.*"\(.*\)"@\1@' < ~/.config/enkit/identity/default.toml 2>/dev/null || true)"
+if [[ -z "${builder}" ]]; then
+  builder="${USER:-}"
+fi
+echo "STABLE_ENKIT_USER ${builder}"
 
-# prints out the current branch with the current tracked remote from branch. e.g. origin/branch or source/branch
-GIT_ORIGIN_BRANCH="$(git for-each-ref --format='%(upstream:lstrip=-2)' "$(git symbolic-ref -q HEAD)")"
-echo STABLE_GIT_ORIGIN_BRANCH "$GIT_ORIGIN_BRANCH"
+git_branch="$(git_or_empty branch --show-current)"
+echo "GIT_BRANCH ${git_branch}"
 
-# Author of last commit.
-echo STABLE_GIT_AUTHOR "$(git show -s --format='%ae' "$GIT_SHA")"
+git_sha="$(git_or_empty rev-parse HEAD)"
+if [[ -z "${git_sha}" ]]; then
+  git_sha="<unknown>"
+fi
+echo "COMMIT_SHA ${git_sha}"
 
-# If this is master, the variables below will have the same value as the variables above.
-# If this is NOT master, they will track where from master this branch is derived.
-# Number of commits from master.
-echo STABLE_GIT_MASTER_DISTANCE "$(git log --oneline master.."$GIT_BRANCH"|wc -l)"
+git_origin_branch=""
+if git_symbolic_ref="$(git_or_empty symbolic-ref -q HEAD)"; [[ -n "${git_symbolic_ref}" ]]; then
+  git_origin_branch="$(git_or_empty for-each-ref --format='%(upstream:lstrip=-2)' "${git_symbolic_ref}")"
+fi
+echo "STABLE_GIT_ORIGIN_BRANCH ${git_origin_branch}"
 
-# SHA of last commit on master.
-GIT_MASTER_SHA="$(git merge-base master "$GIT_BRANCH")"
-echo STABLE_GIT_MASTER_SHA "$GIT_MASTER_SHA"
+git_author=""
+if [[ "${git_sha}" != "<unknown>" ]]; then
+  git_author="$(git_or_empty show -s --format='%ae' "${git_sha}")"
+fi
+echo "STABLE_GIT_AUTHOR ${git_author}"
 
-# Author of last commit on master.
-echo STABLE_GIT_MASTER_AUTHOR "$(git show -s --format='%ae' "$GIT_MASTER_SHA")"
+base_branch="$(default_branch)"
+git_master_distance="0"
+git_master_sha=""
+git_master_author=""
+git_master_diff=""
+if [[ -n "${base_branch}" && "${git_sha}" != "<unknown>" ]]; then
+  if [[ -n "${git_branch}" ]]; then
+    git_master_distance="$(git_or_empty log --oneline "${base_branch}..${git_branch}" | wc -l | tr -d ' ')"
+    git_master_sha="$(git_or_empty merge-base "${base_branch}" "${git_branch}")"
+  else
+    git_master_distance="$(git_or_empty log --oneline "${base_branch}..HEAD" | wc -l | tr -d ' ')"
+    git_master_sha="$(git_or_empty merge-base "${base_branch}" HEAD)"
+  fi
+  if [[ -n "${git_master_sha}" ]]; then
+    git_master_author="$(git_or_empty show -s --format='%ae' "${git_master_sha}")"
+  fi
+  if [[ -n "${git_origin_branch}" ]]; then
+    git_master_diff_base="${base_branch}"
+    if [[ "${git_master_diff_base}" != origin/* ]]; then
+      git_master_diff_base="origin/${git_master_diff_base}"
+    fi
+    git_master_diff="$(git_or_empty --no-pager diff --name-only "${git_master_diff_base}...${git_origin_branch}" | tr '\r\n' ' ')"
+  fi
+fi
+echo "STABLE_GIT_MASTER_DISTANCE ${git_master_distance:-0}"
+echo "STABLE_GIT_MASTER_SHA ${git_master_sha}"
+echo "STABLE_GIT_MASTER_AUTHOR ${git_master_author}"
 
-# Spits out the locally changed files
-echo STABLE_GIT_CHANGES "$(git status --porcelain |paste -sd "," -)"
+git_changes="$(git_or_empty status --porcelain | paste -sd "," -)"
+echo "STABLE_GIT_CHANGES ${git_changes}"
+git_dirty_files="$(git_or_empty status --porcelain | sed 's/^...//' | paste -sd "," -)"
+echo "STABLE_GIT_DIRTY_FILES ${git_dirty_files}"
 
-# Spits out the files changed between this branch's remote and the default master branch. Space separated.
-echo STABLE_GIT_MASTER_DIFF "$(git --no-pager diff --name-only origin/master..."$GIT_ORIGIN_BRANCH" | tr '\r\n' ' ')"
+echo "STABLE_GIT_MASTER_DIFF ${git_master_diff}"
