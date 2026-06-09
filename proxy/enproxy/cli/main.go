@@ -4,15 +4,20 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/ccontavalli/enkit/lib/client"
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/kflags/kcobra"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/srand"
+	runtimecli "github.com/ccontavalli/enkit/lib/uiblocks/runtime/cli"
 	"github.com/ccontavalli/enkit/proxy/enproxy"
+	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
 	"github.com/spf13/cobra"
 )
 
@@ -210,6 +215,194 @@ func NewConfigCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command {
 	return cmd
 }
 
+func controlClient(flags *runtimecli.Flags) (controlpb.EnproxyControlClient, error) {
+	if strings.TrimSpace(flags.Server) == "" {
+		return nil, kflags.NewUsageErrorf("must specify --server")
+	}
+	mods := []client.GwcOrGrpcOptions{}
+	if flags.AllowInsecure {
+		mods = append(mods, client.WithInsecure())
+	}
+	if strings.TrimSpace(flags.Cookie) != "" {
+		cookie, err := runtimecli.ParseCookie(flags.Cookie)
+		if err != nil {
+			return nil, err
+		}
+		mods = append(mods, client.WithCookie(cookie))
+	}
+	conn, err := client.Connect(flags.Server, mods...)
+	if err != nil {
+		return nil, err
+	}
+	return controlpb.NewEnproxyControlClient(conn), nil
+}
+
+func printActiveConfig(out io.Writer, active *controlpb.GetActiveConfigResponse) {
+	fmt.Fprintf(out, "applied_generation: %d\n", active.GetAppliedGeneration())
+	fmt.Fprintf(out, "applied_at_unix: %d\n", active.GetAppliedAtUnixSeconds())
+	if strings.TrimSpace(active.GetConfigStore()) == "" {
+		fmt.Fprintln(out, "config_store: not configured")
+	} else {
+		fmt.Fprintf(out, "config_store: %s\n", active.GetConfigStore())
+	}
+	for _, warning := range active.GetWarnings() {
+		fmt.Fprintf(out, "warning: %s\n", warning)
+	}
+}
+
+func NewRuntimeStatusCommand(flags *runtimecli.Flags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Show runtime enproxy status",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_ = args
+			client, err := controlClient(flags)
+			if err != nil {
+				return err
+			}
+			resp, err := client.GetActiveConfig(cmd.Context(), &controlpb.GetActiveConfigRequest{})
+			if err != nil {
+				return err
+			}
+			printActiveConfig(cmd.OutOrStdout(), resp)
+			return nil
+		},
+	}
+}
+
+func NewRuntimeReloadCommand(flags *runtimecli.Flags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "reload",
+		Short: "Reload enproxy config from its configured store",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_ = args
+			client, err := controlClient(flags)
+			if err != nil {
+				return err
+			}
+			resp, err := client.ReadAndApplyConfig(cmd.Context(), &controlpb.ReadAndApplyConfigRequest{})
+			if err != nil {
+				return err
+			}
+			printActiveConfig(cmd.OutOrStdout(), resp)
+			return nil
+		},
+	}
+}
+
+func runtimeFormatFromPath(pathValue, explicit string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return strings.ToLower(strings.TrimSpace(explicit))
+	}
+	ext := strings.TrimPrefix(filepath.Ext(pathValue), ".")
+	if ext == "yml" {
+		return "yaml"
+	}
+	if ext != "" {
+		return strings.ToLower(ext)
+	}
+	return "yaml"
+}
+
+func NewRuntimeConfigPrintCommand(flags *runtimecli.Flags) *cobra.Command {
+	format := "yaml"
+	cmd := &cobra.Command{
+		Use:   "print",
+		Short: "Print the effective runtime config",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_ = args
+			client, err := controlClient(flags)
+			if err != nil {
+				return err
+			}
+			resp, err := client.GetActiveConfig(cmd.Context(), &controlpb.GetActiveConfigRequest{Format: format})
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprint(cmd.OutOrStdout(), resp.GetConfigText())
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&format, "format", format, "Output format: yaml, json, or toml")
+	return cmd
+}
+
+func NewRuntimeConfigValidateCommand(flags *runtimecli.Flags) *cobra.Command {
+	format := ""
+	cmd := &cobra.Command{
+		Use:   "validate --file CONFIG",
+		Short: "Validate config text through the runtime control service",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			_ = args
+			file, err := cmd.Flags().GetString("file")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(file) == "" {
+				return kflags.NewUsageErrorf("must specify --file")
+			}
+			data, err := os.ReadFile(file)
+			if err != nil {
+				return err
+			}
+			client, err := controlClient(flags)
+			if err != nil {
+				return err
+			}
+			resp, err := client.ValidateConfig(cmd.Context(), &controlpb.ValidateConfigRequest{
+				Format:     runtimeFormatFromPath(file, format),
+				ConfigText: string(data),
+			})
+			if err != nil {
+				return err
+			}
+			for _, warning := range resp.GetWarnings() {
+				fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", warning)
+			}
+			if !resp.GetValid() {
+				return fmt.Errorf("invalid config: %s", resp.GetError())
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Config: OK")
+			return nil
+		},
+	}
+	cmd.Flags().String("file", "", "Config file to validate")
+	cmd.Flags().StringVar(&format, "format", format, "Input format override: yaml, json, or toml")
+	return cmd
+}
+
+func NewRuntimeConfigCommand(flags *runtimecli.Flags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Inspect and validate runtime enproxy configuration",
+	}
+	cmd.AddCommand(
+		NewRuntimeConfigPrintCommand(flags),
+		NewRuntimeConfigValidateCommand(flags),
+	)
+	return cmd
+}
+
+func NewRuntimeCommand() *cobra.Command {
+	flags := &runtimecli.Flags{}
+	cmd := &cobra.Command{
+		Use:   "runtime",
+		Short: "Control a running enproxy through its mounted management API",
+	}
+	flags.Register(&kcobra.FlagSet{FlagSet: cmd.PersistentFlags()}, "")
+	cmd.AddCommand(
+		NewRuntimeStatusCommand(flags),
+		NewRuntimeReloadCommand(flags),
+		NewRuntimeConfigCommand(flags),
+		runtimecli.NewDiagnosticsSubcommand(flags),
+	)
+	return cmd
+}
+
 func NewRoot(rng *rand.Rand) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "enproxyctl",
@@ -219,7 +412,7 @@ func NewRoot(rng *rand.Rand) *cobra.Command {
 	}
 
 	flags := enproxy.DefaultFlags().Register(&kcobra.FlagSet{FlagSet: root.PersistentFlags()}, "")
-	root.AddCommand(NewConfigCommand(rng, flags))
+	root.AddCommand(NewConfigCommand(rng, flags), NewRuntimeCommand())
 	return root
 }
 

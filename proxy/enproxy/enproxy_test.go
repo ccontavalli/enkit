@@ -2,9 +2,11 @@ package enproxy
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	eclient "github.com/ccontavalli/enkit/lib/client"
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/factory"
 	"github.com/ccontavalli/enkit/lib/kflags"
@@ -15,6 +17,8 @@ import (
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	"github.com/ccontavalli/enkit/lib/token"
+	runtimepb "github.com/ccontavalli/enkit/lib/uiblocks/runtime/proto"
+	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
 	"github.com/ccontavalli/enkit/proxy/ptunnel"
@@ -22,6 +26,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"io"
 	"log"
 	"math/rand"
@@ -173,6 +179,48 @@ func MetricsMapping(host, path string) Mapping {
 	}
 }
 
+func ControlMapping(host, path string) Mapping {
+	return Mapping{
+		From: httpp.HostPath{
+			Host: host,
+			Path: path,
+		},
+		Auth:   httpp.MappingPublic,
+		Target: Target{Control: &ControlTarget{}},
+	}
+}
+
+type startedControlEndpoint struct {
+	ep       *Enproxy
+	frontend string
+	control  controlpb.EnproxyControlClient
+	runtime  runtimepb.RuntimeDiagnosticsClient
+}
+
+func startControlEndpoint(t *testing.T, mods ...Modifier) startedControlEndpoint {
+	t.Helper()
+
+	rng := rand.New(rand.NewSource(1))
+	var frontend string
+	var wg sync.WaitGroup
+	mods = append(mods, WithHttpStarter(Server(&wg, &frontend)))
+	ep, err := New(rng, mods...)
+	require.NoError(t, err)
+	require.NotNil(t, ep)
+
+	require.NoError(t, ep.Run())
+	wg.Wait()
+
+	conn, err := eclient.Connect(frontend+"control/grpc/", eclient.WithInsecure())
+	require.NoError(t, err)
+	return startedControlEndpoint{
+		ep:       ep,
+		frontend: frontend,
+		control:  controlpb.NewEnproxyControlClient(conn),
+		runtime:  runtimepb.NewRuntimeDiagnosticsClient(conn),
+	}
+}
+
 func singleProxyModule(t *testing.T, modules map[string]runtimeModule) *proxyRuntimeModule {
 	proxies := []*proxyRuntimeModule{}
 	for _, module := range modules {
@@ -214,6 +262,20 @@ func samePrometheusValue(one, two interface{}) bool {
 		return one == two
 	}
 	return reflect.ValueOf(one).Pointer() == reflect.ValueOf(two).Pointer()
+}
+
+type failingConfigBinding struct {
+	err error
+}
+
+func (binding failingConfigBinding) Marshal(value interface{}) error {
+	_ = value
+	return binding.err
+}
+
+func (binding failingConfigBinding) Unmarshal(value interface{}) error {
+	_ = value
+	return nil
 }
 
 func TestNormalizeConfigMaterializesRepresentableDefaults(t *testing.T) {
@@ -2379,6 +2441,341 @@ func TestMetricsModuleExpandsTrailingSlashRoute(t *testing.T) {
 	err = protocol.Get(proxy+"metrics/scrape", protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("metrics.test")))
 	assert.NoError(t, err)
 	assert.Contains(t, body, `nasshp_pool_gets{module="default"} 0`)
+}
+
+func TestControlModuleServesUIAndGRPCWeb(t *testing.T) {
+	config := Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	}
+
+	started := startControlEndpoint(t, WithConfig(config))
+	fe := started.frontend
+
+	resp, _ := GetWithHost(t, fe+"control", "")
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusPermanentRedirect, resp.StatusCode)
+	assert.Equal(t, "/control/", resp.Header.Get("Location"))
+
+	resp, body := GetWithHost(t, fe+"control/", "")
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Contains(t, body, "enproxy control")
+
+	client := started.control
+	activeConfig, err := client.GetActiveConfig(context.Background(), &controlpb.GetActiveConfigRequest{Format: "json"})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), activeConfig.GetAppliedGeneration())
+	assert.Empty(t, activeConfig.GetConfigStore())
+	assert.Contains(t, activeConfig.GetConfigText(), "\n  \"mapping\":")
+	assert.Contains(t, activeConfig.GetJsonConfigText(), "\n  \"mapping\":")
+	assert.Contains(t, activeConfig.GetConfigText(), "\n        \"path\": \"/control\"")
+
+	runtimeClient := started.runtime
+	runtimeStatus, err := runtimeClient.GetRuntimeDiagnostics(context.Background(), &runtimepb.GetRuntimeDiagnosticsRequest{
+		GoroutineGroupLimit: 10,
+	})
+	require.NoError(t, err)
+	runtimeData := runtimeStatus.GetData()
+	require.NotNil(t, runtimeData.GetGoRuntime())
+	require.NotNil(t, runtimeData.GetProcess())
+	assert.Greater(t, runtimeData.GetGoRuntime().GetGoroutines(), int32(0))
+	assert.Equal(t, int32(os.Getpid()), runtimeData.GetProcess().GetPid())
+	assert.Greater(t, runtimeData.GetProcess().GetThreadCount(), int32(0))
+	assert.NotEmpty(t, runtimeData.GetGoroutineGroups())
+	assert.NotEmpty(t, runtimeData.GetThreads())
+	assert.True(t, runtimeStatus.GetConfig().GetGoroutinesAvailable())
+}
+
+func TestControlModuleAppliesDraftConfig(t *testing.T) {
+	config := Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	}
+
+	started := startControlEndpoint(t, WithConfig(config))
+	ep := started.ep
+	client := started.control
+	resp, err := client.ApplyConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format: "yaml",
+		ConfigText: `
+mapping:
+  - name: applied
+    from:
+      path: /control
+    auth: public
+    target:
+      control: {}
+`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), resp.GetAppliedGeneration())
+	assert.Contains(t, resp.GetConfigText(), "name: applied")
+	assert.Contains(t, resp.GetJsonConfigText(), "\"name\": \"applied\"")
+
+	_, err = client.ApplyConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:     "yaml",
+		ConfigText: "mapping: []",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	after := ep.GetActiveConfig()
+	assert.Equal(t, uint64(2), after.AppliedGeneration)
+	assert.Equal(t, "applied", after.Config.Mapping[0].Name)
+}
+
+func TestControlModuleSavesDraftConfigToStore(t *testing.T) {
+	flags := DefaultFlags()
+	flags.ConfigStore = factory.DefaultAppConfigFlags()
+	flags.ConfigStore.Directory.Path = t.TempDir()
+	writeDefaultConfigForFlags(t, flags.ConfigStore, Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	})
+
+	started := startControlEndpoint(t, FromFlags(flags))
+	client := started.control
+	saveResp, err := client.ValidateAndWriteConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format: "yaml",
+		ConfigText: `
+mapping:
+  - name: saved
+    from:
+      path: /control
+    auth: public
+    target:
+      control: {}
+`,
+	})
+	require.NoError(t, err)
+	assert.True(t, saveResp.GetValid())
+	assert.Contains(t, saveResp.GetNormalizedConfigText(), "name: saved")
+
+	activeConfig, err := client.GetActiveConfig(context.Background(), &controlpb.GetActiveConfigRequest{Format: "json"})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), activeConfig.GetAppliedGeneration())
+	assert.NotEmpty(t, activeConfig.GetConfigStore())
+	assert.Contains(t, activeConfig.GetConfigText(), "\"control\"")
+
+	workspace, store, binding, _, err := OpenConfigBinding(rand.New(rand.NewSource(2)), flags)
+	require.NoError(t, err)
+	defer workspace.Close()
+	defer store.Close()
+	stored, _, err := ParseConfigBinding(binding, "")
+	require.NoError(t, err)
+	require.Len(t, stored.Mapping, 1)
+	assert.Equal(t, "saved", stored.Mapping[0].Name)
+
+	reloadResp, err := client.ReadAndApplyConfig(context.Background(), &controlpb.ReadAndApplyConfigRequest{Format: "json"})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), reloadResp.GetAppliedGeneration())
+	assert.Contains(t, reloadResp.GetConfigText(), "\"name\": \"saved\"")
+}
+
+func TestControlModuleRejectsGobFormat(t *testing.T) {
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	}))
+	require.NoError(t, err)
+
+	client := newControlService(ep)
+	_, err = client.GetActiveConfig(context.Background(), &controlpb.GetActiveConfigRequest{Format: "gob"})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = client.ValidateConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:     "gob",
+		ConfigText: "not used",
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	_, err = client.ValidateConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:       "yaml",
+		OutputFormat: "gob",
+		ConfigText: `
+mapping:
+  - from:
+      path: /control
+    auth: public
+    target:
+      control: {}
+`,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+func TestControlModuleSaveDraftRejectsBadOutputFormatBeforeWritingStore(t *testing.T) {
+	flags := DefaultFlags()
+	flags.ConfigStore = factory.DefaultAppConfigFlags()
+	flags.ConfigStore.Directory.Path = t.TempDir()
+	writeDefaultConfigForFlags(t, flags.ConfigStore, Config{
+		Mapping: []Mapping{
+			{
+				Name:   "initial",
+				From:   httpp.HostPath{Path: "/control"},
+				Auth:   httpp.MappingPublic,
+				Target: Target{Control: &ControlTarget{}},
+			},
+		},
+	})
+
+	ep, err := New(rand.New(rand.NewSource(1)), FromFlags(flags))
+	require.NoError(t, err)
+
+	client := newControlService(ep)
+	_, err = client.ValidateAndWriteConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:       "yaml",
+		OutputFormat: "xml",
+		ConfigText: `
+mapping:
+  - name: saved
+    from:
+      path: /control
+    auth: public
+    target:
+      control: {}
+`,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	workspace, store, binding, _, err := OpenConfigBinding(rand.New(rand.NewSource(2)), flags)
+	require.NoError(t, err)
+	defer workspace.Close()
+	defer store.Close()
+	stored, _, err := ParseConfigBinding(binding, "")
+	require.NoError(t, err)
+	require.Len(t, stored.Mapping, 1)
+	assert.Equal(t, "initial", stored.Mapping[0].Name)
+}
+
+func TestControlModuleSaveDraftReportsStoreWriteFailureAsRPCError(t *testing.T) {
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	}))
+	require.NoError(t, err)
+	ep.applyMu.Lock()
+	ep.configBinding = failingConfigBinding{err: errors.New("disk full")}
+	ep.configStoreLabel = "failing store"
+	ep.applyMu.Unlock()
+
+	client := newControlService(ep)
+	resp, err := client.ValidateAndWriteConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format: "yaml",
+		ConfigText: `
+mapping:
+  - name: saved
+    from:
+      path: /control
+    auth: public
+    target:
+      control: {}
+`,
+	})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.Internal, status.Code(err))
+	assert.Contains(t, status.Convert(err).Message(), "failed to write configuration")
+	assert.Contains(t, status.Convert(err).Message(), "disk full")
+}
+
+func TestControlModuleSaveDraftRequiresConfigStore(t *testing.T) {
+	config := Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	}
+
+	started := startControlEndpoint(t, WithConfig(config))
+	client := started.control
+	_, err := client.ValidateAndWriteConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format: "yaml",
+		ConfigText: `
+mapping:
+  - from:
+      path: /control
+    auth: public
+    target:
+      control: {}
+`,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+}
+
+func TestControlModuleCanMountGRPCWebWithoutUI(t *testing.T) {
+	web := false
+	config := Config{
+		Mapping: []Mapping{
+			{
+				From: httpp.HostPath{Path: "/control"},
+				Auth: httpp.MappingPublic,
+				Target: Target{Control: &ControlTarget{
+					WebUI: &web,
+				}},
+			},
+		},
+	}
+
+	started := startControlEndpoint(t, WithConfig(config))
+	fe := started.frontend
+
+	resp, _ := GetWithHost(t, fe+"control/", "")
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	client := started.control
+	_, err := client.GetActiveConfig(context.Background(), &controlpb.GetActiveConfigRequest{})
+	require.NoError(t, err)
+}
+
+func TestControlModuleRequiresAuthenticationByDefault(t *testing.T) {
+	config := Config{
+		Mapping: []Mapping{
+			{
+				From:   httpp.HostPath{Path: "/control"},
+				Target: Target{Control: &ControlTarget{}},
+			},
+		},
+	}
+
+	_, err := New(rand.New(rand.NewSource(1)), WithConfig(config))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "control target requires authentication")
+}
+
+func TestRejectedControlReloadDoesNotUpdateActiveSnapshot(t *testing.T) {
+	initial := Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+		},
+	}
+	updated := Config{
+		Mapping: []Mapping{
+			ControlMapping("", "/control"),
+			ControlMapping("", "/control"),
+		},
+	}
+
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(initial))
+	require.NoError(t, err)
+	before := ep.GetActiveConfig()
+	require.Equal(t, uint64(1), before.AppliedGeneration)
+
+	err = ep.ApplyConfigStruct(updated)
+	require.Error(t, err)
+	after := ep.GetActiveConfig()
+	assert.Equal(t, before.AppliedGeneration, after.AppliedGeneration)
+	assert.Equal(t, before.Config.Mapping[0].From.Path, after.Config.Mapping[0].From.Path)
 }
 
 func TestMetricsModuleRequiresAuthenticationByDefault(t *testing.T) {

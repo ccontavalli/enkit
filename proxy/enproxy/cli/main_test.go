@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config/marshal"
+	runtimecli "github.com/ccontavalli/enkit/lib/uiblocks/runtime/cli"
 	"github.com/ccontavalli/enkit/proxy/enproxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -237,6 +238,23 @@ tunnels:
 	require.NoError(t, err)
 	assert.Empty(t, stdout)
 	assert.Empty(t, stderr)
+}
+
+func TestRuntimeFormatFromPath(t *testing.T) {
+	assert.Equal(t, "yaml", runtimeFormatFromPath("config.yml", ""))
+	assert.Equal(t, "json", runtimeFormatFromPath("config.yaml", "json"))
+	assert.Equal(t, "toml", runtimeFormatFromPath("config.toml", ""))
+	assert.Equal(t, "yaml", runtimeFormatFromPath("config", ""))
+}
+
+func TestParseRuntimeCookie(t *testing.T) {
+	cookie, err := runtimecli.ParseCookie("session=abc=123")
+	require.NoError(t, err)
+	assert.Equal(t, "session", cookie.Name)
+	assert.Equal(t, "abc=123", cookie.Value)
+
+	_, err = runtimecli.ParseCookie("missing-separator")
+	require.Error(t, err)
 }
 
 func TestConfigPrintRejectsLegacyConfig(t *testing.T) {

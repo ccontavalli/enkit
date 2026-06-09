@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package enproxy.control;
+
+option go_package = "github.com/ccontavalli/enkit/proxy/enproxy/proto;controlpb";
+
+service EnproxyControl {
+  rpc GetActiveConfig(GetActiveConfigRequest) returns (GetActiveConfigResponse) {}
+  rpc ValidateConfig(ValidateConfigRequest) returns (ValidateConfigResponse) {}
+  rpc ApplyConfig(ValidateConfigRequest) returns (GetActiveConfigResponse) {}
+  rpc ValidateAndWriteConfig(ValidateConfigRequest) returns (ValidateConfigResponse) {}
+  rpc ReadAndApplyConfig(ReadAndApplyConfigRequest) returns (GetActiveConfigResponse) {}
+}
+
+message GetActiveConfigRequest {
+  string format = 1;
+}
+
+message GetActiveConfigResponse {
+  string format = 1;
+  string config_text = 2;
+  repeated string warnings = 3;
+  uint64 applied_generation = 4;
+  int64 applied_at_unix_seconds = 5;
+  string config_store = 6;
+  string json_config_text = 7;
+}
+
+message ValidateConfigRequest {
+  string format = 1;
+  string config_text = 2;
+  string output_format = 3;
+}
+
+message ValidateConfigResponse {
+  bool valid = 1;
+  string error = 2;
+  repeated string warnings = 3;
+  string normalized_config_text = 4;
+  string normalized_json_config_text = 5;
+}
+
+message ReadAndApplyConfigRequest {
+  string format = 1;
+}

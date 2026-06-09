@@ -1,0 +1,223 @@
+package enproxy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/ccontavalli/enkit/lib/config/marshal"
+	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+type controlService struct {
+	controlpb.UnimplementedEnproxyControlServer
+	ep *Enproxy
+}
+
+type controlConfigFormats struct {
+	input  string
+	output string
+}
+
+func newControlService(ep *Enproxy) *controlService {
+	return &controlService{ep: ep}
+}
+
+func (svc *controlService) GetActiveConfig(ctx context.Context, req *controlpb.GetActiveConfigRequest) (*controlpb.GetActiveConfigResponse, error) {
+	_ = ctx
+	return activeConfigResponse(svc.ep.GetActiveConfig(), req.GetFormat())
+}
+
+func (svc *controlService) ValidateConfig(ctx context.Context, req *controlpb.ValidateConfigRequest) (*controlpb.ValidateConfigResponse, error) {
+	_ = ctx
+	formats, err := controlFormats(req.GetFormat(), req.GetOutputFormat())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	config, err := unmarshalConfig(req.GetConfigText(), formats.input)
+	if err != nil {
+		return &controlpb.ValidateConfigResponse{
+			Valid: false,
+			Error: err.Error(),
+		}, nil
+	}
+
+	normalized, warnings, err := svc.ep.ValidateConfigStruct(config)
+	if err != nil {
+		return &controlpb.ValidateConfigResponse{
+			Valid: false,
+			Error: err.Error(),
+		}, nil
+	}
+	return successfulValidationResponse(normalized, warnings, formats.output)
+}
+
+func successfulValidationResponse(normalized Config, warnings Warnings, outputFormat string) (*controlpb.ValidateConfigResponse, error) {
+	_, text, err := marshalConfig(normalized, outputFormat)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	_, jsonText, err := marshalConfig(normalized, "json")
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return &controlpb.ValidateConfigResponse{
+		Valid:                    true,
+		Warnings:                 []string(warnings),
+		NormalizedConfigText:     text,
+		NormalizedJsonConfigText: jsonText,
+	}, nil
+}
+
+func (svc *controlService) ApplyConfig(ctx context.Context, req *controlpb.ValidateConfigRequest) (*controlpb.GetActiveConfigResponse, error) {
+	_ = ctx
+	formats, err := controlFormats(req.GetFormat(), req.GetOutputFormat())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	config, err := unmarshalConfig(req.GetConfigText(), formats.input)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := svc.ep.ApplyConfigStruct(config); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return activeConfigResponse(svc.ep.GetActiveConfig(), formats.output)
+}
+
+func (svc *controlService) ValidateAndWriteConfig(ctx context.Context, req *controlpb.ValidateConfigRequest) (*controlpb.ValidateConfigResponse, error) {
+	_ = ctx
+	formats, err := controlFormats(req.GetFormat(), req.GetOutputFormat())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	config, err := unmarshalConfig(req.GetConfigText(), formats.input)
+	if err != nil {
+		return &controlpb.ValidateConfigResponse{
+			Valid: false,
+			Error: err.Error(),
+		}, nil
+	}
+	normalized, warnings, err := svc.ep.ValidateConfigStruct(config)
+	if err != nil {
+		return &controlpb.ValidateConfigResponse{
+			Valid: false,
+			Error: err.Error(),
+		}, nil
+	}
+	response, err := successfulValidationResponse(normalized, warnings, formats.output)
+	if err != nil {
+		return nil, err
+	}
+	if err := svc.ep.writeConfigStruct(normalized); err != nil {
+		if errors.Is(err, errConfigStoreUnavailable) {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return response, nil
+}
+
+func (svc *controlService) ReadAndApplyConfig(ctx context.Context, req *controlpb.ReadAndApplyConfigRequest) (*controlpb.GetActiveConfigResponse, error) {
+	_ = ctx
+	format, _, err := marshallerForControlFormat(req.GetFormat())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	if err := svc.ep.ReadAndApplyConfig(); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return activeConfigResponse(svc.ep.GetActiveConfig(), format)
+}
+
+func normalizeControlFormat(format string) string {
+	format = strings.ToLower(strings.TrimSpace(format))
+	switch format {
+	case "", "yml":
+		return "yaml"
+	default:
+		return format
+	}
+}
+
+func marshallerForControlFormat(format string) (string, marshal.FileMarshaller, error) {
+	format = normalizeControlFormat(format)
+	switch format {
+	case "json":
+		return format, &marshal.PrettyJsonEncoder{}, nil
+	case "yaml", "toml":
+		marshaller := marshal.ByFormat(format)
+		if marshaller == nil {
+			return "", nil, fmt.Errorf("unknown config format %q", format)
+		}
+		return format, marshaller, nil
+	default:
+		return "", nil, fmt.Errorf("unknown config format %q; expected yaml, json, or toml", format)
+	}
+}
+
+func controlFormats(inputFormat, outputFormat string) (controlConfigFormats, error) {
+	input, _, err := marshallerForControlFormat(inputFormat)
+	if err != nil {
+		return controlConfigFormats{}, err
+	}
+	output := input
+	if strings.TrimSpace(outputFormat) != "" {
+		output, _, err = marshallerForControlFormat(outputFormat)
+		if err != nil {
+			return controlConfigFormats{}, err
+		}
+	}
+	return controlConfigFormats{input: input, output: output}, nil
+}
+
+func marshalConfig(config Config, format string) (string, string, error) {
+	format, marshaller, err := marshallerForControlFormat(format)
+	if err != nil {
+		return "", "", err
+	}
+	data, err := marshaller.Marshal(config)
+	if err != nil {
+		return "", "", err
+	}
+	return format, string(data), nil
+}
+
+func unmarshalConfig(text, format string) (Config, error) {
+	_, marshaller, err := marshallerForControlFormat(format)
+	if err != nil {
+		return Config{}, err
+	}
+	var config Config
+	if err := marshaller.Unmarshal([]byte(text), &config); err != nil {
+		return Config{}, err
+	}
+	return config, nil
+}
+
+func activeConfigResponse(active ActiveConfig, requestedFormat string) (*controlpb.GetActiveConfigResponse, error) {
+	appliedAt := active.AppliedAt.Unix()
+	if active.AppliedAt.IsZero() {
+		appliedAt = 0
+	}
+	format, text, err := marshalConfig(active.Config, requestedFormat)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	_, jsonText, err := marshalConfig(active.Config, "json")
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	return &controlpb.GetActiveConfigResponse{
+		Format:               format,
+		ConfigText:           text,
+		Warnings:             []string(active.Warnings),
+		AppliedGeneration:    active.AppliedGeneration,
+		AppliedAtUnixSeconds: appliedAt,
+		ConfigStore:          active.ConfigStore,
+		JsonConfigText:       jsonText,
+	}, nil
+}

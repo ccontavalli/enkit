@@ -100,6 +100,10 @@ type moduleBuild struct {
 // refer to the same kind/name but compute different keys, the config is
 // rejected as conflicting. Per-target configuration should live in target; it
 // must not be included in key unless changing it requires replacing the module.
+//
+// Multiple routes may intentionally share the same module ID. Keeping
+// per-route target fields out of key preserves that shared runtime instance
+// instead of accidentally splitting it into separate handlers.
 func (build *moduleBuild) addRoute(ix int, kind, name, key string, module desiredModule, target moduleTarget) error {
 	id := moduleID(kind, name)
 	if err := addDesiredModule(build.state, build.seenModules, ix, kind, name, id, key, module); err != nil {
@@ -122,6 +126,7 @@ func newModuleKinds(defaultNasshRelayHost string) []moduleKind {
 		proxyModuleAdapter{},
 		nasshModuleAdapter{defaultRelayHost: defaultNasshRelayHost},
 		metricsModuleAdapter{},
+		controlModuleAdapter{},
 	}
 }
 

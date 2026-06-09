@@ -9,6 +9,7 @@ go_library(
     importpath = "github.com/ccontavalli/enkit/proxy/enproxy/cli",
     visibility = ["//visibility:private"],
     deps = [
+        "//lib/client",
         "//lib/config",
         "//lib/config/factory",
         "//lib/config/marshal",
@@ -17,7 +18,9 @@ go_library(
         "//lib/khttp",
         "//lib/logger",
         "//lib/srand",
+        "//lib/uiblocks/runtime/cli",
         "//proxy/enproxy",
+        "//proxy/enproxy/proto",
         "//proxy/httpp",
         "@com_github_spf13_cobra//:cobra",
     ],
@@ -38,6 +41,7 @@ go_test(
     embed = [":cli_lib"],
     deps = [
         "//lib/config/marshal",
+        "//lib/uiblocks/runtime/cli",
         "//proxy/enproxy",
         "//proxy/httpp",
         "@com_github_stretchr_testify//assert",

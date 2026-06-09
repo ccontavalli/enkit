@@ -61,6 +61,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+// Module structs configure named runtime handler instances. A route selects an
+// instance with Mapping.Module and supplies per-route settings in Target.
+// Several routes may intentionally share the same module instance so runtime
+// state, metrics, caches, and future counters are shared across mounts. An
+// empty module name selects the implicit "default" instance.
 type ProxyModule struct {
 	To        string           `json:"to,omitempty" yaml:"to,omitempty" toml:"to,omitempty"`
 	Transform *httpp.Transform `json:"transform,omitempty" yaml:"transform,omitempty" toml:"transform,omitempty"`
@@ -85,18 +90,28 @@ type MetricsModule struct {
 type MetricsTarget struct {
 }
 
+type ControlModule struct {
+}
+
+type ControlTarget struct {
+	WebUI *bool `json:"webui,omitempty" yaml:"webui,omitempty" toml:"webui,omitempty"`
+}
+
 type Target struct {
 	Proxy   *ProxyTarget   `json:"proxy,omitempty" yaml:"proxy,omitempty" toml:"proxy,omitempty"`
 	Nassh   *NasshTarget   `json:"nassh,omitempty" yaml:"nassh,omitempty" toml:"nassh,omitempty"`
 	Metrics *MetricsTarget `json:"metrics,omitempty" yaml:"metrics,omitempty" toml:"metrics,omitempty"`
+	Control *ControlTarget `json:"control,omitempty" yaml:"control,omitempty" toml:"control,omitempty"`
 }
 
 type Mapping struct {
-	Name   string            `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
-	From   httpp.HostPath    `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
-	Auth   httpp.MappingAuth `json:"auth,omitempty" yaml:"auth,omitempty" toml:"auth,omitempty"`
-	Module string            `json:"module,omitempty" yaml:"module,omitempty" toml:"module,omitempty"`
-	Target Target            `json:"target,omitempty" yaml:"target,omitempty" toml:"target,omitempty"`
+	Name string            `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
+	From httpp.HostPath    `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
+	Auth httpp.MappingAuth `json:"auth,omitempty" yaml:"auth,omitempty" toml:"auth,omitempty"`
+	// Module selects the named runtime handler instance for this route. If
+	// empty, the route uses the implicit "default" instance for the target kind.
+	Module string `json:"module,omitempty" yaml:"module,omitempty" toml:"module,omitempty"`
+	Target Target `json:"target,omitempty" yaml:"target,omitempty" toml:"target,omitempty"`
 }
 
 const defaultModuleName = "default"
@@ -106,6 +121,7 @@ type Config struct {
 	ProxyModules   map[string]ProxyModule   `json:"proxymodules,omitempty" yaml:"proxymodules,omitempty" toml:"proxymodules,omitempty"`
 	NasshModules   map[string]NasshModule   `json:"nasshmodules,omitempty" yaml:"nasshmodules,omitempty" toml:"nasshmodules,omitempty"`
 	MetricsModules map[string]MetricsModule `json:"metricsmodules,omitempty" yaml:"metricsmodules,omitempty" toml:"metricsmodules,omitempty"`
+	ControlModules map[string]ControlModule `json:"controlmodules,omitempty" yaml:"controlmodules,omitempty" toml:"controlmodules,omitempty"`
 
 	// Which URLs to map to which modules or targets.
 	Mapping []Mapping `json:"mapping,omitempty" yaml:"mapping,omitempty" toml:"mapping,omitempty"`
@@ -1174,16 +1190,23 @@ func (ep *Enproxy) ValidateAndWriteConfigStruct(config Config) (Config, Warnings
 		return Config{}, nil, err
 	}
 
+	if err := ep.writeConfigStruct(normalized); err != nil {
+		return Config{}, nil, err
+	}
+	return normalized, warnings, nil
+}
+
+func (ep *Enproxy) writeConfigStruct(config Config) error {
 	ep.applyMu.Lock()
 	binding := ep.configBinding
 	ep.applyMu.Unlock()
 	if binding == nil {
-		return Config{}, nil, errConfigStoreUnavailable
+		return errConfigStoreUnavailable
 	}
-	if err := binding.Marshal(normalized); err != nil {
-		return Config{}, nil, err
+	if err := binding.Marshal(config); err != nil {
+		return fmt.Errorf("failed to write configuration to the configured store: %w", err)
 	}
-	return normalized, warnings, nil
+	return nil
 }
 
 func (ep *Enproxy) ApplyConfigStruct(config Config) error {
