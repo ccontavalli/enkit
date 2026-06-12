@@ -3,7 +3,7 @@ import type { BuildInfoLike } from "./buildinfo_model";
 import { formatBuildTimestamp, formatCommit, formatDirtyFiles } from "./buildinfo_model";
 
 export type BuildInfoDetailsProps = {
-  build: BuildInfoLike | null | undefined;
+  build: BuildInfoLike;
 };
 
 export function BuildInfoDetails(props: BuildInfoDetailsProps) {
@@ -38,7 +38,7 @@ export function BuildInfoDetails(props: BuildInfoDetailsProps) {
         <Table.Tr>
           <Table.Th>Dirty files</Table.Th>
           <Table.Td>
-            <Text size="sm">{formatDirtyFiles(build?.dirtyFiles)}</Text>
+            <Text size="sm" style={{ wordBreak: "break-word" }}>{formatDirtyFiles(build?.dirtyFiles)}</Text>
           </Table.Td>
         </Table.Tr>
       </Table.Tbody>

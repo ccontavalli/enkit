@@ -8,8 +8,12 @@ The uiblock is layered:
 - `proto`: `BuildInfoService.GetBuildInfo`.
 - `backend`: Go service registration backed by `lib/stamp`.
 - `frontend`: framework-neutral TypeScript client, generated frontend metadata,
-  formatting, and reload helpers.
-- `frontend:mantine`: optional Mantine components.
+  formatting, reload helpers, and a rate-limited build-info loader.
+- `frontend:react`: React hook for polling build metadata without any UI
+  toolkit dependency.
+- `frontend:mantine`: optional Mantine components. `BuildInfoBlock` is an
+  app-shell notifier and renders only when the frontend/backend builds differ.
+  `BuildInfoPanel` renders full build metadata for admin and settings pages.
 - `cli`: command-line inspection of running binaries.
 
 ## Workspace Status

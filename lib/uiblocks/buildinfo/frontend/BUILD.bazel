@@ -3,6 +3,7 @@ load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 ts_project(
     name = "client_ts",
     srcs = [
+        "buildinfo_loader.ts",
         "buildinfo_client.ts",
         "buildinfo_model.ts",
     ],
@@ -21,10 +22,29 @@ ts_project(
 )
 
 ts_project(
+    name = "react",
+    srcs = ["useBuildInfo.react.ts"],
+    declaration = True,
+    transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":client_ts",
+        "//:node_modules/@types/node",
+        "//:node_modules/@types/react",
+        "//:node_modules/react",
+    ],
+)
+
+ts_project(
     name = "mantine",
     srcs = [
         "BuildInfoBlock.mantine.tsx",
         "BuildInfoDetails.mantine.tsx",
+        "BuildInfoPanel.mantine.tsx",
     ],
     declaration = True,
     transpiler = "tsc",
@@ -35,6 +55,7 @@ ts_project(
     visibility = ["//visibility:public"],
     deps = [
         ":client_ts",
+        ":react",
         "//:node_modules/@mantine/core",
         "//:node_modules/@types/node",
         "//:node_modules/@types/react",
