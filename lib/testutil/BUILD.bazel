@@ -1,10 +1,11 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "testutil",
     testonly = True,
     srcs = [
         "assert.go",
+        "fd.go",
         "fs.go",
         "helpers.go",
     ],
@@ -15,5 +16,15 @@ go_library(
         "@com_github_psanford_memfs//:memfs",
         "@org_golang_google_protobuf//testing/protocmp",
         "@rules_go//go/tools/bazel",
+    ],
+)
+
+go_test(
+    name = "testutil_test",
+    srcs = ["fd_test.go"],
+    embed = [":testutil"],
+    deps = [
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
     ],
 )

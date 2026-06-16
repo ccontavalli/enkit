@@ -1,12 +1,24 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "knetwork",
     srcs = [
+        "duplicate.go",
         "nopclose.go",
         "ports.go",
         "shutdown.go",
     ],
     importpath = "github.com/ccontavalli/enkit/lib/knetwork",
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "knetwork_test",
+    srcs = ["duplicate_test.go"],
+    embed = [":knetwork"],
+    deps = [
+        "//lib/testutil",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
 )
