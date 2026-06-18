@@ -4,6 +4,7 @@ go_library(
     name = "knetwork",
     srcs = [
         "duplicate.go",
+        "listener_key.go",
         "nopclose.go",
         "ports.go",
         "shutdown.go",
@@ -14,7 +15,10 @@ go_library(
 
 go_test(
     name = "knetwork_test",
-    srcs = ["duplicate_test.go"],
+    srcs = [
+        "duplicate_test.go",
+        "listener_key_test.go",
+    ],
     embed = [":knetwork"],
     deps = [
         "//lib/testutil",
