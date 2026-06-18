@@ -12,7 +12,6 @@ import (
 	"github.com/kirsle/configdir"
 	"golang.org/x/crypto/acme/autocert"
 	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 	"net"
 	"net/http"
 	"os"
@@ -52,13 +51,25 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	return f
 }
 
-func FromFlags(flags *Flags, doms ...string) Modifier {
-	return func(opts *Server) error {
-		if err := FromServerFlags(flags.ServerFlags)(opts); err != nil {
+func FromFlags(flags *Flags, doms ...string) ServerModifier {
+	return func(opts *ServerBuilder) error {
+		if err := ConfigFromFlags(flags, doms...)(&opts.ConfigBuilder); err != nil {
 			return err
 		}
+		if flags.Cache == "" {
+			opts.log("Let's encrypt autocert -- disabled, empty --cert-cache")
+			return nil
+		}
+		domains := append(doms, strings.Split(flags.Domains, ",")...)
+		opts.log("Let's encrypt autocert -- enabled, storing certificates in '%s'", flags.Cache)
+		opts.log("Let's encrypt autocert -- allowing domains %q", domains)
+		return nil
+	}
+}
 
-		if err := FromAutocertFlags(flags.AutocertFlags, doms...)(opts); err != nil {
+func ConfigFromFlags(flags *Flags, doms ...string) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		if err := FromServerFlags(flags.ServerFlags)(opts); err != nil {
 			return err
 		}
 
@@ -66,8 +77,13 @@ func FromFlags(flags *Flags, doms ...string) Modifier {
 			return err
 		}
 
-		if err := WithTLSOptions(ktls.FromFlags(flags.TLS))(opts); err != nil {
-			return err
+		if opts.HTTPS != nil && opts.HTTPS.Addr != "" {
+			if err := FromAutocertFlags(flags.AutocertFlags, doms...)(opts); err != nil {
+				return err
+			}
+			if err := WithTLSOptions(ktls.FromFlags(flags.TLS))(opts); err != nil {
+				return err
+			}
 		}
 
 		return nil
@@ -145,23 +161,28 @@ func addDefaultPort(address string, port int) (string, error) {
 	return net.JoinHostPort(shost, strconv.Itoa(port)), nil
 }
 
+type ServerBuilder struct {
+	ConfigBuilder
+
+	log logger.Printer
+	run func(logger.Printer, *http.Server) error
+}
+
 type Server struct {
+	Config
+
 	// Function to use to log output.
 	log logger.Printer
 
-	// Functions used to start the http (or https) server.
+	// Function used to start the http (or https) server.
 	run func(logger.Printer, *http.Server) error
-
-	HTTP  *http.Server
-	HTTPS *http.Server
-	HTTP2 *http2.Server
 }
 
-type Modifier func(opts *Server) error
+type ServerModifier func(opts *ServerBuilder) error
 
-type Modifiers []Modifier
+type ServerModifiers []ServerModifier
 
-func (mods Modifiers) Apply(opts *Server) error {
+func (mods ServerModifiers) Apply(opts *ServerBuilder) error {
 	for _, m := range mods {
 		if err := m(opts); err != nil {
 			return err
@@ -170,8 +191,14 @@ func (mods Modifiers) Apply(opts *Server) error {
 	return nil
 }
 
-func FromServerFlags(flags *ServerFlags) Modifier {
-	return func(opts *Server) error {
+func WithConfigModifiers(mods ...ConfigModifier) ServerModifier {
+	return func(opts *ServerBuilder) error {
+		return ConfigModifiers(mods).Apply(&opts.ConfigBuilder)
+	}
+}
+
+func FromServerFlags(flags *ServerFlags) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
 		httpsAddr, httpAddr := "", ""
 		var err error
 		if flags.HttpAddress != "" || flags.HttpPort > 0 {
@@ -190,9 +217,10 @@ func FromServerFlags(flags *ServerFlags) Modifier {
 			return kflags.NewUsageErrorf("neither an http or https address were specified - use --http(s)-address or --http(s)-port")
 		}
 
-		WithHTTPSAddr(httpsAddr)(opts)
-		WithHTTPAddr(httpAddr)(opts)
-		return nil
+		if err := WithHTTPSAddr(httpsAddr)(opts); err != nil {
+			return err
+		}
+		return WithHTTPAddr(httpAddr)(opts)
 	}
 }
 
@@ -218,8 +246,8 @@ func (f *AutocertFlags) Register(set kflags.FlagSet, prefix string) *AutocertFla
 	return f
 }
 
-func FromAutocertFlags(flags *AutocertFlags, doms ...string) Modifier {
-	return func(opts *Server) error {
+func FromAutocertFlags(flags *AutocertFlags, doms ...string) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
 		cacheDir := ""
 		if flags.Cache != "" {
 			if err := os.MkdirAll(flags.Cache, 0700); err != nil {
@@ -227,7 +255,6 @@ func FromAutocertFlags(flags *AutocertFlags, doms ...string) Modifier {
 			}
 			cacheDir = flags.Cache
 		} else {
-			opts.log("Let's encrypt autocert -- disabled, empty --cert-cache")
 			return nil
 		}
 
@@ -236,65 +263,86 @@ func FromAutocertFlags(flags *AutocertFlags, doms ...string) Modifier {
 	}
 }
 
-func WithAutocert(cachedir string, domains ...string) Modifier {
+func WithHandler(handler http.Handler) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		if handler == nil {
+			return fmt.Errorf("nil handler")
+		}
+		opts.Handler = handler
+		return nil
+	}
+}
+
+func WithHTTPWrapper(wrapper func(http.Handler) http.Handler) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		if wrapper == nil {
+			return fmt.Errorf("nil http wrapper")
+		}
+		opts.HTTPWrappers = append(opts.HTTPWrappers, wrapper)
+		return nil
+	}
+}
+
+func WithAutocert(cachedir string, domains ...string) ConfigModifier {
 	certManager := autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
 		HostPolicy: autocert.HostWhitelist(domains...),
 		Cache:      autocert.DirCache(cachedir),
 	}
 
-	return func(opts *Server) error {
-		opts.log("Let's encrypt autocert -- enabled, storing certificates in '%s'", cachedir)
-		opts.log("Let's encrypt autocert -- allowing domains %q", domains)
-
-		// Install the certificate "fetcher" in the https server.
-		if err := WithTLSOptions(ktls.WithGetCertificate(certManager.GetCertificate))(opts); err != nil {
+	return func(opts *ConfigBuilder) error {
+		if err := WithHTTPWrapper(certManager.HTTPHandler)(opts); err != nil {
 			return err
 		}
-
-		// Install the challenger responder/redirector in the http server.
-		opts.HTTP.Handler = certManager.HTTPHandler(opts.HTTP.Handler)
-		return nil
+		return WithTLSOptions(ktls.WithGetCertificate(certManager.GetCertificate))(opts)
 	}
 }
 
-func WithTLSOptions(mods ...ktls.Modifier) Modifier {
-	return func(opts *Server) error {
-		config := opts.HTTPS.TLSConfig
+func WithTLSOptions(mods ...ktls.Modifier) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		server := ensureHTTPSServer(opts)
+		config := server.TLSConfig
 		if config == nil {
 			config = &tls.Config{}
 		} else {
 			config = config.Clone()
 		}
-		opts.HTTPS.TLSConfig = config
+		server.TLSConfig = config
 
 		return ktls.Modifiers(mods).Apply(config)
 	}
 }
 
-func WithHTTPServerOptions(mods ...kserver.Modifier) Modifier {
-	return func(opts *Server) error {
-		return kserver.Modifiers(mods).Apply(opts.HTTP)
+func WithHTTPServerOptions(mods ...kserver.Modifier) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		return kserver.Modifiers(mods).Apply(ensureHTTPServer(opts))
 	}
 }
 
-func WithHTTPSServerOptions(mods ...kserver.Modifier) Modifier {
-	return func(opts *Server) error {
-		return kserver.Modifiers(mods).Apply(opts.HTTPS)
+func WithHTTPSServerOptions(mods ...kserver.Modifier) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		return kserver.Modifiers(mods).Apply(ensureHTTPSServer(opts))
 	}
 }
 
-func WithServerOptions(mods ...kserver.Modifier) Modifier {
-	return func(opts *Server) error {
-		if err := WithHTTPServerOptions(mods...)(opts); err != nil {
-			return err
+func WithServerOptions(mods ...kserver.Modifier) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		if opts.HTTP != nil {
+			if err := kserver.Modifiers(mods).Apply(opts.HTTP); err != nil {
+				return err
+			}
 		}
-		return WithHTTPSServerOptions(mods...)(opts)
+		if opts.HTTPS != nil {
+			if err := kserver.Modifiers(mods).Apply(opts.HTTPS); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 }
 
-func WithHTTP2ServerOptions(mods ...kserver.Modifier2) Modifier {
-	return func(opts *Server) error {
+func WithHTTP2ServerOptions(mods ...kserver.Modifier2) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
 		if opts.HTTP2 == nil {
 			opts.HTTP2 = &http2.Server{}
 		}
@@ -303,31 +351,39 @@ func WithHTTP2ServerOptions(mods ...kserver.Modifier2) Modifier {
 	}
 }
 
-func WithHTTPAddr(addr string) Modifier {
-	return func(opts *Server) error {
-		opts.HTTP.Addr = addr
+func WithHTTPAddr(addr string) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		ensureHTTPServer(opts).Addr = addr
 		return nil
 	}
 }
 
-func WithHTTPSAddr(addr string) Modifier {
-	return func(opts *Server) error {
-		opts.HTTPS.Addr = addr
+func WithHTTPSAddr(addr string) ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		if addr == "" {
+			opts.HTTPS = nil
+			return nil
+		}
+		server := ensureHTTPSServer(opts)
+		server.Addr = addr
+		if server.TLSConfig == nil {
+			server.TLSConfig = &tls.Config{}
+		}
 		return nil
 	}
 }
 
-func WithLogger(log logger.Printer) Modifier {
-	return func(opts *Server) error {
+func WithLogger(log logger.Printer) ServerModifier {
+	return func(opts *ServerBuilder) error {
 		opts.log = log
 		return nil
 	}
 }
 
-func WithWaiter(wg *sync.WaitGroup, httpa, httpsa **net.TCPAddr) Modifier {
+func WithWaiter(wg *sync.WaitGroup, httpa, httpsa **net.TCPAddr) ServerModifier {
 	defer wg.Done()
 
-	return func(opts *Server) error {
+	return func(opts *ServerBuilder) error {
 		if opts.run != nil {
 			return fmt.Errorf("WithWaiter is overriding the final runner - incorrect API usage")
 		}
@@ -368,35 +424,16 @@ func WithWaiter(wg *sync.WaitGroup, httpa, httpsa **net.TCPAddr) Modifier {
 	}
 }
 
-func WithH2C() Modifier {
-	return func(opts *Server) error {
-		runner := opts.run
-		if runner == nil {
-			runner = ListenAndServe
-		}
-
-		opts.run = func(log logger.Printer, s *http.Server) error {
-			h2server := opts.HTTP2
-			if opts.HTTP2 == nil {
-				h2server = &http2.Server{}
-			}
-
-			if s.TLSConfig == nil {
-				handler := s.Handler
-				h2handler := h2c.NewHandler(handler, h2server)
-				s.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if isNonH2CUpgradeRequest(r) {
-						handler.ServeHTTP(w, r)
-						return
-					}
-					h2handler.ServeHTTP(w, r)
-				})
-			}
-
-			return runner(log, s)
-		}
-
-		return nil
+// WithH2C wraps the cleartext HTTP handler with h2c support.
+//
+// Config modifiers are order-dependent: call WithHTTP2ServerOptions before
+// WithH2C if the h2c wrapper should use custom HTTP/2 server options.
+func WithH2C() ConfigModifier {
+	return func(opts *ConfigBuilder) error {
+		h2server := cloneHTTP2Server(opts.HTTP2)
+		return WithHTTPWrapper(func(handler http.Handler) http.Handler {
+			return WrapH2C(handler, h2server)
+		})(opts)
 	}
 }
 
@@ -425,65 +462,72 @@ func headerContainsToken(value, token string) bool {
 	return false
 }
 
-func New(handler http.Handler, mods ...Modifier) (*Server, error) {
-	opts := &Server{
-		log: logger.Nil.Infof,
-		HTTP: &http.Server{
-			Addr:    fmt.Sprintf(":%d", DefaultPort),
-			Handler: handler,
-		},
-		HTTPS: &http.Server{
-			Handler:   handler,
-			TLSConfig: &tls.Config{},
-		},
+func New(mods ...ServerModifier) (*Server, error) {
+	builder := &ServerBuilder{
+		ConfigBuilder: defaultConfigBuilder(),
+		log:           logger.Nil.Infof,
 	}
 
-	if err := Modifiers(mods).Apply(opts); err != nil {
+	if err := ServerModifiers(mods).Apply(builder); err != nil {
 		return nil, err
 	}
 
-	if opts.HTTP2 != nil {
-		if err := http2.ConfigureServer(opts.HTTPS, opts.HTTP2); err != nil {
-			return nil, err
-		}
+	config, err := builder.ConfigBuilder.finalize()
+	if err != nil {
+		return nil, err
 	}
 
-	if opts.run == nil {
-		opts.run = ListenAndServe
-	}
-
-	return opts, nil
+	return &Server{
+		Config: *config,
+		log:    builder.log,
+		run:    builder.run,
+	}, nil
 }
 
 func (opts *Server) Run() error {
-	defer opts.HTTPS.Close()
-	defer opts.HTTP.Close()
+	if opts.HTTPS != nil {
+		defer opts.HTTPS.Close()
+	}
+	if opts.HTTP != nil {
+		defer opts.HTTP.Close()
+	}
 
-	err := goroutine.WaitFirstError(
-		func() error {
-			return opts.run(opts.log, opts.HTTPS)
-		},
-		func() error {
-			return opts.run(opts.log, opts.HTTP)
-		},
-	)
+	runner := opts.run
+	if runner == nil {
+		runner = ListenAndServe
+	}
+	var runs []func() error
+	if opts.HTTPS != nil {
+		runs = append(runs, func() error {
+			return runner(opts.log, opts.HTTPS)
+		})
+	}
+	if opts.HTTP != nil {
+		runs = append(runs, func() error {
+			return runner(opts.log, opts.HTTP)
+		})
+	}
 
-	return err
+	return goroutine.WaitFirstError(runs...)
 }
 
 func (opts *Server) Shutdown(ctx context.Context) error {
-	return goroutine.WaitAll(
-		func() error {
+	var shutdowns []func() error
+	if opts.HTTP != nil {
+		shutdowns = append(shutdowns, func() error {
 			return opts.HTTP.Shutdown(ctx)
-		},
-		func() error {
+		})
+	}
+	if opts.HTTPS != nil {
+		shutdowns = append(shutdowns, func() error {
 			return opts.HTTPS.Shutdown(ctx)
-		},
-	)
+		})
+	}
+	return goroutine.WaitAll(shutdowns...)
 }
 
-func Run(handler http.Handler, mods ...Modifier) error {
-	server, err := New(handler, mods...)
+func Run(mods ...ServerModifier) error {
+	server, err := New(mods...)
 	if err != nil {
 		return err
 	}

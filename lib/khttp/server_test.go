@@ -2,9 +2,11 @@ package khttp
 
 import (
 	"flag"
+	"fmt"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/stretchr/testify/assert"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 )
@@ -85,6 +87,64 @@ func TestFlags(t *testing.T) {
 	for _, fl := range found {
 		assert.Regexp(t, `^test-prefix-[^-]`, fl)
 	}
+}
+
+func TestNewConfigDefaultsToPlainHTTPOnly(t *testing.T) {
+	cfg, err := NewConfig()
+	assert.NoError(t, err)
+	assert.NotNil(t, cfg.HTTP)
+	assert.Equal(t, fmt.Sprintf(":%d", DefaultPort), cfg.HTTP.Addr)
+	assert.Nil(t, cfg.HTTP.TLSConfig)
+	assert.Nil(t, cfg.HTTPS)
+}
+
+func TestConfigFromFlagsDoesNotEnableTLSWithoutHTTPS(t *testing.T) {
+	cfg, err := NewConfig(ConfigFromFlags(DefaultFlags()))
+	assert.NoError(t, err)
+	assert.NotNil(t, cfg.HTTP)
+	assert.Nil(t, cfg.HTTP.TLSConfig)
+	assert.Nil(t, cfg.HTTPS)
+}
+
+func TestNewServerDefaultsToPlainHTTPOnly(t *testing.T) {
+	server, err := New(WithConfigModifiers(WithHTTPAddr("127.0.0.1:0")))
+	assert.NoError(t, err)
+	assert.NotNil(t, server.HTTP)
+	assert.Equal(t, "127.0.0.1:0", server.HTTP.Addr)
+	assert.Nil(t, server.HTTP.TLSConfig)
+	assert.Nil(t, server.HTTPS)
+}
+
+func TestWithHTTPSAddrEnablesTLS(t *testing.T) {
+	cfg, err := NewConfig(WithHTTPSAddr(":0"))
+	assert.NoError(t, err)
+	assert.NotNil(t, cfg.HTTPS)
+	assert.Equal(t, ":0", cfg.HTTPS.Addr)
+	assert.NotNil(t, cfg.HTTPS.TLSConfig)
+}
+
+func TestWithHTTPWrapper(t *testing.T) {
+	cfg, err := NewConfig(
+		WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("base"))
+		})),
+		WithHTTPSAddr(":0"),
+		WithHTTPWrapper(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("wrapped-"))
+				next.ServeHTTP(w, r)
+			})
+		}),
+	)
+	assert.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	cfg.HTTP.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, "wrapped-base", rec.Body.String())
+
+	rec = httptest.NewRecorder()
+	cfg.HTTPS.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, "base", rec.Body.String())
 }
 
 func TestIsNonH2CUpgradeRequest(t *testing.T) {

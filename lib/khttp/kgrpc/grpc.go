@@ -81,14 +81,18 @@ func GRPCHandlerWithGRPCWeb(h http.Handler, grpcs *grpc.Server, mods ...GRPCWebM
 //
 // It is a convenience wrapper around GRPCHandler and khttp.New, defaulting some of the
 // settings that are necessary for gRPC to work properly.
-func NewServer(handler http.Handler, grpcs *grpc.Server, mods ...khttp.Modifier) (*khttp.Server, error) {
-	return khttp.New(GRPCHandler(handler, grpcs), append(mods, khttp.WithH2C())...)
+func NewServer(handler http.Handler, grpcs *grpc.Server, mods ...khttp.ServerModifier) (*khttp.Server, error) {
+	mods = append(mods, khttp.WithConfigModifiers(
+		khttp.WithHandler(GRPCHandler(handler, grpcs)),
+		khttp.WithH2C(),
+	))
+	return khttp.New(mods...)
 }
 
 // RunServer is just like khttp.Run, but for gRPC servers.
 //
 // It is a convenience wrapper around NewServer and equivalent to khttp.Run.
-func RunServer(handler http.Handler, grpcs *grpc.Server, mods ...khttp.Modifier) error {
+func RunServer(handler http.Handler, grpcs *grpc.Server, mods ...khttp.ServerModifier) error {
 	server, err := NewServer(handler, grpcs, mods...)
 	if err != nil {
 		return err

@@ -84,9 +84,15 @@ func TestSimple(t *testing.T) {
 
 	// Start a server capable of h2c, https, http, with a gRPC endpoint and fake server certs.
 	go func() {
-		err := RunServer(m, grpcs, khttp.WithLogger(log.Printf),
-			khttp.WithTLSOptions(ktls.WithCertFile("testdata/certs/public.crt", "testdata/certs/private.key")),
-			khttp.WithHTTPAddr(":0"), khttp.WithHTTPSAddr(":0"), khttp.WithWaiter(&wg, &httpa, &httpsa))
+		err := RunServer(m, grpcs,
+			khttp.WithLogger(log.Printf),
+			khttp.WithConfigModifiers(
+				khttp.WithTLSOptions(ktls.WithCertFile("testdata/certs/public.crt", "testdata/certs/private.key")),
+				khttp.WithHTTPAddr(":0"),
+				khttp.WithHTTPSAddr(":0"),
+			),
+			khttp.WithWaiter(&wg, &httpa, &httpsa),
+		)
 
 		assert.NoError(t, err)
 	}()
@@ -219,10 +225,14 @@ func TestRunServerAllowsPlainWebsocketUpgrades(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var httpa *net.TCPAddr
-	wg.Add(3)
+	wg.Add(2)
 
 	go func() {
-		err := RunServer(m, grpcs, khttp.WithLogger(log.Printf), khttp.WithHTTPAddr(":0"), khttp.WithWaiter(&wg, &httpa, nil))
+		err := RunServer(m, grpcs,
+			khttp.WithLogger(log.Printf),
+			khttp.WithConfigModifiers(khttp.WithHTTPAddr(":0")),
+			khttp.WithWaiter(&wg, &httpa, nil),
+		)
 		assert.NoError(t, err)
 	}()
 
