@@ -1,0 +1,26 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "multiserver",
+    srcs = ["multiserver.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/khttp/multiserver",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/khttp",
+        "//lib/knetwork",
+        "//lib/multierror",
+    ],
+)
+
+go_test(
+    name = "multiserver_test",
+    srcs = ["multiserver_test.go"],
+    embed = [":multiserver"],
+    deps = [
+        "//lib/khttp",
+        "//lib/khttp/ktls",
+        "//lib/multierror",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

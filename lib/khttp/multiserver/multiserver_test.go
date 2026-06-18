@@ -1,0 +1,514 @@
+package multiserver
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ccontavalli/enkit/lib/khttp"
+	"github.com/ccontavalli/enkit/lib/khttp/ktls"
+	"github.com/ccontavalli/enkit/lib/multierror"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestRunBuilderAndUpdate(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("one"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+
+	addr, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+	assert.Equal(t, "one", getBody(t, "http://"+addr))
+
+	update, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("two"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, update.Apply())
+
+	addr2, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener missing after update")
+	assert.Equal(t, addr, addr2, "same listener key should preserve address")
+	waitBody(t, "http://"+addr2, "two")
+
+	closeMultiServer(t, ms, done)
+}
+
+func TestWithBuilderPlansPlainHTTPOnly(t *testing.T) {
+	ms := New()
+	update, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.Len(t, update.servers, 1)
+	assert.Equal(t, "plain", update.servers[0].name)
+	assert.Nil(t, update.servers[0].server.TLSConfig)
+}
+
+func TestWithBuilderPlansDualHTTPAndHTTPS(t *testing.T) {
+	certPEM, keyPEM := selfSignedCert(t)
+
+	ms := New()
+	update, err := ms.Plan(
+		WithBuilder("dual", "dual", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+			khttp.WithHTTPSAddr("127.0.0.1:0"),
+			khttp.WithTLSOptions(ktls.WithCert(certPEM, keyPEM)),
+		)),
+	)
+	require.NoError(t, err)
+	require.Len(t, update.servers, 2)
+	assert.Equal(t, "dual:http", update.servers[0].name)
+	assert.Nil(t, update.servers[0].server.TLSConfig)
+	assert.Equal(t, "dual:https", update.servers[1].name)
+	assert.NotNil(t, update.servers[1].server.TLSConfig)
+}
+
+func TestWithConfigRejectsTLSOnHTTP(t *testing.T) {
+	ms := New()
+	_, err := ms.Plan(WithConfig("plain", "plain", &khttp.Config{
+		HTTP: &http.Server{
+			Addr:      "127.0.0.1:0",
+			TLSConfig: &tls.Config{},
+		},
+	}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exposes http with TLSConfig")
+}
+
+func TestWithBuilderStartsPlainHTTPOnly(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+
+	httpAddr, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+	assert.NotEmpty(t, httpAddr)
+}
+
+func TestPlanAddAndRemoveServer(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("one", "one", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("one"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+
+	oneHTTP, ok := waitAddr(t, ms, "one")
+	require.True(t, ok, "missing first server")
+
+	update, err := ms.Plan(
+		WithBuilder("one", "one", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("one"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+		WithBuilder("two", "two", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("two"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, update.Apply())
+
+	oneHTTP, ok = waitAddr(t, ms, "one")
+	require.True(t, ok, "missing first server after update")
+	twoHTTP, ok := waitAddr(t, ms, "two")
+	require.True(t, ok, "missing second server")
+	assert.Equal(t, "one", getBody(t, "http://"+oneHTTP))
+	assert.Equal(t, "two", getBody(t, "http://"+twoHTTP))
+
+	remove, err := ms.Plan(
+		WithBuilder("two", "two", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("two"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, remove.Apply())
+
+	assert.Empty(t, ms.Addr("one"), "expected first server to be removed")
+	twoHTTP, ok = waitAddr(t, ms, "two")
+	require.True(t, ok, "missing second server after removal")
+	assert.Equal(t, "two", getBody(t, "http://"+twoHTTP))
+
+	closeMultiServer(t, ms, done)
+}
+
+func TestRunWaitsForShutdown(t *testing.T) {
+	handlerStarted := make(chan struct{})
+	handlerRelease := make(chan struct{})
+	var handlerStartedOnce sync.Once
+
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handlerStartedOnce.Do(func() { close(handlerStarted) })
+				<-handlerRelease
+				_, _ = w.Write([]byte("done"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+
+	addr, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	clientDone := make(chan error, 1)
+	go func() {
+		resp, err := http.Get("http://" + addr)
+		if err != nil {
+			clientDone <- err
+			return
+		}
+		_, err = io.ReadAll(resp.Body)
+		if closeErr := resp.Body.Close(); err == nil {
+			err = closeErr
+		}
+		clientDone <- err
+	}()
+
+	select {
+	case <-handlerStarted:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for handler to start")
+	}
+
+	require.NoError(t, ms.Close())
+	select {
+	case err := <-done:
+		require.Failf(t, "Run() returned before shutdown completed", "%v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(handlerRelease)
+	select {
+	case err := <-clientDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for client request")
+	}
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for Run() to exit")
+	}
+}
+
+func TestWithServerSupportsHTTPS(t *testing.T) {
+	certPEM, keyPEM := selfSignedCert(t)
+	srv, err := khttp.New(
+		khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("secure"))
+			})),
+			khttp.WithHTTPAddr(""),
+			khttp.WithHTTPSAddr("127.0.0.1:0"),
+			khttp.WithTLSOptions(ktls.WithCert(certPEM, keyPEM)),
+		),
+	)
+	require.NoError(t, err)
+
+	ms := New()
+
+	done := runMultiServer(t, ms, WithServer("secure", "secure", srv))
+	httpsAddr, ok := waitAddr(t, ms, "secure")
+	require.True(t, ok && httpsAddr != "", "secure https listener not found")
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp, err := client.Get("https://" + httpsAddr)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	assert.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	assert.Equal(t, "secure", string(body))
+
+	closeMultiServer(t, ms, done)
+}
+
+func TestWithServerRejectsCustomRunner(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	srv, err := khttp.New(
+		khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("one"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		),
+		khttp.WithWaiter(&wg, nil, nil),
+	)
+	require.NoError(t, err)
+
+	ms := New()
+	require.Error(t, ms.Run(WithServer("plain", "plain", srv)))
+}
+
+func TestApplyReplacesSameListenerKey(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("one"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+	addr := ms.Addr("plain")
+
+	update, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("two"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+			khttp.WithH2C(),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, update.Apply())
+	addr2, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener missing after update")
+	assert.Equal(t, addr, addr2, "same listener key should preserve address")
+	waitBody(t, "http://"+addr, "two")
+}
+
+func TestApplyRenamesSameListenerKey(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("before", "shared", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("before"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+
+	addr, ok := waitAddr(t, ms, "before")
+	require.True(t, ok, "before listener not found")
+	assert.Equal(t, "before", getBody(t, "http://"+addr))
+
+	update, err := ms.Plan(
+		WithBuilder("after", "shared", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("after"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, update.Apply())
+
+	assert.Empty(t, ms.Addr("before"), "old server name should no longer be live")
+	addr2, ok := waitAddr(t, ms, "after")
+	require.True(t, ok, "after listener missing after update")
+	assert.Equal(t, addr, addr2, "same listener key should preserve address")
+	waitBody(t, "http://"+addr2, "after")
+}
+
+func TestApplyReplacesHTTPWithHTTPSSameListenerKey(t *testing.T) {
+	certPEM, keyPEM := selfSignedCert(t)
+
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("proxy", "proxy", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("plain"))
+			})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+
+	addr, ok := waitAddr(t, ms, "proxy")
+	require.True(t, ok, "proxy listener not found")
+	assert.Equal(t, "plain", getBody(t, "http://"+addr))
+
+	update, err := ms.Plan(
+		WithBuilder("proxy", "proxy", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("secure"))
+			})),
+			khttp.WithHTTPAddr(""),
+			khttp.WithHTTPSAddr("127.0.0.1:0"),
+			khttp.WithTLSOptions(ktls.WithCert(certPEM, keyPEM)),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, update.Apply())
+
+	httpsAddr, ok := waitAddr(t, ms, "proxy")
+	require.True(t, ok, "proxy listener missing after update")
+	assert.Equal(t, addr, httpsAddr, "same listener key should preserve address")
+
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp, err := client.Get("https://" + httpsAddr)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	assert.NoError(t, resp.Body.Close())
+	require.NoError(t, err)
+	assert.Equal(t, "secure", string(body))
+}
+
+func TestApplyReportsStructuredServerErrors(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	addr := ln.Addr().String()
+	ms := New()
+	update, err := ms.Plan(
+		WithBuilder("one", "one", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr(addr),
+		)),
+		WithBuilder("two", "two", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr(addr),
+		)),
+	)
+	require.NoError(t, err)
+
+	err = update.Apply()
+	require.Error(t, err)
+	errs, ok := err.(multierror.MultiError)
+	require.True(t, ok, "expected multierror.MultiError, got %T", err)
+	require.Len(t, errs, 2)
+
+	want := map[string]string{
+		"one": "one",
+		"two": "two",
+	}
+	for _, err := range errs {
+		serverErr, ok := err.(*ServerError)
+		require.True(t, ok, "expected *ServerError, got %T", err)
+		assert.Equal(t, ServerOperationStart, serverErr.Operation)
+		assert.Equal(t, want[serverErr.Name], serverErr.ListenerKey)
+		delete(want, serverErr.Name)
+	}
+	assert.Empty(t, want)
+}
+
+func runMultiServer(t *testing.T, ms *MultiServer, mods ...Modifier) chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		done <- ms.Run(mods...)
+	}()
+	return done
+}
+
+func closeMultiServer(t *testing.T, ms *MultiServer, done chan error) {
+	t.Helper()
+	require.NoError(t, ms.Close())
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for Run() to exit")
+	}
+}
+
+func waitAddr(t *testing.T, ms *MultiServer, name string) (string, bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		addr := ms.Addr(name)
+		if addr != "" {
+			return addr, true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return "", false
+}
+
+func getBody(t *testing.T, url string) string {
+	t.Helper()
+	resp, err := http.Get(url)
+	require.NoErrorf(t, err, "GET %s failed", url)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoErrorf(t, err, "reading %s failed", url)
+	return string(body)
+}
+
+func waitBody(t *testing.T, url, want string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return getBody(t, url) == want
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func selfSignedCert(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: serialNumber,
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{
+			x509.ExtKeyUsageServerAuth,
+		},
+		DNSNames:    []string{"localhost"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+
+	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
+	return certPEM, keyPEM
+}
