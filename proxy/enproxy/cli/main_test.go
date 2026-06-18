@@ -22,7 +22,7 @@ func runRoot(t *testing.T, args ...string) (string, string, error) {
 	stderr := &bytes.Buffer{}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
-	root.SetArgs(args)
+	root.SetArgs(append([]string{"--http-port=0", "--https-port=0"}, args...))
 
 	err := root.Execute()
 	return stdout.String(), stderr.String(), err
@@ -58,6 +58,8 @@ mapping:
 `)
 
 	flags := enproxy.DefaultFlags()
+	flags.Http.HttpPort = 0
+	flags.Http.HttpsPort = 0
 	flags.ConfigPath = path
 	rng := rand.New(rand.NewSource(1))
 	normalizer, err := enproxy.NewConfigNormalizer("", flags.DisabledAuthentication, flags.UnsafeIgnoreAuthentication)

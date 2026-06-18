@@ -51,6 +51,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp"
+	"github.com/ccontavalli/enkit/lib/khttp/multiserver"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	ocookie "github.com/ccontavalli/enkit/lib/oauth/cookie"
@@ -125,6 +126,28 @@ type Config struct {
 
 	// Which URLs to map to which modules or targets.
 	Mapping []Mapping `json:"mapping,omitempty" yaml:"mapping,omitempty" toml:"mapping,omitempty"`
+	// Listeners serve the current global route table.
+	//
+	// Listener reloads are best-effort, not all-or-nothing transactions. A
+	// "safe" reload means enproxy tries to avoid closing the existing listen
+	// socket before the replacement is ready; it does not guarantee zero failed
+	// requests during the reload.
+	//
+	// Normally safe changes include route/module/auth changes, listener renames
+	// that keep the same fixed bind address, and HTTP/TLS handler changes that
+	// keep the same listener identity. Changes that can interrupt traffic
+	// include changing a fixed bind address, removing a listener, adding a
+	// listener whose bind cannot be opened, or any replacement that requires a
+	// new socket.
+	//
+	// Fixed-port listeners are identified by bind address, so their names are
+	// administrative labels. Ephemeral listeners, such as 127.0.0.1:0, are
+	// identified by name and bind address; keeping the same name preserves the
+	// assigned port across reloads, while renaming gets a new port.
+	//
+	// Saving config only writes the configured store. Applying config, or
+	// reloading from the store, changes the running process.
+	Listeners []Listener `json:"listeners,omitempty" yaml:"listeners,omitempty" toml:"listeners,omitempty"`
 	// Extra domains for which to obtain a certificate.
 	Domains []string `json:"domains,omitempty" yaml:"domains,omitempty" toml:"domains,omitempty"`
 	// List of allowed tunnels.
@@ -242,6 +265,11 @@ func NewConfigNormalizer(defaultNasshRelayHost string, withoutAuthentication, un
 func (normalizer *ConfigNormalizer) NormalizeConfig(config Config) (Config, Warnings, error) {
 	normalized := config
 	normalized.Domains = normalizeDomains(config.Domains)
+	listeners, err := normalizeListeners(config.Listeners)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	normalized.Listeners = listeners
 	normalized.Mapping = make([]Mapping, len(config.Mapping))
 	var warnings Warnings
 
@@ -350,6 +378,9 @@ func (config *Config) Parse() (utils.PatternList, Warnings, error) {
 	if err := validateRouteNames(config.Mapping); err != nil {
 		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
 	}
+	if err := validateListeners(config.Listeners); err != nil {
+		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
 
 	for ix, mapping := range config.Mapping {
 		kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
@@ -435,7 +466,7 @@ func StarterFromFlags(flags *khttp.Flags) Starter {
 	}
 
 	return func(log logger.Printer, handler http.Handler, domains ...string) error {
-		return khttp.Run(handler, khttp.WithLogger(log), khttp.FromFlags(flags, domains...))
+		return khttp.Run(khttp.WithLogger(log), khttp.FromFlags(flags, domains...), khttp.WithConfigModifiers(khttp.WithHandler(handler)))
 	}
 }
 
@@ -443,8 +474,8 @@ type Options struct {
 	rng *rand.Rand
 	log logger.Logger
 
-	proxy   Starter
-	metrics Starter
+	metrics       Starter
+	flagListeners []Listener
 
 	gatherer prometheus.Gatherer
 	register prometheus.Registerer
@@ -660,13 +691,6 @@ func WithAuthenticator(auth oauth.Authenticate) Modifier {
 	}
 }
 
-func WithHttpStarter(starter Starter) Modifier {
-	return func(op *Options) error {
-		op.proxy = starter
-		return nil
-	}
-}
-
 func WithMetricsStarter(starter Starter) Modifier {
 	return func(op *Options) error {
 		op.metrics = starter
@@ -676,7 +700,12 @@ func WithMetricsStarter(starter Starter) Modifier {
 
 func WithHttpFlags(flags *khttp.Flags) Modifier {
 	return func(op *Options) error {
-		return WithHttpStarter(StarterFromFlags(flags))(op)
+		listeners, err := synthesizeLegacyListeners(flags)
+		if err != nil {
+			return err
+		}
+		op.flagListeners = listeners
+		return nil
 	}
 }
 
@@ -780,6 +809,16 @@ func OpenConfigBinding(rng *rand.Rand, flags *Flags) (config.StoreWorkspace, con
 }
 
 func normalizeAndParseConfig(config Config, normalizer *ConfigNormalizer) (Config, utils.PatternList, Warnings, error) {
+	return normalizeAndParseConfigWithFlagListeners(config, normalizer, nil)
+}
+
+func normalizeAndParseConfigWithFlagListeners(config Config, normalizer *ConfigNormalizer, flagListeners []Listener) (Config, utils.PatternList, Warnings, error) {
+	mergedListeners, err := mergeListeners(config.Listeners, flagListeners)
+	if err != nil {
+		return Config{}, nil, nil, err
+	}
+	config.Listeners = mergedListeners
+
 	normalized, warnings, err := normalizer.NormalizeConfig(config)
 	if err != nil {
 		return Config{}, nil, nil, err
@@ -882,11 +921,12 @@ type Enproxy struct {
 
 	log logger.Logger
 
-	applyMu sync.Mutex
+	mu sync.Mutex
 
-	handler      *khttp.ReplaceableHandler
-	domains      []string
-	proxyStarted bool
+	domains   []string
+	listeners []normalizedListenerSpec
+	handler   *khttp.ReplaceableHandler
+	server    *multiserver.MultiServer
 
 	activeConfig     Config
 	activeWarnings   Warnings
@@ -905,8 +945,9 @@ type Enproxy struct {
 	configBinding    config.Binding
 	configStoreLabel string
 
-	proxy   Starter
-	metrics Starter
+	flagListeners []Listener
+	listenerMods  []multiserver.Modifier
+	metrics       Starter
 
 	pmods                      []httpp.Modifier
 	nmods                      []nasshp.Modifier
@@ -925,7 +966,6 @@ func New(rng *rand.Rand, mods ...Modifier) (*Enproxy, error) {
 	op := &Options{
 		rng:           rng,
 		log:           &logger.DefaultLogger{Printer: log.Printf},
-		proxy:         StarterFromFlags(khttp.DefaultFlags()),
 		configMissing: MissingConfigAuto,
 	}
 	if err := Modifiers(mods).Apply(op); err != nil {
@@ -940,8 +980,9 @@ func New(rng *rand.Rand, mods ...Modifier) (*Enproxy, error) {
 		})),
 		whitelist:                  utils.NewReplaceableWhitelist(),
 		modules:                    map[string]runtimeModule{},
-		proxy:                      op.proxy,
+		flagListeners:              append([]Listener(nil), op.flagListeners...),
 		metrics:                    op.metrics,
+		listeners:                  nil,
 		gatherer:                   op.gatherer,
 		register:                   op.register,
 		pmods:                      append([]httpp.Modifier{httpp.WithLogging(op.log), httpp.WithAuthenticator(op.authenticate)}, op.pmods...),
@@ -1020,25 +1061,6 @@ func normalizeDomain(domain string) string {
 
 const defaultConfigTargetLabel = "enproxy/enproxy"
 
-func sameDomains(one, two []string) bool {
-	left := normalizeDomains(one)
-	right := normalizeDomains(two)
-	if len(left) != len(right) {
-		return false
-	}
-
-	seen := map[string]bool{}
-	for _, domain := range left {
-		seen[domain] = true
-	}
-	for _, domain := range right {
-		if !seen[domain] {
-			return false
-		}
-	}
-	return true
-}
-
 func collectDomains(desired *desiredState, plans map[string]modulePlan) []string {
 	domains := append([]string{}, desired.Domains...)
 	for _, route := range desired.Routes {
@@ -1055,9 +1077,18 @@ func cloneWarnings(warnings Warnings) Warnings {
 	return append(Warnings{}, warnings...)
 }
 
+func closeAbandonedModules(current, next map[string]runtimeModule) {
+	for id, module := range next {
+		if current[id] == module {
+			continue
+		}
+		_ = module.Close()
+	}
+}
+
 func (ep *Enproxy) GetActiveConfig() ActiveConfig {
-	ep.applyMu.Lock()
-	defer ep.applyMu.Unlock()
+	ep.mu.Lock()
+	defer ep.mu.Unlock()
 
 	return ActiveConfig{
 		Config:            ep.activeConfig,
@@ -1069,7 +1100,7 @@ func (ep *Enproxy) GetActiveConfig() ActiveConfig {
 }
 
 func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, error) {
-	normalized, wl, warns, err := normalizeAndParseConfig(config, ep.normalizer)
+	normalized, wl, warns, err := normalizeAndParseConfigWithFlagListeners(config, ep.normalizer, ep.flagListeners)
 	if err != nil {
 		return Config{}, nil, err
 	}
@@ -1108,10 +1139,8 @@ func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, error)
 	}
 
 	domains := collectDomains(desired, plans)
-	ep.applyMu.Lock()
-	defer ep.applyMu.Unlock()
-	if ep.proxyStarted && !sameDomains(ep.domains, domains) {
-		return Config{}, nil, fmt.Errorf("cannot apply config changing listener domains after proxy start; restart required")
+	if _, err := resolveListenerSpecs(normalized, domains); err != nil {
+		return Config{}, nil, err
 	}
 	return normalized, warns, nil
 }
@@ -1197,12 +1226,13 @@ func (ep *Enproxy) ValidateAndWriteConfigStruct(config Config) (Config, Warnings
 }
 
 func (ep *Enproxy) writeConfigStruct(config Config) error {
-	ep.applyMu.Lock()
+	ep.mu.Lock()
 	binding := ep.configBinding
-	ep.applyMu.Unlock()
+	ep.mu.Unlock()
 	if binding == nil {
 		return errConfigStoreUnavailable
 	}
+	config = stripLegacyListeners(config)
 	if err := binding.Marshal(config); err != nil {
 		return fmt.Errorf("failed to write configuration to the configured store: %w", err)
 	}
@@ -1210,7 +1240,7 @@ func (ep *Enproxy) writeConfigStruct(config Config) error {
 }
 
 func (ep *Enproxy) ApplyConfigStruct(config Config) error {
-	normalized, wl, warns, err := normalizeAndParseConfig(config, ep.normalizer)
+	normalized, wl, warns, err := normalizeAndParseConfigWithFlagListeners(config, ep.normalizer, ep.flagListeners)
 	if err != nil {
 		return err
 	}
@@ -1220,18 +1250,25 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 		return err
 	}
 
-	ep.applyMu.Lock()
-	defer ep.applyMu.Unlock()
+	ep.mu.Lock()
+	currentModules := ep.modules
+	ep.mu.Unlock()
 
 	desired, err := compileDesiredState(builder, ep, normalized, wl, warns)
 	if err != nil {
 		return err
 	}
 
-	modules, stale, err := reconcileModules(desired.Modules, ep.modules)
+	modules, stale, err := reconcileModules(desired.Modules, currentModules)
 	if err != nil {
 		return err
 	}
+	cleanupModules := true
+	defer func() {
+		if cleanupModules {
+			closeAbandonedModules(currentModules, modules)
+		}
+	}()
 
 	orderedPlans, plans, err := planModules(desired.Modules, modules)
 	if err != nil {
@@ -1241,67 +1278,115 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 	mux := amuxie.New()
 	bindings := []httpp.Binding{}
 	seenBindings := map[string]int{}
-
 	for _, route := range desired.Routes {
 		plan := plans[route.ModuleID]
 		if err := plan.Map(route.Target, routeRegistrar(route.Target, route.Index, &bindings, seenBindings)); err != nil {
 			return fmt.Errorf("error in mapping entry %d - %w", route.Index, err)
 		}
 	}
-
-	domains := collectDomains(desired, plans)
-	if ep.proxyStarted && !sameDomains(ep.domains, domains) {
-		return fmt.Errorf("cannot apply config changing listener domains after proxy start; restart required")
-	}
 	httpp.InstallBindings(mux, ep.log, bindings)
 
+	domains := collectDomains(desired, plans)
+	listeners, err := resolveListenerSpecs(normalized, domains)
+	if err != nil {
+		return err
+	}
+
+	listenerMods, err := listenerModifiers(listeners, ep.handler)
+	if err != nil {
+		return err
+	}
+
+	var listenerUpdate *multiserver.Update
+	ep.mu.Lock()
+	server := ep.server
+	if server != nil {
+		listenerUpdate, err = server.Plan(listenerMods...)
+	} else {
+		_, err = multiserver.New().Plan(listenerMods...)
+	}
+	if err != nil {
+		ep.mu.Unlock()
+		return err
+	}
 	if err := ep.moduleMetrics.Apply(modules); err != nil {
+		ep.mu.Unlock()
 		return err
 	}
 
 	commitModulePlans(orderedPlans)
+	ep.handler.Swap(mux)
 	desired.Warnings.Print(ep.log.Warnf)
 	ep.modules = modules
 	ep.domains = domains
+	ep.listeners = listeners
+	ep.listenerMods = listenerMods
 	ep.activeConfig = normalized
 	ep.activeWarnings = cloneWarnings(desired.Warnings)
 	ep.activeGeneration++
 	ep.activeAppliedAt = time.Now()
-	ep.handler.Swap(mux)
+	ep.mu.Unlock()
+
+	cleanupModules = false
 	for _, module := range stale {
 		if err := module.Close(); err != nil {
 			ep.log.Warnf("failed closing stale module %s: %v", module.ID(), err)
 		}
 	}
+	if listenerUpdate != nil {
+		return listenerUpdate.Apply()
+	}
 	return nil
 }
 
 func (ep *Enproxy) Close() error {
-	ep.applyMu.Lock()
-	defer ep.applyMu.Unlock()
+	ep.mu.Lock()
+	modules := ep.modules
+	ep.modules = map[string]runtimeModule{}
+	server := ep.server
+	ep.server = nil
+	ep.listenerMods = nil
+	configErr := ep.closeConfigStore()
+	ep.mu.Unlock()
 
 	var errs []error
+	if server != nil {
+		errs = append(errs, server.Close())
+	}
 	ep.moduleMetrics.Close()
-	for _, module := range ep.modules {
+	for _, module := range modules {
 		errs = append(errs, module.Close())
 	}
-	ep.modules = map[string]runtimeModule{}
-	errs = append(errs, ep.closeConfigStore())
+	errs = append(errs, configErr)
 	return errors.Join(errs...)
 }
 
-func (ep *Enproxy) RunProxy() error {
-	ep.applyMu.Lock()
-	domains := append([]string{}, ep.domains...)
-	ep.proxyStarted = true
-	ep.applyMu.Unlock()
-
-	err := ep.proxy(ep.log.Infof, &khttp.Dumper{Real: ep.handler, Log: log.Printf}, domains...)
-	if err != nil {
-		ep.applyMu.Lock()
-		ep.proxyStarted = false
-		ep.applyMu.Unlock()
+func (ep *Enproxy) ListenerAddr(name string) (string, bool) {
+	ep.mu.Lock()
+	server := ep.server
+	ep.mu.Unlock()
+	if server == nil {
+		return "", false
 	}
+	addr := server.Addr(name)
+	return addr, addr != ""
+}
+
+func (ep *Enproxy) RunProxy() error {
+	server := multiserver.New()
+
+	ep.mu.Lock()
+	listenerMods := ep.listenerMods
+	ep.server = server
+	ep.mu.Unlock()
+
+	err := server.Run(listenerMods...)
+
+	ep.mu.Lock()
+	if ep.server == server {
+		ep.server = nil
+	}
+	ep.mu.Unlock()
 	return err
 }
 

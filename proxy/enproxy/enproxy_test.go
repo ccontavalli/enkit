@@ -10,6 +10,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/factory"
 	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/khttp/kclient"
 	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/khttp/protocol"
@@ -74,14 +75,103 @@ func Allow(cookie *oauth.CredentialsCookie) oauth.Authenticate {
 	}
 }
 
-// Server creates a Starter capable of binding an unused port and start an http server on it.
-func Server(wg *sync.WaitGroup, url *string) Starter {
-	wg.Add(1)
+func setTestHTTPFlags(flags *Flags) {
+	flags.Http.HttpAddress = "127.0.0.1:0"
+	flags.Http.HttpPort = 0
+	flags.Http.HttpsAddress = ""
+	flags.Http.HttpsPort = 0
+}
+
+type frontendCapture struct {
+	wg  *sync.WaitGroup
+	url *string
+}
+
+var frontendCaptureRegistry struct {
+	mu       sync.Mutex
+	captures []*frontendCapture
+}
+
+func Server(wg *sync.WaitGroup, url *string) *frontendCapture {
+	if wg != nil {
+		wg.Add(1)
+	}
+	return &frontendCapture{wg: wg, url: url}
+}
+
+func WithTestFrontend(capture *frontendCapture) Modifier {
+	return func(op *Options) error {
+		frontendCaptureRegistry.mu.Lock()
+		frontendCaptureRegistry.captures = append(frontendCaptureRegistry.captures, capture)
+		frontendCaptureRegistry.mu.Unlock()
+		op.flagListeners = []Listener{{Name: legacyHTTPListenerName, Bind: "127.0.0.1:0"}}
+		return nil
+	}
+}
+
+func consumeFrontendCapture() *frontendCapture {
+	frontendCaptureRegistry.mu.Lock()
+	defer frontendCaptureRegistry.mu.Unlock()
+	if len(frontendCaptureRegistry.captures) == 0 {
+		return nil
+	}
+	capture := frontendCaptureRegistry.captures[0]
+	frontendCaptureRegistry.captures = frontendCaptureRegistry.captures[1:]
+	return capture
+}
+
+func RunWithFrontend(t *testing.T, ep *Enproxy) {
+	t.Helper()
+
+	capture := consumeFrontendCapture()
+	require.NotNil(t, capture)
+
+	errch := make(chan error, 1)
+	go func() {
+		errch <- ep.Run()
+	}()
+
+	var base string
+	require.Eventually(t, func() bool {
+		addr, ok := ep.ListenerAddr(legacyHTTPListenerName)
+		if !ok {
+			return false
+		}
+		base = "http://" + addr + "/"
+		return true
+	}, 5*time.Second, 10*time.Millisecond)
+
+	if capture.url != nil {
+		*capture.url = base
+	}
+	if capture.wg != nil {
+		capture.wg.Done()
+		capture.wg.Wait()
+	}
+
+	t.Cleanup(func() {
+		require.NoError(t, ep.Close())
+		require.NoError(t, <-errch)
+	})
+}
+
+// MetricsServer starts a real HTTP server for legacy metrics-starter based tests.
+func MetricsServer(wg *sync.WaitGroup, url *string) Starter {
+	if wg != nil {
+		wg.Add(1)
+	}
 	return func(log logger.Printer, handler http.Handler, domains ...string) error {
-		defer wg.Done()
-		var err error
-		*url, err = ktest.Start(handler)
-		return err
+		base, err := ktest.Start(handler)
+		if err != nil {
+			return err
+		}
+		if url != nil {
+			*url = base
+		}
+		if wg != nil {
+			wg.Done()
+		}
+		return nil
 	}
 }
 
@@ -203,13 +293,12 @@ func startControlEndpoint(t *testing.T, mods ...Modifier) startedControlEndpoint
 	rng := rand.New(rand.NewSource(1))
 	var frontend string
 	var wg sync.WaitGroup
-	mods = append(mods, WithHttpStarter(Server(&wg, &frontend)))
+	mods = append(mods, WithTestFrontend(Server(&wg, &frontend)))
 	ep, err := New(rng, mods...)
 	require.NoError(t, err)
 	require.NotNil(t, ep)
 
-	require.NoError(t, ep.Run())
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	conn, err := eclient.Connect(frontend+"control/grpc/", eclient.WithInsecure())
 	require.NoError(t, err)
@@ -363,11 +452,10 @@ func deleteDefaultConfigForFlags(t *testing.T, flags *factory.Flags) {
 }
 
 func TestInvalidConfig(t *testing.T) {
-	var url string
 	rng := rand.New(rand.NewSource(1))
 
 	// Config file without any mappings.
-	ep, err := New(rng, WithHttpStarter(Server(&sync.WaitGroup{}, &url)))
+	ep, err := New(rng)
 	assert.Regexp(t, "config file.*has no Mapping.*defined", err)
 	assert.Nil(t, ep)
 
@@ -384,14 +472,14 @@ func TestInvalidConfig(t *testing.T) {
 	}
 
 	// One mapping is provided, now authentication is required.
-	ep, err = New(rng, WithHttpStarter(Server(&sync.WaitGroup{}, &url)), WithConfig(config))
+	ep, err = New(rng, WithConfig(config))
 	assert.Regexp(t, "error in mapping entry 0", err)
 	assert.Nil(t, ep)
 
 	// Valid, but there is no tunnel configuration nor authentication, it should spew a few warnings.
 	accumulator := logger.NewAccumulator()
 	config.Mapping[0].Auth = httpp.MappingPublic
-	ep, err = New(rng, WithHttpStarter(Server(&sync.WaitGroup{}, &url)), WithConfig(config), WithLogging(accumulator))
+	ep, err = New(rng, WithConfig(config), WithLogging(accumulator))
 	assert.NoError(t, err)
 	assert.NotNil(t, ep)
 
@@ -484,11 +572,9 @@ func TestConfigAllowsDuplicateEmptyRouteNames(t *testing.T) {
 }
 
 func TestInvalidConfigFileFailsStartup(t *testing.T) {
-	var url string
 	rng := rand.New(rand.NewSource(1))
 
 	ep, err := New(rng,
-		WithHttpStarter(Server(&sync.WaitGroup{}, &url)),
 		WithConfigFile("config.json", []byte("{")),
 	)
 	assert.Regexp(t, "Invalid configuration file 'config.json'", err)
@@ -496,11 +582,9 @@ func TestInvalidConfigFileFailsStartup(t *testing.T) {
 }
 
 func TestSemanticallyInvalidConfigFileFailsStartup(t *testing.T) {
-	var url string
 	rng := rand.New(rand.NewSource(1))
 
 	ep, err := New(rng,
-		WithHttpStarter(Server(&sync.WaitGroup{}, &url)),
 		WithConfigFile("config.json", []byte("{}")),
 	)
 	assert.Regexp(t, "config file.*has no Mapping.*defined", err)
@@ -519,20 +603,19 @@ func TestFromFlagsLoadsConfigFromStoreBinding(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigPath = configPath
 
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, FromFlags(flags), WithHttpStarter(Server(&wg, &fe)))
+	ep, err := New(rng, FromFlags(flags), WithTestFrontend(Server(&wg, &fe)))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s1", body)
 }
@@ -542,6 +625,7 @@ func TestFromFlagsLoadsDefaultConfigBindingWhenConfigOmitted(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	writeDefaultConfigForFlags(t, flags.ConfigStore, PublicConfig("test.lan", "/", s1, "*"))
@@ -549,21 +633,20 @@ func TestFromFlagsLoadsDefaultConfigBindingWhenConfigOmitted(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, FromFlags(flags), WithHttpStarter(Server(&wg, &fe)))
+	ep, err := New(rng, FromFlags(flags), WithTestFrontend(Server(&wg, &fe)))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s1", body)
 }
 
 func TestFromFlagsAllowsPublicOnlyConfigWhenAuthenticationDisabled(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	flags.DisabledAuthentication = true
@@ -580,6 +663,7 @@ func TestFromFlagsAllowsPublicOnlyConfigWhenAuthenticationDisabled(t *testing.T)
 
 func TestFromFlagsRejectsProtectedMetricsWhenAuthenticationDisabled(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	flags.DisabledAuthentication = true
@@ -603,6 +687,7 @@ func TestFromFlagsRejectsProtectedMetricsWhenAuthenticationDisabled(t *testing.T
 
 func TestFromFlagsAllowsProtectedMetricsWhenUnsafeAuthenticationIgnored(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	flags.DisabledAuthentication = true
@@ -629,6 +714,7 @@ func TestFromFlagsAllowsProtectedMetricsWhenUnsafeAuthenticationIgnored(t *testi
 
 func TestFromFlagsRejectsUnsafeIgnoreAuthenticationWithoutGlobalDisable(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	flags.UnsafeIgnoreAuthentication = true
@@ -669,6 +755,7 @@ func TestWithPrometheusRejectsPartialConfiguration(t *testing.T) {
 
 func TestFromFlagsAllowsLaterProtectedMetricsReloadWhenOAuthConfigured(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	flags.Oauth.AuthURL = "https://auth.example.test/login"
@@ -712,6 +799,7 @@ func TestFromFlagsStripsOAuthCookieWhenAuthenticationDisabled(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	flags.DisabledAuthentication = true
@@ -721,14 +809,12 @@ func TestFromFlagsStripsOAuthCookieWhenAuthenticationDisabled(t *testing.T) {
 
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rand.New(rand.NewSource(1)), FromFlags(flags), WithHttpStarter(Server(&wg, &fe)))
+	ep, err := New(rand.New(rand.NewSource(1)), FromFlags(flags), WithTestFrontend(Server(&wg, &fe)))
 	if !assert.NoError(t, err) {
 		return
 	}
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(
@@ -755,6 +841,7 @@ func TestWithOauthRedirectorStripsOAuthCookie(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.Oauth.AuthURL = "https://auth.example.test/login"
 	symmetricKey, err := token.GenerateSymmetricKey(rand.New(rand.NewSource(2)), 128)
 	assert.NoError(t, err)
@@ -768,7 +855,7 @@ func TestWithOauthRedirectorStripsOAuthCookie(t *testing.T) {
 	ep, err := New(
 		rand.New(rand.NewSource(1)),
 		WithConfig(PublicConfig("test.lan", "/", backend, "*")),
-		WithHttpStarter(Server(&wg, &fe)),
+		WithTestFrontend(Server(&wg, &fe)),
 		WithOauthRedirector(flags.Oauth),
 	)
 	if !assert.NoError(t, err) {
@@ -776,9 +863,7 @@ func TestWithOauthRedirectorStripsOAuthCookie(t *testing.T) {
 	}
 	defer ep.Close()
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(
@@ -804,6 +889,7 @@ func TestFromFlagsUsesEmbeddedDefaultWhenDefaultConfigMissing(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigPath = ""
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
@@ -815,22 +901,21 @@ func TestFromFlagsUsesEmbeddedDefaultWhenDefaultConfigMissing(t *testing.T) {
 		rng,
 		WithDefaultConfigFile("embedded-default.json", data),
 		FromFlags(flags),
-		WithHttpStarter(Server(&wg, &fe)),
+		WithTestFrontend(Server(&wg, &fe)),
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s1", body)
 }
 
 func TestFromFlagsRejectsMissingDefaultConfigWithoutEmbeddedFallback(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigPath = ""
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
@@ -843,6 +928,7 @@ func TestFromFlagsRejectsMissingDefaultConfigWithoutEmbeddedFallback(t *testing.
 
 func TestFromFlagsRejectsMissingConfigBinding(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigPath = filepath.Join(t.TempDir(), "missing.json")
 
 	rng := rand.New(rand.NewSource(1))
@@ -859,6 +945,7 @@ func TestFromFlagsUsesEmbeddedDefaultWhenExplicitConfigMissingAndPolicyIsEmbedde
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigPath = filepath.Join(t.TempDir(), "missing.json")
 	flags.ConfigMissing = MissingConfigEmbedded
 
@@ -869,16 +956,14 @@ func TestFromFlagsUsesEmbeddedDefaultWhenExplicitConfigMissingAndPolicyIsEmbedde
 		rng,
 		WithDefaultConfigFile("embedded-default.json", data),
 		FromFlags(flags),
-		WithHttpStarter(Server(&wg, &fe)),
+		WithTestFrontend(Server(&wg, &fe)),
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s1", body)
 }
@@ -891,6 +976,7 @@ func TestFromFlagsRejectsMissingDefaultConfigWhenPolicyIsError(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigPath = ""
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
@@ -909,6 +995,7 @@ func TestReadAndApplyConfigReloadsFromBoundStore(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	writeDefaultConfigForFlags(t, flags.ConfigStore, PublicConfig("test.lan", "/", s1, "*"))
@@ -916,13 +1003,11 @@ func TestReadAndApplyConfigReloadsFromBoundStore(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, FromFlags(flags), WithHttpStarter(Server(&wg, &fe)))
+	ep, err := New(rng, FromFlags(flags), WithTestFrontend(Server(&wg, &fe)))
 	assert.NoError(t, err)
 	defer ep.Close()
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -944,6 +1029,7 @@ func TestReadAndApplyConfigMissingStoreEntryIsRuntimeError(t *testing.T) {
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	writeDefaultConfigForFlags(t, flags.ConfigStore, PublicConfig("test.lan", "/", s1, "*"))
@@ -969,6 +1055,7 @@ func TestValidateAndWriteConfigStructWritesStoreWithoutApplyingRuntime(t *testin
 	assert.NoError(t, err)
 
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	writeDefaultConfigForFlags(t, flags.ConfigStore, PublicConfig("test.lan", "/", s1, "*"))
@@ -1022,7 +1109,7 @@ func TestInvalidConfigDoesNotPollutePrometheusRegistry(t *testing.T) {
 
 	ep, err := New(rng,
 		WithConfigFile("config.json", []byte("{}")),
-		WithMetricsStarter(Server(&sync.WaitGroup{}, new(string))),
+		WithMetricsStarter(MetricsServer(&sync.WaitGroup{}, new(string))),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
 		WithPrometheus(reg, reg),
@@ -1032,7 +1119,7 @@ func TestInvalidConfigDoesNotPollutePrometheusRegistry(t *testing.T) {
 
 	ep, err = New(rand.New(rand.NewSource(2)),
 		WithConfig(PublicConfig("test.lan", "/", s1, "*")),
-		WithMetricsStarter(Server(&sync.WaitGroup{}, new(string))),
+		WithMetricsStarter(MetricsServer(&sync.WaitGroup{}, new(string))),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
 		WithPrometheus(reg, reg),
@@ -1053,22 +1140,20 @@ func TestApplyConfigStructSwapsActiveRoutes(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s1", body)
 
 	err = ep.ApplyConfigStruct(updated)
 	assert.NoError(t, err)
 
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s2", body)
 }
@@ -1148,16 +1233,14 @@ func TestApplyConfigStructReconcilesMixedRouteChanges(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
 	unchangedBefore := proxyModuleForMapping(t, ep.modules, NamedProxyMapping("unchanged", unchangedInitial))
 	changedBefore := proxyModuleForMapping(t, ep.modules, NamedProxyMapping("changed", changedInitial))
 	removedBefore := proxyModuleForMapping(t, ep.modules, NamedProxyMapping("removed", removedInitial))
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(fe+"unchanged", protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -1202,7 +1285,7 @@ func TestApplyConfigStructReconcilesMixedRouteChanges(t *testing.T) {
 	assert.Equal(t, "s4", body)
 }
 
-func TestApplyConfigStructRejectsDomainChangesAfterStart(t *testing.T) {
+func TestApplyConfigStructAppliesDomainChangesAfterStart(t *testing.T) {
 	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
 	assert.NoError(t, err)
 
@@ -1212,25 +1295,24 @@ func TestApplyConfigStructRejectsDomainChangesAfterStart(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	err = ep.ApplyConfigStruct(updated)
-	assert.Regexp(t, "cannot apply config changing listener domains after proxy start", err)
+	assert.NoError(t, err)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test1.lan")))
-	assert.NoError(t, err)
-	assert.Equal(t, "s1", body)
-
 	var herr *protocol.HTTPError
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test2.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test1.lan")))
 	assert.ErrorAs(t, err, &herr)
 	assert.Equal(t, http.StatusNotFound, herr.Resp.StatusCode)
+
+	body = ""
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test2.lan")))
+	assert.NoError(t, err)
+	assert.Equal(t, "s1", body)
 }
 
 func TestApplyConfigStructRejectsInvalidUpdates(t *testing.T) {
@@ -1242,12 +1324,10 @@ func TestApplyConfigStructRejectsInvalidUpdates(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -1271,12 +1351,10 @@ func TestApplyConfigStructNormalizesHostNames(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(config))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(config))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -1342,22 +1420,20 @@ func TestApplyConfigFileSwapsActiveRoutes(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s1", body)
 
 	err = ep.ApplyConfigFile("config.json", updatedJSON)
 	assert.NoError(t, err)
 
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s2", body)
 }
@@ -1440,6 +1516,7 @@ func TestOmittedNasshModuleUsesDefaultIdentity(t *testing.T) {
 
 func TestNasshMappingHostBindsAndDefinesRelayHost(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.Nassh.RelayHost = "relay.test:8443"
 
 	config := Config{
@@ -1460,16 +1537,14 @@ func TestNasshMappingHostBindsAndDefinesRelayHost(t *testing.T) {
 	var wg sync.WaitGroup
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &fe)),
+		WithTestFrontend(Server(&wg, &fe)),
 		WithConfig(config),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.FromFlags(flags.Nassh)),
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	resp, _ := GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "frontend.test")
 	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
@@ -1502,7 +1577,7 @@ func TestNasshRelayHostFromConfigOverridesGlobalDefault(t *testing.T) {
 	var wg sync.WaitGroup
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &fe)),
+		WithTestFrontend(Server(&wg, &fe)),
 		WithConfig(config),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(
@@ -1512,9 +1587,7 @@ func TestNasshRelayHostFromConfigOverridesGlobalDefault(t *testing.T) {
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	resp, _ := GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "frontend.test")
 	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
@@ -1658,7 +1731,7 @@ func TestNasshTargetRelayHostDoesNotReplaceModule(t *testing.T) {
 	var wg sync.WaitGroup
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &fe)),
+		WithTestFrontend(Server(&wg, &fe)),
 		WithConfig(initial),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
@@ -1674,9 +1747,7 @@ func TestNasshTargetRelayHostDoesNotReplaceModule(t *testing.T) {
 	assert.Same(t, module.proxy, updatedModule.proxy)
 	assert.ElementsMatch(t, []string{"frontend.test", "new.test"}, ep.domains)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	resp, _ := GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "frontend.test")
 	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
@@ -1801,12 +1872,10 @@ func TestApplyConfigStructReusesNamedProxyHandlerAcrossBackendChange(t *testing.
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -1903,12 +1972,10 @@ func TestRejectedNamedProxyReloadDoesNotSwapInnerHandler(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	var fe string
 	var wg sync.WaitGroup
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(initial))
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(initial))
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
@@ -2084,16 +2151,14 @@ func TestSimpleHTTP(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	accessLog := []string{}
 	accumulator := logger.NewAccumulator()
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &fe)), WithConfig(config), WithMetricsStarter(Server(&wg, &metrics)),
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &fe)), WithConfig(config), WithMetricsStarter(MetricsServer(&wg, &metrics)),
 		WithLogging(accumulator), WithAuthenticator(Deny(cookie, []string{"//test2.lan/deny"}, &accessLog)),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
 		WithPrometheus(reg, reg))
 	assert.NoError(t, err)
 	assert.NotNil(t, ep)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	var herr *protocol.HTTPError
 	body := ""
@@ -2253,16 +2318,14 @@ func TestPedanticMetrics(t *testing.T) {
 	// errors out in case there are inconsistencies in the declared variables.
 	reg := prometheus.NewPedanticRegistry()
 	accumulator := logger.NewAccumulator()
-	ep, err := New(rng, WithHttpStarter(Server(&wg, &proxy)), WithMetricsStarter(Server(&wg, &metrics)),
+	ep, err := New(rng, WithTestFrontend(Server(&wg, &proxy)), WithMetricsStarter(MetricsServer(&wg, &metrics)),
 		WithConfig(config), WithLogging(accumulator), WithAuthenticator(Deny(cookie, nil, nil)),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
 		WithPrometheus(reg, reg))
 	assert.NoError(t, err)
 	assert.NotNil(t, ep)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	metrics += "/metrics"
 	body := ""
@@ -2295,16 +2358,14 @@ func TestMetricsListenerIncludesDefaultGathererMetrics(t *testing.T) {
 	var wg sync.WaitGroup
 	ep, err := New(
 		rand.New(rand.NewSource(1)),
-		WithHttpStarter(Server(&wg, &proxy)),
-		WithMetricsStarter(Server(&wg, &metrics)),
+		WithTestFrontend(Server(&wg, &proxy)),
+		WithMetricsStarter(MetricsServer(&wg, &metrics)),
 		WithConfig(PublicConfig("proxy.test", "/", backend)),
 	)
 	assert.NoError(t, err)
 	assert.False(t, samePrometheusValue(ep.register, prometheus.DefaultRegisterer))
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(metrics+"/metrics", protocol.Read(protocol.String(&body)))
@@ -2346,8 +2407,8 @@ func TestMetricsExportEveryNasshModule(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
-		WithMetricsStarter(Server(&wg, &metrics)),
+		WithTestFrontend(Server(&wg, &proxy)),
+		WithMetricsStarter(MetricsServer(&wg, &metrics)),
 		WithConfig(config),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
@@ -2355,9 +2416,7 @@ func TestMetricsExportEveryNasshModule(t *testing.T) {
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(metrics+"/metrics", protocol.Read(protocol.String(&body)))
@@ -2382,7 +2441,7 @@ func TestMetricsModuleServesGathererOnProxyListener(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
+		WithTestFrontend(Server(&wg, &proxy)),
 		WithConfig(config),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
@@ -2390,9 +2449,7 @@ func TestMetricsModuleServesGathererOnProxyListener(t *testing.T) {
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(proxy+"metrics", protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("metrics.test")))
@@ -2420,7 +2477,7 @@ func TestMetricsModuleExpandsTrailingSlashRoute(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
+		WithTestFrontend(Server(&wg, &proxy)),
 		WithConfig(config),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
@@ -2428,9 +2485,7 @@ func TestMetricsModuleExpandsTrailingSlashRoute(t *testing.T) {
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(proxy+"metrics/", protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("metrics.test")))
@@ -2528,6 +2583,7 @@ mapping:
 
 func TestControlModuleSavesDraftConfigToStore(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	writeDefaultConfigForFlags(t, flags.ConfigStore, Config{
@@ -2613,6 +2669,7 @@ mapping:
 
 func TestControlModuleSaveDraftRejectsBadOutputFormatBeforeWritingStore(t *testing.T) {
 	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
 	flags.ConfigStore = factory.DefaultAppConfigFlags()
 	flags.ConfigStore.Directory.Path = t.TempDir()
 	writeDefaultConfigForFlags(t, flags.ConfigStore, Config{
@@ -2663,10 +2720,10 @@ func TestControlModuleSaveDraftReportsStoreWriteFailureAsRPCError(t *testing.T) 
 		},
 	}))
 	require.NoError(t, err)
-	ep.applyMu.Lock()
+	ep.mu.Lock()
 	ep.configBinding = failingConfigBinding{err: errors.New("disk full")}
 	ep.configStoreLabel = "failing store"
-	ep.applyMu.Unlock()
+	ep.mu.Unlock()
 
 	client := newControlService(ep)
 	resp, err := client.ValidateAndWriteConfig(context.Background(), &controlpb.ValidateConfigRequest{
@@ -2827,16 +2884,14 @@ func TestMetricsModuleUsesHTTPAuthWhenConfigured(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
+		WithTestFrontend(Server(&wg, &proxy)),
 		WithConfig(config),
 		WithAuthenticator(Allow(cookie)),
 		WithPrometheus(reg, reg),
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(proxy+"metrics", protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("metrics.test")))
@@ -2871,7 +2926,7 @@ func TestDisabledNasshAuthenticationPreservesHTTPAuthentication(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
+		WithTestFrontend(Server(&wg, &proxy)),
 		WithConfig(config),
 		WithAuthenticator(Allow(cookie)),
 		WithDisabledNasshAuthentication(true),
@@ -2883,9 +2938,7 @@ func TestDisabledNasshAuthenticationPreservesHTTPAuthentication(t *testing.T) {
 	}
 	defer ep.Close()
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(proxy+"metrics", protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("metrics.test")))
@@ -3010,6 +3063,13 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 				},
 				Target: Target{Nassh: &NasshTarget{}},
 			},
+			{
+				From: httpp.HostPath{
+					Host: "other.test",
+					Path: "/",
+				},
+				Target: Target{Nassh: &NasshTarget{}},
+			},
 		},
 		Tunnels: []string{"tcp|10.0.0.2:22"},
 	}
@@ -3021,8 +3081,8 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
-		WithMetricsStarter(Server(&wg, &metrics)),
+		WithTestFrontend(Server(&wg, &proxy)),
+		WithMetricsStarter(MetricsServer(&wg, &metrics)),
 		WithConfig(initial),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
@@ -3033,9 +3093,7 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 	assert.True(t, ok)
 	patternsBefore := append(utils.PatternList{}, nasshBefore.patterns...)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	resp, _ := GetWithHost(t, proxy+"cookie", "nassh.test")
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
@@ -3046,7 +3104,7 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 	assert.Contains(t, body, `nasshp_url_errors{error="invalid parameters",module="default",type="bad client",url="/cookie"} 1`)
 
 	err = ep.ApplyConfigStruct(updated)
-	assert.Regexp(t, "cannot apply config changing listener domains after proxy start", err)
+	assert.Regexp(t, "duplicate route", err)
 	nasshAfter, ok := ep.modules["nassh:default"].(*nasshRuntimeModule)
 	assert.True(t, ok)
 	assert.Same(t, nasshBefore, nasshAfter)
@@ -3101,8 +3159,8 @@ func TestRemovedNasshModuleUnregistersMetrics(t *testing.T) {
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(
 		rng,
-		WithHttpStarter(Server(&wg, &proxy)),
-		WithMetricsStarter(Server(&wg, &metrics)),
+		WithTestFrontend(Server(&wg, &proxy)),
+		WithMetricsStarter(MetricsServer(&wg, &metrics)),
 		WithConfig(initial),
 		WithDisabledNasshAuthentication(true),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
@@ -3110,9 +3168,7 @@ func TestRemovedNasshModuleUnregistersMetrics(t *testing.T) {
 	)
 	assert.NoError(t, err)
 
-	err = ep.Run()
-	assert.NoError(t, err)
-	wg.Wait()
+	RunWithFrontend(t, ep)
 
 	body := ""
 	err = protocol.Get(metrics+"/metrics", protocol.Read(protocol.String(&body)))
@@ -3150,13 +3206,13 @@ func TestBandwidth(t *testing.T) {
 	var fe string
 	rng := rand.New(rand.NewSource(1))
 
-	ep, err := New(rng, WithHttpStarter(Server(&sync.WaitGroup{}, &fe)), WithConfig(config),
+	ep, err := New(rng, WithTestFrontend(Server(&sync.WaitGroup{}, &fe)), WithConfig(config),
 		WithLogging(logger.DefaultLogger{Printer: log.Printf}), WithAuthenticator(Allow(cookie)),
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))))
 	assert.NoError(t, err)
 	assert.NotNil(t, ep)
 
-	ep.Run()
+	RunWithFrontend(t, ep)
 
 	// Start an echo server to use as a tunnel backend.
 	e, err := echo.New("127.0.0.1:0")

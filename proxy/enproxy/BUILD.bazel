@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "control_service.go",
         "enproxy.go",
+        "listener_runtime.go",
+        "listeners.go",
         "metrics.go",
         "module_adapter.go",
         "module_control.go",
@@ -23,6 +25,10 @@ go_library(
         "//lib/khttp",
         "//lib/khttp/kassets",
         "//lib/khttp/kgrpc",
+        "//lib/khttp/kserver",
+        "//lib/khttp/ktls",
+        "//lib/khttp/multiserver",
+        "//lib/knetwork",
         "//lib/logger",
         "//lib/oauth",
         "//lib/oauth/cookie",
@@ -35,6 +41,7 @@ go_library(
         "//proxy/nasshp",
         "//proxy/utils",
         "@com_github_prometheus_client_golang//prometheus",
+        "@org_golang_x_crypto//acme/autocert",
         "@com_github_prometheus_client_golang//prometheus/promhttp",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
@@ -45,12 +52,13 @@ go_library(
 
 go_test(
     name = "enproxy_test",
-    srcs = ["enproxy_test.go"],
+    srcs = ["enproxy_test.go", "listener_test.go"],
     embed = [":enproxy"],
     deps = [
         "//lib/client",
         "//lib/config",
         "//lib/config/factory",
+        "//lib/khttp/kclient",
         "//lib/khttp/krequest",
         "//lib/khttp/ktest",
         "//lib/khttp/protocol",
