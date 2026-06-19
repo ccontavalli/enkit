@@ -57,6 +57,35 @@ func (e *ServerError) Unwrap() error {
 	return e.Err
 }
 
+type StalePlanError struct {
+	PlanGeneration    uint64
+	CurrentGeneration uint64
+}
+
+func (e *StalePlanError) Error() string {
+	return fmt.Sprintf("stale multiserver plan: planned against generation %d, current generation is %d", e.PlanGeneration, e.CurrentGeneration)
+}
+
+type ChangeOperation string
+
+const (
+	ChangeOperationKeep   ChangeOperation = "keep"
+	ChangeOperationReload ChangeOperation = "reload"
+	ChangeOperationOpen   ChangeOperation = "open"
+	ChangeOperationClose  ChangeOperation = "close"
+)
+
+type Change struct {
+	Operation           ChangeOperation
+	Name                string
+	ListenerKey         string
+	Bind                string
+	PreviousName        string
+	PreviousListenerKey string
+	PreviousBind        string
+	Message             string
+}
+
 // WithConfig adds a named server config. name identifies the runtime slot.
 // listenerKey identifies the socket that can be reused for that slot. A later
 // Apply using the same name and listenerKey replaces the http.Server on a
@@ -149,6 +178,9 @@ type MultiServer struct {
 
 	// servers contains only currently live server slots.
 	servers map[string]*serverState
+
+	// generation changes every time a planned update is accepted for apply.
+	generation uint64
 }
 
 func New() *MultiServer {
@@ -163,15 +195,15 @@ func New() *MultiServer {
 // then gracefully shuts down all live servers.
 //
 // A MultiServer is single-use: callers must call Run at most once. Live updates
-// are performed by planning a new configuration and applying the returned
-// Update while Run is active.
+// are performed by planning a new configuration and applying the returned Plan
+// while Run is active.
 func (ms *MultiServer) Run(mods ...Modifier) error {
 	if len(mods) > 0 {
-		update, err := ms.Plan(mods...)
+		plan, err := ms.Plan(mods...)
 		if err != nil {
 			return err
 		}
-		if err := update.Apply(); err != nil {
+		if err := plan.Apply(); err != nil {
 			_ = ms.requestClose(err)
 		}
 	}
@@ -203,21 +235,116 @@ func (ms *MultiServer) Addr(name string) string {
 	return ""
 }
 
-func (ms *MultiServer) Plan(mods ...Modifier) (*Update, error) {
+func (ms *MultiServer) Generation() uint64 {
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	return ms.generation
+}
+
+func (ms *MultiServer) Plan(mods ...Modifier) (*Plan, error) {
 	opts := &Options{}
 	if err := Modifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
 
-	return &Update{
-		parent:  ms,
-		servers: opts.servers,
+	ms.mu.Lock()
+	defer ms.mu.Unlock()
+	return &Plan{
+		parent:     ms,
+		generation: ms.generation,
+		steps:      ms.planSteps(opts.servers),
 	}, nil
 }
 
-type Update struct {
-	parent  *MultiServer
-	servers []*serverState
+type Plan struct {
+	parent     *MultiServer
+	generation uint64
+	steps      []planStep
+}
+
+type planStep struct {
+	change  Change
+	current *serverState
+	next    *serverState
+}
+
+func (ms *MultiServer) planSteps(desired []*serverState) []planStep {
+	nextByListenerKey := map[string]*serverState{}
+	for _, server := range desired {
+		nextByListenerKey[server.listenerKey] = server
+	}
+	currentByListenerKey := map[string]*serverState{}
+	for _, server := range ms.servers {
+		currentByListenerKey[server.listenerKey] = server
+	}
+
+	steps := []planStep{}
+	for _, current := range ms.servers {
+		if _, found := nextByListenerKey[current.listenerKey]; found {
+			continue
+		}
+		steps = append(steps, planStep{
+			change: Change{
+				Operation:   ChangeOperationClose,
+				Name:        current.name,
+				ListenerKey: current.listenerKey,
+				Bind:        current.bind(),
+				Message:     fmt.Sprintf("close listener %q on %s", current.name, current.bind()),
+			},
+			current: current,
+		})
+	}
+
+	for _, next := range desired {
+		current, found := currentByListenerKey[next.listenerKey]
+		if !found {
+			steps = append(steps, planStep{
+				change: Change{
+					Operation:   ChangeOperationOpen,
+					Name:        next.name,
+					ListenerKey: next.listenerKey,
+					Bind:        next.bind(),
+					Message:     fmt.Sprintf("open listener %q on %s", next.name, next.bind()),
+				},
+				next: next,
+			})
+			continue
+		}
+
+		operation := ChangeOperationReload
+		message := fmt.Sprintf("reload listener %q on %s reusing listener key %q", next.name, next.bind(), next.listenerKey)
+		if current == next {
+			operation = ChangeOperationKeep
+			message = fmt.Sprintf("keep listener %q on %s", next.name, next.bind())
+		}
+		steps = append(steps, planStep{
+			change: Change{
+				Operation:           operation,
+				Name:                next.name,
+				ListenerKey:         next.listenerKey,
+				Bind:                next.bind(),
+				PreviousName:        current.name,
+				PreviousListenerKey: current.listenerKey,
+				PreviousBind:        current.bind(),
+				Message:             message,
+			},
+			current: current,
+			next:    next,
+		})
+	}
+	return steps
+}
+
+func (p *Plan) Changes() []Change {
+	changes := make([]Change, len(p.steps))
+	for ix, step := range p.steps {
+		changes[ix] = step.change
+	}
+	return changes
+}
+
+func (p *Plan) Generation() uint64 {
+	return p.generation
 }
 
 // Apply makes this update the desired live server set.
@@ -229,69 +356,65 @@ type Update struct {
 //
 // Per-server failures are returned as a multierror.MultiError containing
 // *ServerError values.
-func (u *Update) Apply() error {
-	ms := u.parent
-	return ms.apply(u.servers)
-}
-
-func (ms *MultiServer) apply(next []*serverState) error {
+func (p *Plan) Apply() error {
+	ms := p.parent
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	nextByListenerKey := map[string]*serverState{}
-	for _, server := range next {
-		nextByListenerKey[server.listenerKey] = server
+	if p.generation != ms.generation {
+		return &StalePlanError{
+			PlanGeneration:    p.generation,
+			CurrentGeneration: ms.generation,
+		}
 	}
-	currentByListenerKey := map[string]*serverState{}
-	for _, server := range ms.servers {
-		currentByListenerKey[server.listenerKey] = server
-	}
-
 	live := map[string]*serverState{}
 	var errs []error
+	changed := false
 
-	for _, current := range ms.servers {
-		_, found := nextByListenerKey[current.listenerKey]
-		if !found {
-			if err := current.drain(); err != nil {
-				errs = append(errs, current.error(ServerOperationStop, err))
+	for _, step := range p.steps {
+		switch step.change.Operation {
+		case ChangeOperationClose:
+			if err := step.current.drain(); err != nil {
+				errs = append(errs, step.current.error(ServerOperationStop, err))
 			}
-		}
-	}
-
-	for _, server := range next {
-		current, found := currentByListenerKey[server.listenerKey]
-		if !found {
-			if err := server.start(func(err error) {
+			changed = true
+		case ChangeOperationOpen:
+			if err := step.next.start(func(err error) {
 				_ = ms.requestClose(err)
 			}); err != nil {
-				errs = append(errs, server.error(ServerOperationStart, err))
+				errs = append(errs, step.next.error(ServerOperationStart, err))
 				continue
 			}
-			live[server.name] = server
-			continue
-		}
-
-		dup, err := knetwork.DuplicateListener(current.rawListener)
-		if err != nil {
-			live[current.name] = current
-			errs = append(errs, server.error(ServerOperationDuplicate, err))
-			continue
-		}
-		if err := server.startOnListener(dup, func(err error) {
-			_ = ms.requestClose(err)
-		}); err != nil {
-			_ = dup.Close()
-			live[current.name] = current
-			errs = append(errs, server.error(ServerOperationStart, err))
-			continue
-		}
-		live[server.name] = server
-		if err := current.drain(); err != nil {
-			errs = append(errs, current.error(ServerOperationStop, err))
+			live[step.next.name] = step.next
+			changed = true
+		case ChangeOperationReload:
+			dup, err := knetwork.DuplicateListener(step.current.rawListener)
+			if err != nil {
+				live[step.current.name] = step.current
+				errs = append(errs, step.next.error(ServerOperationDuplicate, err))
+				continue
+			}
+			if err := step.next.startOnListener(dup, func(err error) {
+				_ = ms.requestClose(err)
+			}); err != nil {
+				_ = dup.Close()
+				live[step.current.name] = step.current
+				errs = append(errs, step.next.error(ServerOperationStart, err))
+				continue
+			}
+			live[step.next.name] = step.next
+			changed = true
+			if err := step.current.drain(); err != nil {
+				errs = append(errs, step.current.error(ServerOperationStop, err))
+			}
+		case ChangeOperationKeep:
+			live[step.current.name] = step.current
 		}
 	}
 	ms.servers = live
+	if changed {
+		ms.generation++
+	}
 	return multierror.New(errs)
 }
 
@@ -379,6 +502,10 @@ func (s *serverState) closeListener() error {
 
 func (s *serverState) addr() string {
 	return s.rawListener.Addr().String()
+}
+
+func (s *serverState) bind() string {
+	return s.server.Addr
 }
 
 func (s *serverState) error(operation ServerOperation, err error) *ServerError {

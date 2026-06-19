@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -65,9 +66,10 @@ func TestWithBuilderPlansPlainHTTPOnly(t *testing.T) {
 		)),
 	)
 	require.NoError(t, err)
-	require.Len(t, update.servers, 1)
-	assert.Equal(t, "plain", update.servers[0].name)
-	assert.Nil(t, update.servers[0].server.TLSConfig)
+	require.Len(t, update.steps, 1)
+	assert.Equal(t, ChangeOperationOpen, update.steps[0].change.Operation)
+	assert.Equal(t, "plain", update.steps[0].next.name)
+	assert.Nil(t, update.steps[0].next.server.TLSConfig)
 }
 
 func TestWithBuilderPlansDualHTTPAndHTTPS(t *testing.T) {
@@ -83,11 +85,13 @@ func TestWithBuilderPlansDualHTTPAndHTTPS(t *testing.T) {
 		)),
 	)
 	require.NoError(t, err)
-	require.Len(t, update.servers, 2)
-	assert.Equal(t, "dual:http", update.servers[0].name)
-	assert.Nil(t, update.servers[0].server.TLSConfig)
-	assert.Equal(t, "dual:https", update.servers[1].name)
-	assert.NotNil(t, update.servers[1].server.TLSConfig)
+	require.Len(t, update.steps, 2)
+	assert.Equal(t, ChangeOperationOpen, update.steps[0].change.Operation)
+	assert.Equal(t, "dual:http", update.steps[0].next.name)
+	assert.Nil(t, update.steps[0].next.server.TLSConfig)
+	assert.Equal(t, ChangeOperationOpen, update.steps[1].change.Operation)
+	assert.Equal(t, "dual:https", update.steps[1].next.name)
+	assert.NotNil(t, update.steps[1].next.server.TLSConfig)
 }
 
 func TestWithConfigRejectsTLSOnHTTP(t *testing.T) {
@@ -317,6 +321,261 @@ func TestApplyReplacesSameListenerKey(t *testing.T) {
 	waitBody(t, "http://"+addr, "two")
 }
 
+func TestPlanChangesArePrecomputedAndStable(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("one", "one", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "one")
+	require.True(t, ok, "one listener not found")
+
+	plan, err := ms.Plan(
+		WithBuilder("two", "two", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	first := plan.Changes()
+
+	other, err := ms.Plan(
+		WithBuilder("three", "three", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, other.Apply())
+
+	assert.Equal(t, first, plan.Changes())
+}
+
+func TestPlanApplyRejectsStaleGeneration(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("one", "one", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "one")
+	require.True(t, ok, "one listener not found")
+
+	stale, err := ms.Plan(
+		WithBuilder("two", "two", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	replacement, err := ms.Plan(
+		WithBuilder("three", "three", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, replacement.Apply())
+
+	err = stale.Apply()
+	require.Error(t, err)
+	var staleErr *StalePlanError
+	require.True(t, errors.As(err, &staleErr), "expected StalePlanError, got %T", err)
+	assert.Equal(t, uint64(1), staleErr.PlanGeneration)
+	assert.Equal(t, uint64(2), staleErr.CurrentGeneration)
+	assert.Empty(t, ms.Addr("two"), "stale plan should not open two")
+	_, ok = waitAddr(t, ms, "three")
+	assert.True(t, ok, "current listener should remain live")
+}
+
+func TestGenerationChangesOnlyOnAcceptedApply(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms)
+	defer closeMultiServer(t, ms, done)
+
+	assert.Equal(t, uint64(0), ms.Generation())
+	plan, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(0), ms.Generation(), "planning must not change generation")
+
+	require.NoError(t, plan.Apply())
+	assert.Equal(t, uint64(1), ms.Generation())
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	stale, err := ms.Plan(
+		WithBuilder("stale", "stale", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	next, err := ms.Plan(
+		WithBuilder("next", "next", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	require.NoError(t, next.Apply())
+	assert.Equal(t, uint64(2), ms.Generation())
+
+	require.Error(t, stale.Apply())
+	assert.Equal(t, uint64(2), ms.Generation(), "stale rejection must not change generation")
+}
+
+func TestGenerationDoesNotChangeWhenFailedApplyLeavesStateUnchanged(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	addr := ln.Addr().String()
+	ms := New()
+	plan, err := ms.Plan(
+		WithBuilder("blocked", "blocked", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr(addr),
+		)),
+	)
+	require.NoError(t, err)
+
+	err = plan.Apply()
+	require.Error(t, err)
+	assert.Equal(t, uint64(0), ms.Generation())
+	assert.Empty(t, ms.Addr("blocked"))
+}
+
+func TestGenerationChangesWhenFailedApplyChangesState(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+	require.Equal(t, uint64(1), ms.Generation())
+
+	plan, err := ms.Plan(
+		WithBuilder("blocked", "blocked", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr(ln.Addr().String()),
+		)),
+	)
+	require.NoError(t, err)
+
+	err = plan.Apply()
+	require.Error(t, err)
+	assert.Equal(t, uint64(2), ms.Generation())
+	assert.Empty(t, ms.Addr("plain"))
+	assert.Empty(t, ms.Addr("blocked"))
+}
+
+func TestPlanChangesReportsReloadForSameListenerKey(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	plan, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+			khttp.WithH2C(),
+		)),
+	)
+	require.NoError(t, err)
+	changes := plan.Changes()
+	require.Len(t, changes, 1)
+	assert.Equal(t, ChangeOperationReload, changes[0].Operation)
+	assert.Equal(t, "plain", changes[0].Name)
+	assert.Equal(t, "plain", changes[0].PreviousName)
+	assert.Equal(t, "plain", changes[0].ListenerKey)
+	assert.Equal(t, "127.0.0.1:0", changes[0].Bind)
+	assert.Contains(t, changes[0].Message, "reload")
+}
+
+func TestPlanChangesReportsOpenAndCloseForKeyChanges(t *testing.T) {
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("one", "one", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "one")
+	require.True(t, ok, "one listener not found")
+
+	plan, err := ms.Plan(
+		WithBuilder("two", "two", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	changes := plan.Changes()
+	require.Len(t, changes, 2)
+	assert.Equal(t, ChangeOperationClose, changes[0].Operation)
+	assert.Equal(t, "one", changes[0].Name)
+	assert.Equal(t, "one", changes[0].ListenerKey)
+	assert.Equal(t, ChangeOperationOpen, changes[1].Operation)
+	assert.Equal(t, "two", changes[1].Name)
+	assert.Equal(t, "two", changes[1].ListenerKey)
+}
+
+func TestPlanChangesReportsRenameWithSameFixedBindAsReload(t *testing.T) {
+	addr := freeAddr(t)
+	key := "bind:" + addr
+	ms := New()
+	done := runMultiServer(t, ms,
+		WithBuilder("before", key, khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr(addr),
+		)),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "before")
+	require.True(t, ok, "before listener not found")
+
+	plan, err := ms.Plan(
+		WithBuilder("after", key, khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr(addr),
+		)),
+	)
+	require.NoError(t, err)
+	changes := plan.Changes()
+	require.Len(t, changes, 1)
+	assert.Equal(t, ChangeOperationReload, changes[0].Operation)
+	assert.Equal(t, "after", changes[0].Name)
+	assert.Equal(t, "before", changes[0].PreviousName)
+	assert.Equal(t, addr, changes[0].Bind)
+	assert.Equal(t, addr, changes[0].PreviousBind)
+}
+
 func TestApplyRenamesSameListenerKey(t *testing.T) {
 	ms := New()
 	done := runMultiServer(t, ms,
@@ -416,6 +675,7 @@ func TestApplyReportsStructuredServerErrors(t *testing.T) {
 
 	err = update.Apply()
 	require.Error(t, err)
+	assert.Equal(t, uint64(0), ms.Generation(), "failed apply that leaves state unchanged should not advance generation")
 	errs, ok := err.(multierror.MultiError)
 	require.True(t, ok, "expected multierror.MultiError, got %T", err)
 	require.Len(t, errs, 2)
@@ -482,6 +742,14 @@ func waitBody(t *testing.T, url, want string) {
 	require.Eventually(t, func() bool {
 		return getBody(t, url) == want
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	return ln.Addr().String()
 }
 
 func selfSignedCert(t *testing.T) ([]byte, []byte) {
