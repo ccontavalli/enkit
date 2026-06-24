@@ -689,6 +689,7 @@ func TestApplyReportsStructuredServerErrors(t *testing.T) {
 		require.True(t, ok, "expected *ServerError, got %T", err)
 		assert.Equal(t, ServerOperationStart, serverErr.Operation)
 		assert.Equal(t, want[serverErr.Name], serverErr.ListenerKey)
+		assert.Equal(t, addr, serverErr.Bind)
 		delete(want, serverErr.Name)
 	}
 	assert.Empty(t, want)

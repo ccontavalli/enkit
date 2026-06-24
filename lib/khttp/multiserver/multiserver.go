@@ -45,6 +45,7 @@ const (
 type ServerError struct {
 	Name        string
 	ListenerKey string
+	Bind        string
 	Operation   ServerOperation
 	Err         error
 }
@@ -512,6 +513,7 @@ func (s *serverState) error(operation ServerOperation, err error) *ServerError {
 	return &ServerError{
 		Name:        s.name,
 		ListenerKey: s.listenerKey,
+		Bind:        s.bind(),
 		Operation:   operation,
 		Err:         err,
 	}
