@@ -45,17 +45,17 @@ func (svc *controlService) ValidateConfig(ctx context.Context, req *controlpb.Va
 		}, nil
 	}
 
-	normalized, warnings, err := svc.ep.ValidateConfigStruct(config)
+	normalized, warnings, listenerPlan, err := svc.ep.ValidateConfigStruct(config)
 	if err != nil {
 		return &controlpb.ValidateConfigResponse{
 			Valid: false,
 			Error: err.Error(),
 		}, nil
 	}
-	return successfulValidationResponse(normalized, warnings, formats.output)
+	return successfulValidationResponse(normalized, warnings, listenerPlan, formats.output)
 }
 
-func successfulValidationResponse(normalized Config, warnings Warnings, outputFormat string) (*controlpb.ValidateConfigResponse, error) {
+func successfulValidationResponse(normalized Config, warnings Warnings, listenerPlan ListenerPlan, outputFormat string) (*controlpb.ValidateConfigResponse, error) {
 	_, text, err := marshalConfig(normalized, outputFormat)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
@@ -69,6 +69,7 @@ func successfulValidationResponse(normalized Config, warnings Warnings, outputFo
 		Warnings:                 []string(warnings),
 		NormalizedConfigText:     text,
 		NormalizedJsonConfigText: jsonText,
+		ListenerPlan:             listenerPlanProto(listenerPlan),
 	}, nil
 }
 
@@ -101,14 +102,14 @@ func (svc *controlService) ValidateAndWriteConfig(ctx context.Context, req *cont
 			Error: err.Error(),
 		}, nil
 	}
-	normalized, warnings, err := svc.ep.ValidateConfigStruct(config)
+	normalized, warnings, listenerPlan, err := svc.ep.ValidateConfigStruct(config)
 	if err != nil {
 		return &controlpb.ValidateConfigResponse{
 			Valid: false,
 			Error: err.Error(),
 		}, nil
 	}
-	response, err := successfulValidationResponse(normalized, warnings, formats.output)
+	response, err := successfulValidationResponse(normalized, warnings, listenerPlan, formats.output)
 	if err != nil {
 		return nil, err
 	}
@@ -219,5 +220,62 @@ func activeConfigResponse(active ActiveConfig, requestedFormat string) (*control
 		AppliedAtUnixSeconds: appliedAt,
 		ConfigStore:          active.ConfigStore,
 		JsonConfigText:       jsonText,
+		ListenerStatus:       listenerStatusProto(active.ListenerStatus),
+		ListenerErrors:       listenerErrorsProto(active.ListenerErrors),
 	}, nil
+}
+
+func listenerPlanProto(plan ListenerPlan) *controlpb.ListenerPlan {
+	out := &controlpb.ListenerPlan{
+		Entries:    make([]*controlpb.ListenerPlanEntry, 0, len(plan.Entries)),
+		Generation: plan.Generation,
+	}
+	for _, entry := range plan.Entries {
+		out.Entries = append(out.Entries, &controlpb.ListenerPlanEntry{
+			ChangeOperation: string(entry.ChangeOperation),
+			Current:         listenerRefProto(entry.Current),
+			Desired:         listenerRefProto(entry.Desired),
+			SocketReused:    entry.SocketReused,
+			Message:         entry.Message,
+		})
+	}
+	return out
+}
+
+func listenerRefProto(ref ListenerRef) *controlpb.ListenerRef {
+	if ref == (ListenerRef{}) {
+		return nil
+	}
+	return &controlpb.ListenerRef{
+		Name:         ref.Name,
+		Key:          ref.Key,
+		BindConfig:   ref.BindConfig,
+		BindAssigned: ref.BindAssigned,
+	}
+}
+
+func listenerStatusProto(statuses []ListenerStatus) []*controlpb.ListenerStatus {
+	out := make([]*controlpb.ListenerStatus, 0, len(statuses))
+	for _, status := range statuses {
+		out = append(out, &controlpb.ListenerStatus{
+			Current:           listenerRefProto(status.Current),
+			TlsMode:           status.TLSMode,
+			RedirectMode:      status.Redirect,
+			SourceLegacyFlags: status.SourceLegacyFlags,
+			Message:           status.Message,
+		})
+	}
+	return out
+}
+
+func listenerErrorsProto(listenerErrors []ListenerError) []*controlpb.ListenerError {
+	out := make([]*controlpb.ListenerError, 0, len(listenerErrors))
+	for _, listenerError := range listenerErrors {
+		out = append(out, &controlpb.ListenerError{
+			Listener:  listenerRefProto(listenerError.Listener),
+			Operation: listenerError.Operation,
+			Message:   listenerError.Message,
+		})
+	}
+	return out
 }

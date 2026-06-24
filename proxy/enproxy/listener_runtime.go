@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 
 	"github.com/ccontavalli/enkit/lib/khttp"
 	"github.com/ccontavalli/enkit/lib/khttp/kserver"
@@ -20,11 +19,11 @@ func listenerModifiers(specs []normalizedListenerSpec, base http.Handler) ([]mul
 		if spec.TLSMode != "autocert" {
 			continue
 		}
-		manager, err := newAutocertManager(spec)
-		if err != nil {
-			return nil, err
+		autocertManagers[spec.Name] = &autocert.Manager{
+			Prompt:     autocert.AcceptTOS,
+			HostPolicy: autocert.HostWhitelist(spec.Domains...),
+			Cache:      autocert.DirCache(spec.Autocert.Cache),
 		}
-		autocertManagers[spec.Name] = manager
 	}
 
 	mods := make([]multiserver.Modifier, 0, len(specs))
@@ -117,17 +116,6 @@ func listenerServerModifiers(server normalizedListenerServer) []kserver.Modifier
 		kserver.WithIdleTimeout(server.IdleTimeout),
 		kserver.WithMaxHeaderBytes(server.MaxHeaderBytes),
 	}
-}
-
-func newAutocertManager(spec normalizedListenerSpec) (*autocert.Manager, error) {
-	if err := os.MkdirAll(spec.Autocert.Cache, 0o700); err != nil {
-		return nil, err
-	}
-	return &autocert.Manager{
-		Prompt:     autocert.AcceptTOS,
-		HostPolicy: autocert.HostWhitelist(spec.Domains...),
-		Cache:      autocert.DirCache(spec.Autocert.Cache),
-	}, nil
 }
 
 func listenerRedirects(spec normalizedListenerSpec) bool {

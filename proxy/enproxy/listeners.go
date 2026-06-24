@@ -132,8 +132,7 @@ func synthesizeLegacyHTTPSListener(flags *khttp.Flags) (*Listener, error) {
 	tlsMode := "disabled"
 	if len(flags.TLS.CertData) > 0 || len(flags.TLS.CertKey) > 0 {
 		tlsMode = "cert"
-	}
-	if flags.Cache != "" {
+	} else if flags.Cache != "" {
 		tlsMode = "autocert"
 	}
 	return &Listener{
@@ -150,6 +149,52 @@ func synthesizeLegacyHTTPSListener(flags *khttp.Flags) (*Listener, error) {
 			Domains: splitAndTrimCSV(flags.Domains),
 		},
 	}, nil
+}
+
+func legacyHTTPSCertificateWarnings(flagListeners []Listener) Warnings {
+	var warnings Warnings
+	for _, listener := range flagListeners {
+		if listener.Name != legacyHTTPSListenerName {
+			continue
+		}
+		switch listener.TLS.Mode {
+		case "cert":
+			warnings.Add(legacyHTTPSStaticCertWarning(listener))
+		case "autocert":
+			warnings.Add(legacyHTTPSAutocertWarning(listener))
+		case "disabled":
+			warnings.Add(fmt.Sprintf(
+				"legacy HTTPS listener %q is serving without TLS certificates because --cert-cache is empty and neither --tls-cert-data nor --tls-cert-key was provided; set both --tls-cert-data and --tls-cert-key to use certificates from disk, or set --cert-cache and --cert-domains to use autocert",
+				listener.Name,
+			))
+		}
+	}
+	return warnings
+}
+
+func legacyHTTPSStaticCertWarning(listener Listener) string {
+	cache := "empty"
+	if listener.Autocert.Cache != "" {
+		cache = fmt.Sprintf("%q", listener.Autocert.Cache)
+	}
+	return fmt.Sprintf(
+		"legacy HTTPS listener %q is using certificates from disk loaded through --tls-cert-data/--tls-cert-key because static certificate flag data was provided; static certificates take precedence over --cert-cache=%s. To use autocert, omit both static certificate flags and set --cert-cache/--cert-domains; to disable TLS certificate handling, omit both static certificate flags and clear --cert-cache",
+		listener.Name,
+		cache,
+	)
+}
+
+func legacyHTTPSAutocertWarning(listener Listener) string {
+	domains := "no extra --cert-domains"
+	if len(listener.Autocert.Domains) > 0 {
+		domains = fmt.Sprintf("--cert-domains=%q", strings.Join(listener.Autocert.Domains, ","))
+	}
+	return fmt.Sprintf(
+		"legacy HTTPS listener %q is using autocert because --cert-cache is set to %q, %s, and no static certificate flags were provided; set both --tls-cert-data and --tls-cert-key to use certificates from disk, or clear --cert-cache to disable autocert",
+		listener.Name,
+		listener.Autocert.Cache,
+		domains,
+	)
 }
 
 func listenerServerFromFlags(flags *khttp.Flags) ListenerServer {
@@ -351,17 +396,17 @@ func normalizeListenerTLSMode(listener Listener) (string, error) {
 	switch mode {
 	case "disabled":
 		if hasCert {
-			return "", fmt.Errorf("tls cert data/key require tls mode cert")
+			return "", fmt.Errorf("tls cert data/key require tls mode cert; set tls.mode to cert or, for legacy flags, set both --tls-cert-data and --tls-cert-key")
 		}
 		return mode, nil
 	case "autocert":
 		if hasCert {
-			return "", fmt.Errorf("tls cert data/key cannot be combined with autocert mode")
+			return "", fmt.Errorf("tls cert data/key cannot be combined with autocert mode; remove certdata/certkey or, for legacy flags, omit --tls-cert-data/--tls-cert-key to use autocert")
 		}
 		return mode, nil
 	case "cert":
 		if listener.TLS.CertData == "" || listener.TLS.CertKey == "" {
-			return "", fmt.Errorf("tls mode cert requires both certdata and certkey")
+			return "", fmt.Errorf("tls mode cert requires both certdata and certkey; for legacy flags, set both --tls-cert-data and --tls-cert-key")
 		}
 		return mode, nil
 	default:

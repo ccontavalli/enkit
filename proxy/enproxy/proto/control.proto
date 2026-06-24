@@ -24,6 +24,8 @@ message GetActiveConfigResponse {
   int64 applied_at_unix_seconds = 5;
   string config_store = 6;
   string json_config_text = 7;
+  repeated ListenerStatus listener_status = 8;
+  repeated ListenerError listener_errors = 9;
 }
 
 message ValidateConfigRequest {
@@ -38,8 +40,52 @@ message ValidateConfigResponse {
   repeated string warnings = 3;
   string normalized_config_text = 4;
   string normalized_json_config_text = 5;
+  ListenerPlan listener_plan = 6;
 }
 
 message ReadAndApplyConfigRequest {
   string format = 1;
+}
+
+message ListenerPlan {
+  repeated ListenerPlanEntry entries = 1;
+  uint64 generation = 2;
+}
+
+message ListenerRef {
+  // Listener name from the normalized configuration.
+  string name = 1;
+  // Stable multiserver key used to decide whether a socket can be reused.
+  string key = 2;
+  // Bind address from configuration. This can include port 0.
+  string bind_config = 3;
+  // Address assigned by the OS for a running socket.
+  string bind_assigned = 4;
+}
+
+message ListenerPlanEntry {
+  // Planned listener operation: keep, reload, open, or close.
+  string change_operation = 1;
+  // Running listener before apply, if any.
+  ListenerRef current = 2;
+  // Listener from the validated draft, if any.
+  ListenerRef desired = 3;
+  // True when apply is expected to reuse the current listener socket.
+  bool socket_reused = 4;
+  string message = 5;
+}
+
+message ListenerStatus {
+  ListenerRef current = 1;
+  string tls_mode = 2;
+  string redirect_mode = 3;
+  // True when this listener was synthesized from legacy listener flags.
+  bool source_legacy_flags = 4;
+  string message = 5;
+}
+
+message ListenerError {
+  ListenerRef listener = 1;
+  string operation = 2;
+  string message = 3;
 }

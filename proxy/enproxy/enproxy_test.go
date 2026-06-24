@@ -405,6 +405,53 @@ func countProxyModules(modules map[string]runtimeModule) int {
 	return total
 }
 
+type closeObserverModule struct {
+	id     string
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newCloseObserverModule(id string) *closeObserverModule {
+	return &closeObserverModule{
+		id:     id,
+		closed: make(chan struct{}),
+	}
+}
+
+func (module *closeObserverModule) ID() string {
+	return module.id
+}
+
+func (module *closeObserverModule) Plan() (modulePlan, error) {
+	return noopModulePlan{}, nil
+}
+
+func (module *closeObserverModule) RegisterMetrics(metrics utils.MetricRegistry) {
+	_ = metrics
+}
+
+func (module *closeObserverModule) Close() error {
+	module.once.Do(func() {
+		close(module.closed)
+	})
+	return nil
+}
+
+type noopModulePlan struct{}
+
+func (noopModulePlan) Map(target moduleTarget, register RouteRegistrar) error {
+	_ = target
+	_ = register
+	return nil
+}
+
+func (noopModulePlan) Domains() []string {
+	return nil
+}
+
+func (noopModulePlan) Commit() {
+}
+
 func writeDefaultConfigForFlags(t *testing.T, flags *factory.Flags, cfg Config) {
 	t.Helper()
 
@@ -1156,6 +1203,159 @@ func TestApplyConfigStructSwapsActiveRoutes(t *testing.T) {
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")), protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})))
 	assert.NoError(t, err)
 	assert.Equal(t, "s2", body)
+}
+
+func TestApplyConfigStructConcurrentReloadsPublishConsistentState(t *testing.T) {
+	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
+	require.NoError(t, err)
+	s2, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s2")))
+	require.NoError(t, err)
+
+	configFor := func(to string) Config {
+		return Config{
+			ProxyModules: map[string]ProxyModule{
+				"default": {To: to},
+			},
+			Mapping: []Mapping{
+				{
+					From:   httpp.HostPath{Host: "test.lan", Path: "/"},
+					Auth:   httpp.MappingPublic,
+					Module: "default",
+					Target: Target{Proxy: &ProxyTarget{}},
+				},
+			},
+			Tunnels: []string{"*"},
+		}
+	}
+
+	initial := configFor(s1)
+	updates := []Config{configFor(s1), configFor(s2)}
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(initial))
+	require.NoError(t, err)
+	defer ep.Close()
+
+	start := make(chan struct{})
+	errs := make(chan error, 20)
+	for ix := 0; ix < cap(errs); ix++ {
+		ix := ix
+		go func() {
+			<-start
+			errs <- ep.ApplyConfigStruct(updates[ix%len(updates)])
+		}()
+	}
+	close(start)
+	for ix := 0; ix < cap(errs); ix++ {
+		require.NoError(t, <-errs)
+	}
+
+	active := ep.GetActiveConfig()
+	require.Contains(t, active.Config.ProxyModules, "default")
+	finalTo := active.Config.ProxyModules["default"].To
+	require.Contains(t, []string{s1, s2}, finalTo)
+
+	ep.mu.Lock()
+	module, ok := ep.modules["proxy:default"].(*proxyRuntimeModule)
+	moduleCount := countProxyModules(ep.modules)
+	ep.mu.Unlock()
+	require.True(t, ok)
+	assert.Equal(t, 1, moduleCount)
+	assert.Equal(t, finalTo, module.module.To)
+}
+
+func TestCloseWaitsForRunProxyBeforeClosingModules(t *testing.T) {
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	var startedOnce sync.Once
+	backend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() {
+			close(requestStarted)
+		})
+		<-releaseRequest
+		_, _ = w.Write([]byte("done"))
+	}))
+	require.NoError(t, err)
+
+	config := PublicConfig("frontend.test", "/", backend, "*")
+	config.Listeners = []Listener{{Name: "http", Bind: "127.0.0.1:0"}}
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(config))
+	require.NoError(t, err)
+
+	observer := newCloseObserverModule("observer:test")
+	ep.mu.Lock()
+	ep.modules[observer.ID()] = observer
+	ep.mu.Unlock()
+
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- ep.RunProxy()
+	}()
+	require.Eventually(t, func() bool {
+		_, ok := ep.ListenerAddr("http")
+		return ok
+	}, 5*time.Second, 20*time.Millisecond)
+	addr, ok := ep.ListenerAddr("http")
+	require.True(t, ok)
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+"/", nil)
+	require.NoError(t, err)
+	req.Host = "frontend.test"
+	responseDone := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if resp != nil {
+			_, copyErr := io.Copy(io.Discard, resp.Body)
+			closeErr := resp.Body.Close()
+			err = errors.Join(err, copyErr, closeErr)
+		}
+		responseDone <- err
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for blocked request")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- ep.Close()
+	}()
+
+	select {
+	case <-observer.closed:
+		require.Fail(t, "module closed before RunProxy drained")
+	case <-time.After(100 * time.Millisecond):
+	}
+	select {
+	case err := <-closeDone:
+		require.Failf(t, "Close returned before blocked request drained", "%v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseRequest)
+	select {
+	case err := <-responseDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for response")
+	}
+	select {
+	case err := <-closeDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for Close")
+	}
+	select {
+	case err := <-runDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for RunProxy")
+	}
+	select {
+	case <-observer.closed:
+	default:
+		require.Fail(t, "module was not closed after RunProxy drained")
+	}
 }
 
 func TestApplyConfigStructReconcilesMixedRouteChanges(t *testing.T) {

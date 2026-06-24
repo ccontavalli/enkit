@@ -351,12 +351,16 @@ func (w *Warnings) Print(printer logger.Printer) {
 	}
 }
 
+// ActiveConfig is a read-only snapshot of the current runtime state.
+// Callers must not mutate slices or nested values returned in it.
 type ActiveConfig struct {
 	Config            Config
 	Warnings          Warnings
 	AppliedGeneration uint64
 	AppliedAt         time.Time
 	ConfigStore       string
+	ListenerStatus    []ListenerStatus
+	ListenerErrors    []ListenerError
 }
 
 // Parse verifies and indexes a loaded Config.
@@ -823,6 +827,7 @@ func normalizeAndParseConfigWithFlagListeners(config Config, normalizer *ConfigN
 	if err != nil {
 		return Config{}, nil, nil, err
 	}
+	warnings = append(warnings, legacyHTTPSCertificateWarnings(flagListeners)...)
 	wl, parseWarnings, err := normalized.Parse()
 	if err != nil {
 		return Config{}, nil, nil, err
@@ -921,17 +926,20 @@ type Enproxy struct {
 
 	log logger.Logger
 
-	mu sync.Mutex
+	applyMu sync.Mutex
+	mu      sync.Mutex
 
-	domains   []string
-	listeners []normalizedListenerSpec
-	handler   *khttp.ReplaceableHandler
-	server    *multiserver.MultiServer
+	domains    []string
+	listeners  []normalizedListenerSpec
+	handler    *khttp.ReplaceableHandler
+	server     *multiserver.MultiServer
+	serverDone chan struct{}
 
 	activeConfig     Config
 	activeWarnings   Warnings
 	activeGeneration uint64
 	activeAppliedAt  time.Time
+	listenerErrors   []ListenerError
 
 	whitelist     *utils.ReplaceableWhitelist
 	modules       map[string]runtimeModule
@@ -1073,10 +1081,6 @@ func collectDomains(desired *desiredState, plans map[string]modulePlan) []string
 	return normalizeDomains(domains)
 }
 
-func cloneWarnings(warnings Warnings) Warnings {
-	return append(Warnings{}, warnings...)
-}
-
 func closeAbandonedModules(current, next map[string]runtimeModule) {
 	for id, module := range next {
 		if current[id] == module {
@@ -1088,35 +1092,50 @@ func closeAbandonedModules(current, next map[string]runtimeModule) {
 
 func (ep *Enproxy) GetActiveConfig() ActiveConfig {
 	ep.mu.Lock()
-	defer ep.mu.Unlock()
-
-	return ActiveConfig{
+	active := ActiveConfig{
 		Config:            ep.activeConfig,
-		Warnings:          cloneWarnings(ep.activeWarnings),
+		Warnings:          ep.activeWarnings,
 		AppliedGeneration: ep.activeGeneration,
 		AppliedAt:         ep.activeAppliedAt,
 		ConfigStore:       ep.configStoreLabel,
+		ListenerErrors:    ep.listenerErrors,
+		ListenerStatus:    listenerStatuses(ep.listeners, ep.server),
 	}
+	ep.mu.Unlock()
+
+	return active
 }
 
-func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, error) {
+func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, ListenerPlan, error) {
+	normalized, warnings, listeners, err := ep.validateConfigStruct(config)
+	if err != nil {
+		return Config{}, nil, ListenerPlan{}, err
+	}
+	plan, err := ep.listenerPlan(listeners)
+	if err != nil {
+		return Config{}, nil, ListenerPlan{}, err
+	}
+	return normalized, warnings, plan, nil
+}
+
+func (ep *Enproxy) validateConfigStruct(config Config) (Config, Warnings, []normalizedListenerSpec, error) {
 	normalized, wl, warns, err := normalizeAndParseConfigWithFlagListeners(config, ep.normalizer, ep.flagListeners)
 	if err != nil {
-		return Config{}, nil, err
+		return Config{}, nil, nil, err
 	}
 
 	builder, err := httpp.NewBuilder(ep.pmods...)
 	if err != nil {
-		return Config{}, nil, err
+		return Config{}, nil, nil, err
 	}
 	desired, err := compileDesiredState(builder, ep, normalized, wl, warns)
 	if err != nil {
-		return Config{}, nil, err
+		return Config{}, nil, nil, err
 	}
 
 	modules, _, err := reconcileModules(desired.Modules, map[string]runtimeModule{})
 	if err != nil {
-		return Config{}, nil, err
+		return Config{}, nil, nil, err
 	}
 	defer func() {
 		for _, module := range modules {
@@ -1126,7 +1145,7 @@ func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, error)
 
 	_, plans, err := planModules(desired.Modules, modules)
 	if err != nil {
-		return Config{}, nil, err
+		return Config{}, nil, nil, err
 	}
 
 	bindings := []httpp.Binding{}
@@ -1134,15 +1153,16 @@ func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, error)
 	for _, route := range desired.Routes {
 		plan := plans[route.ModuleID]
 		if err := plan.Map(route.Target, routeRegistrar(route.Target, route.Index, &bindings, seenBindings)); err != nil {
-			return Config{}, nil, fmt.Errorf("error in mapping entry %d - %w", route.Index, err)
+			return Config{}, nil, nil, fmt.Errorf("error in mapping entry %d - %w", route.Index, err)
 		}
 	}
 
 	domains := collectDomains(desired, plans)
-	if _, err := resolveListenerSpecs(normalized, domains); err != nil {
-		return Config{}, nil, err
+	listeners, err := resolveListenerSpecs(normalized, domains)
+	if err != nil {
+		return Config{}, nil, nil, err
 	}
-	return normalized, warns, nil
+	return normalized, warns, listeners, nil
 }
 
 func routeRegistrar(target moduleTarget, index int, bindings *[]httpp.Binding, seenBindings map[string]int) RouteRegistrar {
@@ -1199,13 +1219,19 @@ func (ep *Enproxy) closeConfigStore() error {
 
 // ReadAndApplyConfig reads the configured store binding and applies it to the runtime.
 func (ep *Enproxy) ReadAndApplyConfig() error {
-	if ep.configBinding == nil {
+	ep.applyMu.Lock()
+	defer ep.applyMu.Unlock()
+
+	ep.mu.Lock()
+	binding := ep.configBinding
+	ep.mu.Unlock()
+	if binding == nil {
 		return errConfigStoreUnavailable
 	}
 	var loaded Config
-	err := ep.configBinding.Unmarshal(&loaded)
+	err := binding.Unmarshal(&loaded)
 	if err == nil {
-		return ep.ApplyConfigStruct(loaded)
+		return ep.applyConfigStructLocked(loaded)
 	}
 	if os.IsNotExist(err) {
 		return fmt.Errorf("configuration does not exist in the configured store")
@@ -1214,7 +1240,7 @@ func (ep *Enproxy) ReadAndApplyConfig() error {
 }
 
 func (ep *Enproxy) ValidateAndWriteConfigStruct(config Config) (Config, Warnings, error) {
-	normalized, warnings, err := ep.ValidateConfigStruct(config)
+	normalized, warnings, _, err := ep.ValidateConfigStruct(config)
 	if err != nil {
 		return Config{}, nil, err
 	}
@@ -1240,6 +1266,12 @@ func (ep *Enproxy) writeConfigStruct(config Config) error {
 }
 
 func (ep *Enproxy) ApplyConfigStruct(config Config) error {
+	ep.applyMu.Lock()
+	defer ep.applyMu.Unlock()
+	return ep.applyConfigStructLocked(config)
+}
+
+func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 	normalized, wl, warns, err := normalizeAndParseConfigWithFlagListeners(config, ep.normalizer, ep.flagListeners)
 	if err != nil {
 		return err
@@ -1297,11 +1329,11 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 		return err
 	}
 
-	var listenerUpdate *multiserver.Update
+	var listenerPlan *multiserver.Plan
 	ep.mu.Lock()
 	server := ep.server
 	if server != nil {
-		listenerUpdate, err = server.Plan(listenerMods...)
+		listenerPlan, err = server.Plan(listenerMods...)
 	} else {
 		_, err = multiserver.New().Plan(listenerMods...)
 	}
@@ -1322,9 +1354,10 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 	ep.listeners = listeners
 	ep.listenerMods = listenerMods
 	ep.activeConfig = normalized
-	ep.activeWarnings = cloneWarnings(desired.Warnings)
+	ep.activeWarnings = desired.Warnings
 	ep.activeGeneration++
 	ep.activeAppliedAt = time.Now()
+	ep.listenerErrors = nil
 	ep.mu.Unlock()
 
 	cleanupModules = false
@@ -1333,18 +1366,31 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 			ep.log.Warnf("failed closing stale module %s: %v", module.ID(), err)
 		}
 	}
-	if listenerUpdate != nil {
-		return listenerUpdate.Apply()
+	if listenerPlan != nil {
+		err := listenerPlan.Apply()
+		ep.mu.Lock()
+		if err != nil {
+			ep.listenerErrors = listenerErrorsFromApplyError(err)
+		} else {
+			ep.listenerErrors = nil
+		}
+		ep.mu.Unlock()
+		return err
 	}
 	return nil
 }
 
 func (ep *Enproxy) Close() error {
+	ep.applyMu.Lock()
+	defer ep.applyMu.Unlock()
+
 	ep.mu.Lock()
 	modules := ep.modules
 	ep.modules = map[string]runtimeModule{}
 	server := ep.server
+	serverDone := ep.serverDone
 	ep.server = nil
+	ep.serverDone = nil
 	ep.listenerMods = nil
 	configErr := ep.closeConfigStore()
 	ep.mu.Unlock()
@@ -1352,6 +1398,9 @@ func (ep *Enproxy) Close() error {
 	var errs []error
 	if server != nil {
 		errs = append(errs, server.Close())
+		if serverDone != nil {
+			<-serverDone
+		}
 	}
 	ep.moduleMetrics.Close()
 	for _, module := range modules {
@@ -1374,19 +1423,30 @@ func (ep *Enproxy) ListenerAddr(name string) (string, bool) {
 
 func (ep *Enproxy) RunProxy() error {
 	server := multiserver.New()
+	done := make(chan struct{})
 
 	ep.mu.Lock()
 	listenerMods := ep.listenerMods
 	ep.server = server
+	ep.serverDone = done
 	ep.mu.Unlock()
+	defer func() {
+		ep.mu.Lock()
+		if ep.server == server {
+			ep.server = nil
+			ep.serverDone = nil
+		}
+		ep.mu.Unlock()
+		close(done)
+	}()
 
 	err := server.Run(listenerMods...)
-
-	ep.mu.Lock()
-	if ep.server == server {
-		ep.server = nil
+	if err != nil {
+		ep.mu.Lock()
+		ep.listenerErrors = listenerErrorsFromApplyError(err)
+		ep.mu.Unlock()
 	}
-	ep.mu.Unlock()
+
 	return err
 }
 

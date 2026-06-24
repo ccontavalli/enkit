@@ -15,6 +15,7 @@ import {
   Switch,
   Table,
   Text,
+  Textarea,
   TextInput,
   Title,
 } from "@mantine/core";
@@ -54,11 +55,45 @@ type RouteDraft = {
   target?: TargetDraft;
 };
 
+type ListenerTLSDraft = Record<string, unknown> & {
+  mode?: string;
+  certdata?: string;
+  certkey?: string;
+};
+
+type ListenerRedirectDraft = Record<string, unknown> & {
+  mode?: string;
+  url?: string;
+};
+
+type ListenerServerDraft = Record<string, unknown> & {
+  readtimeout?: string;
+  readheadertimeout?: string;
+  writetimeout?: string;
+  idletimeout?: string;
+  maxheaderbytes?: number;
+};
+
+type ListenerAutocertDraft = Record<string, unknown> & {
+  cache?: string;
+  domains?: string[];
+};
+
+type ListenerDraft = Record<string, unknown> & {
+  name?: string;
+  bind?: string;
+  tls?: ListenerTLSDraft;
+  redirect?: ListenerRedirectDraft;
+  server?: ListenerServerDraft;
+  autocert?: ListenerAutocertDraft;
+};
+
 type ConfigDraft = {
   proxymodules?: Record<string, ProxyDraft>;
   nasshmodules?: Record<string, NasshDraft>;
   metricsmodules?: Record<string, Record<string, never>>;
   controlmodules?: Record<string, Record<string, never>>;
+  listeners?: ListenerDraft[];
   mapping?: RouteDraft[];
   domains?: string[];
   tunnels?: string[];
@@ -78,6 +113,9 @@ type ConfigEditorProps = {
 type ModuleMapField = "proxymodules" | "nasshmodules" | "metricsmodules" | "controlmodules";
 type ModuleMapDraft = Record<string, Record<string, unknown>>;
 type ConfigModuleMaps = Record<ModuleMapField, ModuleMapDraft | undefined>;
+type ListenerEditorMode = "create" | "edit";
+type ListenerTLSMode = "disabled" | "cert" | "autocert";
+type ListenerRedirectMode = "disabled" | "https" | "url";
 
 const implicitInstanceValue = "__default__";
 const defaultModuleName = "default";
@@ -117,6 +155,18 @@ const handlerOptions: Array<{ value: TargetKind; label: string; description: str
     label: "Control UI/API",
     description: "Expose this web UI and/or the gRPC-Web control API.",
   },
+];
+
+const listenerTLSOptions: Array<{ value: ListenerTLSMode; label: string }> = [
+  { value: "disabled", label: "Disabled" },
+  { value: "cert", label: "Certificate" },
+  { value: "autocert", label: "Autocert" },
+];
+
+const listenerRedirectOptions: Array<{ value: ListenerRedirectMode; label: string }> = [
+  { value: "disabled", label: "Disabled" },
+  { value: "https", label: "HTTPS" },
+  { value: "url", label: "URL" },
 ];
 
 export type { ConfigDraft };
@@ -190,11 +240,44 @@ function cloneRoute(route: RouteDraft): RouteDraft {
   return JSON.parse(JSON.stringify(route)) as RouteDraft;
 }
 
+function cloneListener(listener: ListenerDraft): ListenerDraft {
+  return JSON.parse(JSON.stringify(listener)) as ListenerDraft;
+}
+
 function defaultRoute(): RouteDraft {
   return {
     from: { path: "/" },
     target: { proxy: {} },
   };
+}
+
+function defaultListener(): ListenerDraft {
+  return {
+    name: "",
+    bind: "127.0.0.1:0",
+    tls: { mode: "disabled" },
+    redirect: { mode: "disabled" },
+  };
+}
+
+function replaceListener(config: ConfigDraft, index: number, listener: ListenerDraft): ConfigDraft {
+  const next = cloneConfig(config);
+  const listeners = [...(next.listeners ?? [])];
+  listeners[index] = listener;
+  next.listeners = listeners;
+  return next;
+}
+
+function appendListener(config: ConfigDraft, listener: ListenerDraft): ConfigDraft {
+  const next = cloneConfig(config);
+  next.listeners = [...(next.listeners ?? []), listener];
+  return next;
+}
+
+function removeListener(config: ConfigDraft, index: number): ConfigDraft {
+  const next = cloneConfig(config);
+  next.listeners = (next.listeners ?? []).filter((_, ix) => ix !== index);
+  return next;
 }
 
 function replaceRoute(config: ConfigDraft, index: number, route: RouteDraft): ConfigDraft {
@@ -256,6 +339,143 @@ function setOptionalString(object: Record<string, unknown>, field: string, value
     object[field] = value;
   }
   return object;
+}
+
+function setNestedOptionalString(
+  listener: ListenerDraft,
+  section: "tls" | "redirect" | "server" | "autocert",
+  field: string,
+  value: string,
+): ListenerDraft {
+  const next = cloneListener(listener);
+  const nested = setOptionalString({ ...((next[section] as Record<string, unknown> | undefined) ?? {}) }, field, value);
+  if (Object.keys(nested).length === 0) {
+    delete next[section];
+  } else {
+    next[section] = nested as never;
+  }
+  return next;
+}
+
+function setListenerString(listener: ListenerDraft, field: "name" | "bind", value: string): ListenerDraft {
+  const next = cloneListener(listener);
+  setOptionalString(next, field, value);
+  return next;
+}
+
+function listenerTLSMode(listener: ListenerDraft): ListenerTLSMode {
+  const mode = String(listener.tls?.mode ?? "").trim().toLowerCase();
+  return mode === "cert" || mode === "autocert" ? mode : "disabled";
+}
+
+function setListenerTLSMode(listener: ListenerDraft, mode: ListenerTLSMode): ListenerDraft {
+  const next = cloneListener(listener);
+  const tls = { ...(next.tls ?? {}), mode };
+  if (mode !== "cert") {
+    delete tls.certdata;
+    delete tls.certkey;
+  }
+  next.tls = tls;
+  if (mode !== "autocert") {
+    delete next.autocert;
+  } else {
+    next.autocert = next.autocert ?? {};
+  }
+  return next;
+}
+
+function listenerRedirectMode(listener: ListenerDraft): ListenerRedirectMode {
+  const mode = String(listener.redirect?.mode ?? "").trim().toLowerCase();
+  return mode === "https" || mode === "url" ? mode : "disabled";
+}
+
+function setListenerRedirectMode(listener: ListenerDraft, mode: ListenerRedirectMode): ListenerDraft {
+  const next = cloneListener(listener);
+  const redirect = { ...(next.redirect ?? {}), mode };
+  if (mode !== "url") {
+    delete redirect.url;
+  }
+  next.redirect = redirect;
+  return next;
+}
+
+function listenerAutocertDomains(listener: ListenerDraft): string {
+  return (listener.autocert?.domains ?? []).join(", ");
+}
+
+function setListenerAutocertDomains(listener: ListenerDraft, value: string): ListenerDraft {
+  const next = cloneListener(listener);
+  const autocert = { ...(next.autocert ?? {}) };
+  const domains = value.split(",").map((domain) => domain.trim()).filter((domain) => domain !== "");
+  if (domains.length === 0) {
+    delete autocert.domains;
+  } else {
+    autocert.domains = domains;
+  }
+  next.autocert = autocert;
+  return next;
+}
+
+function setListenerServerMaxHeaderBytes(listener: ListenerDraft, value: string): ListenerDraft {
+  const next = cloneListener(listener);
+  const server = { ...(next.server ?? {}) };
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    delete server.maxheaderbytes;
+  } else {
+    const parsed = Number.parseInt(trimmed, 10);
+    server.maxheaderbytes = Number.isFinite(parsed) ? parsed : (trimmed as unknown as number);
+  }
+  if (Object.keys(server).length === 0) {
+    delete next.server;
+  } else {
+    next.server = server;
+  }
+  return next;
+}
+
+function listenerTitle(listener: ListenerDraft, index: number): string {
+  return listener.name?.trim() || `Listener ${index + 1}`;
+}
+
+function listenerTLSLabel(listener: ListenerDraft): string {
+  switch (listenerTLSMode(listener)) {
+    case "cert":
+      return "cert";
+    case "autocert":
+      return "autocert";
+    default:
+      return "disabled";
+  }
+}
+
+function listenerRedirectLabel(listener: ListenerDraft): string {
+  switch (listenerRedirectMode(listener)) {
+    case "https":
+      return "https";
+    case "url":
+      return listener.redirect?.url ? `url: ${listener.redirect.url}` : "url";
+    default:
+      return "disabled";
+  }
+}
+
+function listenerRuntimeMeaning(listener: ListenerDraft): string {
+  const tls = listenerTLSMode(listener);
+  const redirect = listenerRedirectMode(listener);
+  if (redirect === "https") {
+    return "HTTP redirect to matching HTTPS URL";
+  }
+  if (redirect === "url") {
+    return `HTTP redirect to ${listener.redirect?.url || "configured URL"}`;
+  }
+  if (tls === "autocert") {
+    return "HTTPS with ACME-managed certificates";
+  }
+  if (tls === "cert") {
+    return "HTTPS with configured certificate data";
+  }
+  return "Plain HTTP listener";
 }
 
 function updateInstanceField(
@@ -362,7 +582,167 @@ function routeEditorDraft(config: ConfigDraft, mode: RouteEditorMode, index: num
   return forceNasshRootPath(cloneRoute(config.mapping?.[index] ?? defaultRoute()));
 }
 
+function listenerEditorDraft(config: ConfigDraft, mode: ListenerEditorMode, index: number | null): ListenerDraft {
+  if (mode === "create" || index == null) {
+    return defaultListener();
+  }
+  return cloneListener(config.listeners?.[index] ?? defaultListener());
+}
+
 type RouteEditorMode = "create" | "edit";
+
+function ListenerEditorDrawer(props: {
+  config: ConfigDraft;
+  mode: ListenerEditorMode;
+  index: number | null;
+  onCancel: () => void;
+  onSave: (config: ConfigDraft) => void;
+}) {
+  const [listener, setListener] = React.useState<ListenerDraft>(() => listenerEditorDraft(props.config, props.mode, props.index));
+  const tlsMode = listenerTLSMode(listener);
+  const redirectMode = listenerRedirectMode(listener);
+
+  React.useEffect(() => {
+    setListener(listenerEditorDraft(props.config, props.mode, props.index));
+  }, [props.config, props.index, props.mode]);
+
+  const saveListener = () => {
+    const nextConfig = props.mode === "create"
+      ? appendListener(props.config, listener)
+      : replaceListener(props.config, props.index ?? 0, listener);
+    props.onSave(nextConfig);
+  };
+
+  return (
+    <Drawer
+      opened
+      onClose={props.onCancel}
+      title={props.mode === "create" ? "Add listener" : `Edit listener ${(props.index ?? 0) + 1}`}
+      position="right"
+      size="lg"
+    >
+      <Stack gap="md">
+        <SimpleGrid cols={{ base: 1, sm: 2 }}>
+          <TextInput
+            label="Name"
+            placeholder="public-http"
+            value={listener.name ?? ""}
+            onChange={(event) => setListener(setListenerString(listener, "name", event.currentTarget.value))}
+          />
+          <TextInput
+            label="Bind address"
+            placeholder="127.0.0.1:8080"
+            value={listener.bind ?? ""}
+            onChange={(event) => setListener(setListenerString(listener, "bind", event.currentTarget.value))}
+          />
+        </SimpleGrid>
+
+        <Divider label="TLS" />
+        <Select
+          label="TLS mode"
+          allowDeselect={false}
+          value={tlsMode}
+          data={listenerTLSOptions}
+          onChange={(value) => setListener(setListenerTLSMode(listener, (value as ListenerTLSMode | null) ?? "disabled"))}
+        />
+        {tlsMode === "cert" ? (
+          <Stack gap="sm">
+            <Textarea
+              label="Certificate data"
+              autosize
+              minRows={4}
+              value={listener.tls?.certdata ?? ""}
+              onChange={(event) => setListener(setNestedOptionalString(listener, "tls", "certdata", event.currentTarget.value))}
+            />
+            <Textarea
+              label="Certificate key"
+              autosize
+              minRows={4}
+              value={listener.tls?.certkey ?? ""}
+              onChange={(event) => setListener(setNestedOptionalString(listener, "tls", "certkey", event.currentTarget.value))}
+            />
+          </Stack>
+        ) : null}
+        {tlsMode === "autocert" ? (
+          <SimpleGrid cols={{ base: 1, sm: 2 }}>
+            <TextInput
+              label="Autocert cache"
+              placeholder="/var/cache/enproxy/acme"
+              value={listener.autocert?.cache ?? ""}
+              onChange={(event) => setListener(setNestedOptionalString(listener, "autocert", "cache", event.currentTarget.value))}
+            />
+            <TextInput
+              label="Autocert domains"
+              placeholder="example.com, app.example.com"
+              value={listenerAutocertDomains(listener)}
+              onChange={(event) => setListener(setListenerAutocertDomains(listener, event.currentTarget.value))}
+            />
+          </SimpleGrid>
+        ) : null}
+
+        <Divider label="Redirect" />
+        <Select
+          label="Redirect mode"
+          allowDeselect={false}
+          value={redirectMode}
+          data={listenerRedirectOptions}
+          onChange={(value) => setListener(setListenerRedirectMode(listener, (value as ListenerRedirectMode | null) ?? "disabled"))}
+        />
+        {redirectMode === "url" ? (
+          <TextInput
+            label="Redirect URL"
+            placeholder="https://example.com"
+            value={listener.redirect?.url ?? ""}
+            onChange={(event) => setListener(setNestedOptionalString(listener, "redirect", "url", event.currentTarget.value))}
+          />
+        ) : null}
+
+        <Divider label="Advanced server settings" />
+        <SimpleGrid cols={{ base: 1, sm: 2 }}>
+          <TextInput
+            label="Read timeout"
+            placeholder="30s"
+            value={listener.server?.readtimeout ?? ""}
+            onChange={(event) => setListener(setNestedOptionalString(listener, "server", "readtimeout", event.currentTarget.value))}
+          />
+          <TextInput
+            label="Read header timeout"
+            placeholder="10s"
+            value={listener.server?.readheadertimeout ?? ""}
+            onChange={(event) => setListener(setNestedOptionalString(listener, "server", "readheadertimeout", event.currentTarget.value))}
+          />
+          <TextInput
+            label="Write timeout"
+            placeholder="30s"
+            value={listener.server?.writetimeout ?? ""}
+            onChange={(event) => setListener(setNestedOptionalString(listener, "server", "writetimeout", event.currentTarget.value))}
+          />
+          <TextInput
+            label="Idle timeout"
+            placeholder="2m"
+            value={listener.server?.idletimeout ?? ""}
+            onChange={(event) => setListener(setNestedOptionalString(listener, "server", "idletimeout", event.currentTarget.value))}
+          />
+          <TextInput
+            label="Max header bytes"
+            placeholder="1048576"
+            value={listener.server?.maxheaderbytes == null ? "" : String(listener.server.maxheaderbytes)}
+            onChange={(event) => setListener(setListenerServerMaxHeaderBytes(listener, event.currentTarget.value))}
+          />
+        </SimpleGrid>
+
+        <Group justify="flex-end">
+          <Button variant="subtle" onClick={props.onCancel}>
+            Cancel
+          </Button>
+          <Button onClick={saveListener}>
+            Save listener
+          </Button>
+        </Group>
+      </Stack>
+    </Drawer>
+  );
+}
 
 function RouteEditorDrawer(props: {
   config: ConfigDraft;
@@ -641,6 +1021,7 @@ function RouteEditorDrawer(props: {
 
 export function ConfigEditor(props: ConfigEditorProps) {
   const [editor, setEditor] = React.useState<{ mode: RouteEditorMode; index: number | null } | null>(null);
+  const [listenerEditor, setListenerEditor] = React.useState<{ mode: ListenerEditorMode; index: number | null } | null>(null);
 
   if (props.config == null) {
     return (
@@ -651,10 +1032,87 @@ export function ConfigEditor(props: ConfigEditorProps) {
   }
 
   const config = props.config;
+  const listeners = config.listeners ?? [];
   const mapping = config.mapping ?? [];
 
   return (
     <Stack gap="md">
+      <Group justify="space-between" align="flex-start">
+        <Stack gap={2}>
+          <Title order={4}>Listeners</Title>
+          <Text c="dimmed" size="sm">
+            Editing {listeners.length} draft listener{listeners.length === 1 ? "" : "s"}.
+          </Text>
+        </Stack>
+      </Group>
+
+      {listeners.length === 0 ? (
+        <Paper p="lg" withBorder radius="lg">
+          <Text c="dimmed">No listeners in this draft.</Text>
+        </Paper>
+      ) : (
+        <Table.ScrollContainer minWidth={980}>
+          <Table verticalSpacing="sm">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Name</Table.Th>
+                <Table.Th>Bind</Table.Th>
+                <Table.Th>TLS mode</Table.Th>
+                <Table.Th>Redirect mode</Table.Th>
+                <Table.Th>Runtime meaning</Table.Th>
+                <Table.Th>Actions</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {listeners.map((listener, index) => (
+                <Table.Tr key={`${String(index)}:${listener.name ?? ""}:${listener.bind ?? ""}`}>
+                  <Table.Td>
+                    <Stack gap={2}>
+                      <Text fw={600}>{listenerTitle(listener, index)}</Text>
+                      <Text size="xs" c="dimmed">Listener {index + 1}</Text>
+                    </Stack>
+                  </Table.Td>
+                  <Table.Td><Code>{listener.bind || "not set"}</Code></Table.Td>
+                  <Table.Td><Badge variant="light">{listenerTLSLabel(listener)}</Badge></Table.Td>
+                  <Table.Td><Badge color={listenerRedirectMode(listener) === "disabled" ? "gray" : "teal"} variant="light">{listenerRedirectLabel(listener)}</Badge></Table.Td>
+                  <Table.Td>{listenerRuntimeMeaning(listener)}</Table.Td>
+                  <Table.Td>
+                    <Group gap="xs">
+                      <Button variant="light" size="xs" onClick={() => setListenerEditor({ mode: "edit", index })}>
+                        Edit
+                      </Button>
+                      <Button
+                        color="red"
+                        variant="subtle"
+                        size="xs"
+                        onClick={() => {
+                          props.onChange(removeListener(config, index));
+                          if (listenerEditor?.mode === "edit" && listenerEditor.index === index) {
+                            setListenerEditor(null);
+                          }
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </Group>
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      )}
+
+      <Group justify="flex-end">
+        <Button
+          onClick={() => {
+            setListenerEditor({ mode: "create", index: null });
+          }}
+        >
+          Add listener
+        </Button>
+      </Group>
+
       <Group justify="space-between" align="flex-start">
         <Stack gap={2}>
           <Title order={4}>Routes</Title>
@@ -749,6 +1207,19 @@ export function ConfigEditor(props: ConfigEditorProps) {
           onSave={(nextConfig) => {
             props.onChange(nextConfig);
             setEditor(null);
+          }}
+        />
+      ) : null}
+
+      {listenerEditor != null ? (
+        <ListenerEditorDrawer
+          config={config}
+          mode={listenerEditor.mode}
+          index={listenerEditor.index}
+          onCancel={() => setListenerEditor(null)}
+          onSave={(nextConfig) => {
+            props.onChange(nextConfig);
+            setListenerEditor(null);
           }}
         />
       ) : null}

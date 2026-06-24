@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "control_service.go",
         "enproxy.go",
+        "listener_plan.go",
         "listener_runtime.go",
         "listeners.go",
         "metrics.go",
@@ -30,6 +31,7 @@ go_library(
         "//lib/khttp/multiserver",
         "//lib/knetwork",
         "//lib/logger",
+        "//lib/multierror",
         "//lib/oauth",
         "//lib/oauth/cookie",
         "//lib/uiblocks/runtime/backend",

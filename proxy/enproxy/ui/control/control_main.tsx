@@ -15,6 +15,7 @@ import {
   SegmentedControl,
   SimpleGrid,
   Stack,
+  Table,
   Tabs,
   Text,
   Textarea,
@@ -32,7 +33,7 @@ import {
 import { formatUnix } from "lib/uiblocks/runtime/frontend/runtime_format";
 import { RuntimeDiagnosticsPanel } from "lib/uiblocks/runtime/frontend/RuntimeDiagnosticsPanel.mantine";
 import { EnproxyControl } from "proxy/enproxy/proto/control_connect";
-import type { GetActiveConfigResponse } from "proxy/enproxy/proto/control_pb";
+import type { GetActiveConfigResponse, ListenerPlan } from "proxy/enproxy/proto/control_pb";
 import { createTransport } from "./client";
 import {
   ConfigEditor,
@@ -60,6 +61,7 @@ type LoadState = {
   draftError: string;
   draftValidated: boolean;
   warnings: readonly string[];
+  listenerPlan: ListenerPlan | null;
   error: string;
   runtimeError: string;
   validating: boolean;
@@ -146,6 +148,152 @@ function Warnings({ warnings }: { warnings: readonly string[] }) {
   );
 }
 
+function listenerActionColor(action: string): string {
+  switch (action) {
+    case "keep":
+      return "gray";
+    case "reload":
+      return "teal";
+    case "open":
+      return "blue";
+    case "close":
+      return "orange";
+    default:
+      return "gray";
+  }
+}
+
+function listenerActionFallback(action: string): string {
+  switch (action) {
+    case "keep":
+      return "No listener socket change.";
+    case "reload":
+      return "Normally hitless; the existing socket is reused.";
+    case "open":
+      return "A new listener will be opened during apply.";
+    case "close":
+      return "The existing listener will be closed and drained.";
+    default:
+      return "Listener impact will be handled during apply.";
+  }
+}
+
+function ListenerPlanPreview({ plan }: { plan: ListenerPlan | null }) {
+  const entries = plan?.entries ?? [];
+  if (entries.length === 0) {
+    return null;
+  }
+  return (
+    <Paper p="lg" radius="lg" withBorder>
+      <Stack gap="sm">
+        <Group justify="space-between" align="flex-start">
+          <Stack gap={2}>
+            <Title order={4}>Listener preview</Title>
+            <Text c="dimmed" size="sm">Best-effort reload impact; apply can still fail if the OS rejects a bind.</Text>
+          </Stack>
+        </Group>
+        <Table.ScrollContainer minWidth={820}>
+          <Table verticalSpacing="sm">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Action</Table.Th>
+                <Table.Th>Listener</Table.Th>
+                <Table.Th>Bind</Table.Th>
+                <Table.Th>Impact</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {entries.map((entry, index) => {
+                const current = entry.current;
+                const desired = entry.desired;
+                const action = entry.changeOperation;
+                const name = desired?.name || current?.name || "unnamed";
+                const bind = desired?.bindConfig || current?.bindConfig || desired?.key || current?.key || "";
+                return (
+                  <Table.Tr key={`${String(index)}:${action}:${current?.key ?? ""}:${desired?.key ?? ""}`}>
+                    <Table.Td><Badge color={listenerActionColor(action)} variant="light">{action}</Badge></Table.Td>
+                    <Table.Td>
+                      <Stack gap={2}>
+                        <Text fw={600}>{name}</Text>
+                        {current?.name && desired?.name && current.name !== desired.name ? (
+                          <Text size="xs" c="dimmed">from {current.name}</Text>
+                        ) : null}
+                      </Stack>
+                    </Table.Td>
+                    <Table.Td><Code>{bind}</Code></Table.Td>
+                    <Table.Td>{entry.message || listenerActionFallback(action)}</Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      </Stack>
+    </Paper>
+  );
+}
+
+function ListenerErrors({ activeConfig }: { activeConfig: GetActiveConfigResponse | null }) {
+  const errors = activeConfig?.listenerErrors ?? [];
+  if (errors.length === 0) {
+    return null;
+  }
+  return (
+    <Alert color="red" title="Listener errors">
+      <Stack gap={6}>
+        {errors.map((error, index) => (
+          <Text key={`${String(index)}:${error.listener?.key ?? ""}:${error.operation}`} size="sm">
+            {error.message || `${error.listener?.name || "listener"} ${error.operation || "failed"}`}
+          </Text>
+        ))}
+      </Stack>
+    </Alert>
+  );
+}
+
+function ListenerRuntimeStatus({ activeConfig }: { activeConfig: GetActiveConfigResponse | null }) {
+  const statuses = activeConfig?.listenerStatus ?? [];
+  if (statuses.length === 0) {
+    return null;
+  }
+  return (
+    <Paper p="lg" radius="lg" withBorder>
+      <Stack gap="sm">
+        <Title order={4}>Listener runtime</Title>
+        <Table.ScrollContainer minWidth={900}>
+          <Table verticalSpacing="sm">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>Name</Table.Th>
+                <Table.Th>Configured bind</Table.Th>
+                <Table.Th>Bound address</Table.Th>
+                <Table.Th>TLS</Table.Th>
+                <Table.Th>Redirect</Table.Th>
+                <Table.Th>Status</Table.Th>
+              </Table.Tr>
+            </Table.Thead>
+            <Table.Tbody>
+              {statuses.map((status) => {
+                const current = status.current;
+                return (
+                  <Table.Tr key={`${current?.name ?? ""}:${current?.key ?? ""}`}>
+                    <Table.Td>{current?.name}</Table.Td>
+                    <Table.Td><Code>{current?.bindConfig}</Code></Table.Td>
+                    <Table.Td><Code>{current?.bindAssigned || "not bound"}</Code></Table.Td>
+                    <Table.Td><Badge variant="light">{status.tlsMode || "disabled"}</Badge></Table.Td>
+                    <Table.Td><Badge color={status.redirectMode === "disabled" ? "gray" : "teal"} variant="light">{status.redirectMode || "disabled"}</Badge></Table.Td>
+                    <Table.Td>{status.message}</Table.Td>
+                  </Table.Tr>
+                );
+              })}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      </Stack>
+    </Paper>
+  );
+}
+
 function App() {
   const [view, setView] = React.useState<ConfigView>("graphical");
   const [textFormat, setTextFormat] = React.useState<TextConfigFormat>("yaml");
@@ -163,6 +311,7 @@ function App() {
     draftError: "",
     draftValidated: false,
     warnings: [],
+    listenerPlan: null,
     error: "",
     runtimeError: "",
     validating: false,
@@ -193,6 +342,7 @@ function App() {
       draftError: loaded.draft.error,
       draftValidated: loaded.draft.config != null,
       warnings: loaded.response.warnings,
+      listenerPlan: null,
       error: "",
       runtimeError: current.runtimeError,
       validating: false,
@@ -275,6 +425,7 @@ function App() {
           draftError: !stale && response.valid ? draft.error : current.draftError,
           draftValidated: !stale && response.valid && draft.config != null,
           warnings: !stale && response.valid ? response.warnings : current.warnings,
+          listenerPlan: !stale ? (response.valid ? response.listenerPlan ?? null : null) : current.listenerPlan,
           validationMessage: stale
             ? "Validation result ignored because the draft changed while validation was running."
             : response.valid ? "Config validates successfully." : `Invalid config: ${response.error}`,
@@ -303,7 +454,18 @@ function App() {
         "Applied draft to the running proxy.",
       ));
     } catch (error) {
-      setState((current) => ({ ...current, error: errorMessage(error) }));
+      const message = errorMessage(error);
+      setState((current) => ({ ...current, error: message }));
+      try {
+        const active = await client.getActiveConfig({ format: textFormat });
+        setState((current) => ({
+          ...current,
+          activeConfig: active,
+          warnings: active.warnings,
+        }));
+      } catch {
+        // Keep the original apply error visible.
+      }
     } finally {
       setApplying(false);
     }
@@ -321,6 +483,7 @@ function App() {
         setState((current) => ({
           ...current,
           draftValidated: false,
+          listenerPlan: null,
           validationMessage: `Invalid config: ${response.error}`,
         }));
         return;
@@ -337,6 +500,7 @@ function App() {
           draftError: draft.error,
           draftValidated: true,
           warnings: response.warnings,
+          listenerPlan: response.listenerPlan ?? null,
           validationMessage: "Saved validated draft to the configured store.",
         };
       });
@@ -383,6 +547,7 @@ function App() {
           draftError: draft.error,
           draftValidated: draft.config != null,
           warnings: response.warnings,
+          listenerPlan: response.listenerPlan ?? null,
           validationMessage: "",
         };
       });
@@ -408,6 +573,7 @@ function App() {
       draftConfig: null,
       draftError: "Text draft changed outside the graphical editor.",
       draftValidated: false,
+      listenerPlan: null,
       validationMessage: "",
     }));
   }
@@ -421,6 +587,7 @@ function App() {
       draftConfig: nextConfig,
       draftError: "",
       draftValidated: false,
+      listenerPlan: null,
       validationMessage: "",
     }));
   }
@@ -463,6 +630,9 @@ function App() {
             ) : null}
             <Warnings warnings={state.warnings} />
             <ActiveConfigCards activeConfig={state.activeConfig} routeCount={state.draftConfig?.mapping?.length ?? 0} />
+            <ListenerErrors activeConfig={state.activeConfig} />
+            <ListenerPlanPreview plan={state.listenerPlan} />
+            <ListenerRuntimeStatus activeConfig={state.activeConfig} />
 
             <Tabs defaultValue="proxy" keepMounted={false}>
               <Tabs.List>
@@ -508,7 +678,7 @@ function App() {
                         </Group>
 
                         <Button variant="outline" onClick={() => void validateConfig()} loading={state.validating}>
-                          Validate without loading
+                          Validate and preview
                         </Button>
 
                         <Group>

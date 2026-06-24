@@ -1,12 +1,25 @@
 package enproxy
 
 import (
+	"context"
+	cryptorand "crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"math/rand"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
+	"github.com/ccontavalli/enkit/lib/khttp/multiserver"
+	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,6 +90,60 @@ func TestFromFlagsSynthesizesLegacyListenersIntoActiveConfig(t *testing.T) {
 	assert.Equal(t, legacyHTTPSListenerName, listeners[1].Name)
 	assert.Equal(t, "127.0.0.1:8443", listeners[1].Bind)
 	assert.Equal(t, "autocert", listeners[1].TLS.Mode)
+	assertActiveWarningContains(t, ep, "using autocert because --cert-cache is set")
+	assertActiveWarningContains(t, ep, "set both --tls-cert-data and --tls-cert-key to use certificates from disk")
+}
+
+func TestFromFlagsStaticCertTakesPrecedenceOverDefaultAutocertCache(t *testing.T) {
+	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
+	flags.Http.HttpsAddress = "127.0.0.1:0"
+	certPEM, keyPEM := selfSignedListenerCert(t)
+	flags.Http.TLS.CertData = certPEM
+	flags.Http.TLS.CertKey = keyPEM
+	require.NotEmpty(t, flags.Http.Cache)
+
+	mods, err := RuntimeModifiersFromFlags(flags)
+	require.NoError(t, err)
+	mods = append(mods, WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	ep, err := New(newTestRand(), mods...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	listeners := ep.GetActiveConfig().Config.Listeners
+	require.Len(t, listeners, 2)
+	https := listeners[1]
+	assert.Equal(t, legacyHTTPSListenerName, https.Name)
+	assert.Equal(t, "cert", https.TLS.Mode)
+	assert.NotEmpty(t, https.TLS.CertData)
+	assert.NotEmpty(t, https.TLS.CertKey)
+	assert.Empty(t, https.Autocert.Cache)
+	assert.Empty(t, https.Autocert.Domains)
+	assertActiveWarningContains(t, ep, "using certificates from disk loaded through --tls-cert-data/--tls-cert-key")
+	assertActiveWarningContains(t, ep, "static certificates take precedence over --cert-cache")
+	assertActiveWarningContains(t, ep, "omit both static certificate flags and set --cert-cache/--cert-domains")
+}
+
+func TestFromFlagsDisabledLegacyHTTPSExplainsCertificateFlags(t *testing.T) {
+	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
+	flags.Http.HttpsAddress = "127.0.0.1:0"
+	flags.Http.Cache = ""
+
+	mods, err := RuntimeModifiersFromFlags(flags)
+	require.NoError(t, err)
+	mods = append(mods, WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	ep, err := New(newTestRand(), mods...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	listeners := ep.GetActiveConfig().Config.Listeners
+	require.Len(t, listeners, 2)
+	assert.Equal(t, legacyHTTPSListenerName, listeners[1].Name)
+	assert.Equal(t, "disabled", listeners[1].TLS.Mode)
+	assertActiveWarningContains(t, ep, "serving without TLS certificates because --cert-cache is empty")
+	assertActiveWarningContains(t, ep, "set both --tls-cert-data and --tls-cert-key to use certificates from disk")
+	assertActiveWarningContains(t, ep, "set --cert-cache and --cert-domains to use autocert")
 }
 
 func TestMultipleListenersServeSameGlobalRoutes(t *testing.T) {
@@ -176,7 +243,7 @@ func TestValidateConfigRejectsInvalidRedirectURL(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ep.Close() })
 
-	_, _, err = ep.ValidateConfigStruct(Config{
+	_, _, _, err = ep.ValidateConfigStruct(Config{
 		Listeners: []Listener{{Name: "http", Bind: "127.0.0.1:0", Redirect: ListenerRedirect{Mode: "url", URL: "https://elsewhere.test/base"}}},
 		Mapping:   PublicConfig("frontend.test", "/", "http://backend").Mapping,
 	})
@@ -198,7 +265,7 @@ func TestValidateConfigRejectsReservedLegacyListenerName(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ep.Close() })
 
-	_, _, err = ep.ValidateConfigStruct(Config{
+	_, _, _, err = ep.ValidateConfigStruct(Config{
 		Listeners: []Listener{{Name: legacyHTTPListenerName, Bind: "127.0.0.1:9000"}},
 		Mapping:   PublicConfig("frontend.test", "/", "http://backend").Mapping,
 	})
@@ -211,7 +278,7 @@ func TestValidateConfigRejectsDuplicateFixedListenerBind(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ep.Close() })
 
-	_, _, err = ep.ValidateConfigStruct(Config{
+	_, _, _, err = ep.ValidateConfigStruct(Config{
 		Listeners: []Listener{
 			{Name: "one", Bind: "127.0.0.1:18080"},
 			{Name: "two", Bind: "127.0.0.1:18080"},
@@ -222,6 +289,181 @@ func TestValidateConfigRejectsDuplicateFixedListenerBind(t *testing.T) {
 	assert.Contains(t, err.Error(), "duplicate bind address")
 }
 
+func TestControlValidateConfigIncludesListenerPlan(t *testing.T) {
+	initial := PublicConfig("frontend.test", "/", "http://backend")
+	initial.Listeners = []Listener{
+		{Name: "keep", Bind: "127.0.0.1:0"},
+		{Name: "reload", Bind: "127.0.0.1:0"},
+		{Name: "close", Bind: "127.0.0.1:0"},
+	}
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	startEnproxyWithListeners(t, ep)
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Listeners = []Listener{
+		{Name: "keep", Bind: "127.0.0.1:0"},
+		{Name: "reload", Bind: "127.0.0.1:0", Redirect: ListenerRedirect{Mode: "url", URL: "https://elsewhere.test"}},
+		{Name: "open", Bind: "127.0.0.1:0"},
+	}
+	_, configText, err := marshalConfig(desired, "json")
+	require.NoError(t, err)
+
+	resp, err := newControlService(ep).ValidateConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:     "json",
+		ConfigText: configText,
+	})
+	require.NoError(t, err)
+	require.True(t, resp.GetValid(), resp.GetError())
+	entries := resp.GetListenerPlan().GetEntries()
+	require.Len(t, entries, 4)
+	assert.Equal(t, "close", entries[0].GetChangeOperation())
+	assert.Equal(t, "close", entries[0].GetCurrent().GetName())
+	assert.Nil(t, entries[0].GetDesired())
+	assert.Equal(t, "reload", entries[1].GetChangeOperation())
+	assert.Equal(t, "keep", entries[1].GetCurrent().GetName())
+	assert.Equal(t, "keep", entries[1].GetDesired().GetName())
+	assert.Equal(t, "reload", entries[2].GetChangeOperation())
+	assert.Equal(t, "reload", entries[2].GetCurrent().GetName())
+	assert.Equal(t, "reload", entries[2].GetDesired().GetName())
+	assert.Equal(t, "open", entries[3].GetChangeOperation())
+	assert.Nil(t, entries[3].GetCurrent())
+	assert.Equal(t, "open", entries[3].GetDesired().GetName())
+}
+
+func TestValidateConfigWithAutocertListenerDoesNotCreateCacheDir(t *testing.T) {
+	cache := filepath.Join(t.TempDir(), "autocert-cache")
+	initial := PublicConfig("frontend.test", "/", "http://backend")
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Listeners = []Listener{{
+		Name:     "https",
+		Bind:     "127.0.0.1:0",
+		TLS:      ListenerTLS{Mode: "autocert"},
+		Autocert: ListenerAutocert{Cache: cache},
+	}}
+
+	_, _, plan, err := ep.ValidateConfigStruct(desired)
+	require.NoError(t, err)
+	require.Len(t, plan.Entries, 1)
+	assert.Equal(t, multiserver.ChangeOperationOpen, plan.Entries[0].ChangeOperation)
+	_, err = os.Stat(cache)
+	assert.True(t, os.IsNotExist(err), "validation preview created autocert cache dir %q", cache)
+}
+
+func TestListenerPlanFixedPortRenameIsReload(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
+	initial := PublicConfig("frontend.test", "/", "http://backend")
+	initial.Listeners = []Listener{{Name: "before", Bind: addr}}
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	startEnproxyWithListeners(t, ep)
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Listeners = []Listener{{Name: "after", Bind: addr}}
+	_, _, plan, err := ep.ValidateConfigStruct(desired)
+	require.NoError(t, err)
+	require.Len(t, plan.Entries, 1)
+	assert.Equal(t, multiserver.ChangeOperationReload, plan.Entries[0].ChangeOperation)
+	assert.True(t, plan.Entries[0].SocketReused)
+	assert.Equal(t, "after", plan.Entries[0].Desired.Name)
+	assert.Equal(t, "before", plan.Entries[0].Current.Name)
+}
+
+func TestListenerPlanEphemeralRenameIsCloseAndOpen(t *testing.T) {
+	initial := PublicConfig("frontend.test", "/", "http://backend")
+	initial.Listeners = []Listener{{Name: "before", Bind: "127.0.0.1:0"}}
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	startEnproxyWithListeners(t, ep)
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Listeners = []Listener{{Name: "after", Bind: "127.0.0.1:0"}}
+	_, _, plan, err := ep.ValidateConfigStruct(desired)
+	require.NoError(t, err)
+	require.Len(t, plan.Entries, 2)
+	assert.Equal(t, multiserver.ChangeOperationClose, plan.Entries[0].ChangeOperation)
+	assert.Equal(t, "before", plan.Entries[0].Current.Name)
+	assert.Equal(t, ListenerRef{}, plan.Entries[0].Desired)
+	assert.Equal(t, multiserver.ChangeOperationOpen, plan.Entries[1].ChangeOperation)
+	assert.Equal(t, ListenerRef{}, plan.Entries[1].Current)
+	assert.Equal(t, "after", plan.Entries[1].Desired.Name)
+}
+
+func TestApplyListenerBindFailureExposesListenerError(t *testing.T) {
+	blocked, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer blocked.Close()
+	blockedAddr := blocked.Addr().String()
+
+	initial := PublicConfig("frontend.test", "/", "http://backend")
+	initial.Listeners = []Listener{{Name: "initial", Bind: "127.0.0.1:0"}}
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	startEnproxyWithListeners(t, ep)
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Listeners = []Listener{{Name: "blocked", Bind: blockedAddr}}
+	err = ep.ApplyConfigStruct(desired)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), blockedAddr)
+
+	active := ep.GetActiveConfig()
+	require.Len(t, active.ListenerErrors, 1)
+	assert.Equal(t, "blocked", active.ListenerErrors[0].Listener.Name)
+	assert.Equal(t, blockedAddr, active.ListenerErrors[0].Listener.BindConfig)
+	assert.Equal(t, "start", active.ListenerErrors[0].Operation)
+	assert.Contains(t, active.ListenerErrors[0].Message, "failed to start")
+	assert.Contains(t, active.ListenerErrors[0].Message, blockedAddr)
+}
+
 func newTestRand() *rand.Rand {
 	return rand.New(rand.NewSource(1))
+}
+
+func assertActiveWarningContains(t *testing.T, ep *Enproxy, substring string) {
+	t.Helper()
+	for _, warning := range ep.GetActiveConfig().Warnings {
+		if strings.Contains(warning, substring) {
+			return
+		}
+	}
+	require.Failf(t, "missing active warning", "substring %q not found in %q", substring, ep.GetActiveConfig().Warnings)
+}
+
+func selfSignedListenerCert(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+
+	priv, err := rsa.GenerateKey(cryptorand.Reader, 2048)
+	require.NoError(t, err)
+
+	serialNumber, err := cryptorand.Int(cryptorand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: serialNumber,
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{
+			x509.ExtKeyUsageServerAuth,
+		},
+		DNSNames:    []string{"localhost"},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+
+	derBytes, err := x509.CreateCertificate(cryptorand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
+	return certPEM, keyPEM
 }
