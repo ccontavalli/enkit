@@ -41,6 +41,8 @@ func WithContent(content []byte) ByteFileModifier {
 //
 // destination is the target byte array.
 // defaultFile is the path of the default file to read. Empty means no file.
+// If defaultFile is empty and destination already contains bytes, those bytes
+// are kept as the default content.
 //
 // Note that due to how the flag library works in golang, if a default file is specified, the
 // library will attempt to load it as soon as the flag is defined.
@@ -48,7 +50,9 @@ func WithContent(content []byte) ByteFileModifier {
 // The ByteFileFlag object implements both the flag.Value and pflag.Value interface, so it
 // should be usable directly both as a golang flag, and as a pflag.
 func NewByteFileFlag(destination *[]byte, defaultFile string, mods ...ByteFileModifier) *ByteFileFlag {
-	*destination = []byte{}
+	if *destination == nil {
+		*destination = []byte{}
+	}
 	bff := &ByteFileFlag{
 		result:   destination,
 		filename: &defaultFile,
@@ -58,7 +62,9 @@ func NewByteFileFlag(destination *[]byte, defaultFile string, mods ...ByteFileMo
 		m(bff)
 	}
 
-	bff.Set(defaultFile)
+	if defaultFile != "" {
+		bff.Set(defaultFile)
+	}
 	return bff
 }
 

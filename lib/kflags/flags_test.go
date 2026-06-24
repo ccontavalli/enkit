@@ -72,3 +72,42 @@ func TestBinaryFileDefault(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, []byte(quote), dest)
 }
+
+func TestBinaryFilePreservesDefaultContent(t *testing.T) {
+	dest := []byte("embedded content")
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.Var(NewByteFileFlag(&dest, ""), "file", "loads a file")
+
+	err := fs.Parse([]string{})
+
+	assert.Nil(t, err)
+	assert.Equal(t, []byte("embedded content"), dest)
+}
+
+func TestBinaryFileDefaultFileOverridesDefaultContent(t *testing.T) {
+	quote := "The philosophers have only interpreted the world."
+	d, err := ioutil.TempDir(".", "tempdir-*.data")
+	assert.Nil(t, err)
+	fpath := filepath.Join(d, "testfile")
+	err = ioutil.WriteFile(fpath, []byte(quote), 0600)
+	assert.Nil(t, err)
+
+	dest := []byte("embedded content")
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.Var(NewByteFileFlag(&dest, fpath), "file", "loads a file")
+	err = fs.Parse([]string{})
+
+	assert.Nil(t, err)
+	assert.Equal(t, []byte(quote), dest)
+}
+
+func TestBinaryFileSetContentOverridesDefaultContent(t *testing.T) {
+	dest := []byte("embedded content")
+	flag := NewByteFileFlag(&dest, "")
+
+	err := flag.SetContent("asset-key", []byte("asset content"))
+
+	assert.Nil(t, err)
+	assert.Equal(t, []byte("asset content"), dest)
+	assert.Equal(t, "asset-key", flag.String())
+}
