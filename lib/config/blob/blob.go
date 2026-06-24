@@ -10,14 +10,19 @@ import (
 
 // Package blob provides a small blob-storage interface with URL-based access.
 //
-// Typical server-side usage:
+// Typical server-side usage starts with NewLayoutServeWorkspace. Use it for
+// application-owned blob storage when you have a payload StreamWorkspace, maybe
+// a metadata StoreWorkspace, and want this package to assemble one of the
+// standard header, sidecar, or stream layouts and register HTTP handlers.
 //
-// 1) Serve blobs from a StreamLoader:
+// Use NewServeWorkspace only when you already have a complete ObjectWorkspace,
+// for example because you assembled a custom layout stack with
+// NewHeaderLayoutWorkspace, NewSidecarLayoutWorkspace, NewStreamLayoutWorkspace,
+// a custom PayloadCodec, or your own ObjectWorkspace implementation.
 //
-//	mux := http.NewServeMux()
-//	baseURL, _ := url.Parse("https://example.com")
-//	layout, _ := blob.NewHeaderLayout(streamLoader, nil)
-//	blobStore, _ := blob.NewServeStore(layout, mux.HandleFunc, baseURL, blob.WithPrefix("/blobs/"))
+// See ExampleNewLayoutServeWorkspace and ExampleNewLayoutServeWorkspace_sidecar for
+// the recommended high-level path. See ExampleServeStore for the lower-level
+// serving primitives.
 //
 // If you need to prevent tampering with keys or download parameters, use
 // URL codecs. For example, use TokenCodec with a symmetric token

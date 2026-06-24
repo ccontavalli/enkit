@@ -1,0 +1,34 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "factory",
+    srcs = ["factory.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/config/blob/factory",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/config",
+        "//lib/config/blob",
+        "//lib/config/blob/s3",
+        "//lib/config/cryptstore",
+        "//lib/config/factory",
+        "//lib/kflags",
+        "//lib/khttp",
+        "//lib/logger",
+        "//lib/token",
+    ],
+)
+
+go_test(
+    name = "factory_test",
+    srcs = ["factory_test.go"],
+    embed = [":factory"],
+    deps = [
+        "//lib/config/blob",
+        "//lib/config/factory",
+        "//lib/config/memory",
+        "//lib/kflags",
+        "//lib/token",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

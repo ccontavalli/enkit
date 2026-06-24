@@ -6,6 +6,7 @@ go_library(
         "blob.go",
         "codec_store.go",
         "layout.go",
+        "layout_serve.go",
         "metadata.go",
         "scope.go",
         "stat.go",
@@ -30,6 +31,7 @@ go_test(
     srcs = [
         "codec_store_test.go",
         "layout_test.go",
+        "layout_serve_test.go",
         "metadata_test.go",
         "workspace_test.go",
         "serve_test.go",

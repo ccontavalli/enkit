@@ -43,7 +43,9 @@ import (
 //    // embed url.String() in HTML or JSON response
 
 const (
-	defaultPrefix    = "/blobs/"
+	// DefaultServePrefix is the default HTTP path prefix for served blob URLs.
+	DefaultServePrefix = "/blobs/"
+
 	queryFilename    = "filename"
 	queryContentType = "content-type"
 )
@@ -97,7 +99,7 @@ func WithCodec(codec URLCodec) ServeStoreOption {
 
 func resolveServeStoreOptions(mods ...ServeStoreOption) (serveStoreOptions, error) {
 	opts := serveStoreOptions{
-		prefix: defaultPrefix,
+		prefix: DefaultServePrefix,
 		codec:  PlainCodec{},
 	}
 	for _, mod := range mods {
@@ -160,6 +162,12 @@ func NewServeStore(layout ObjectLayout, register khttp.RegisterFunc, baseURL *ur
 // BuildServeWorkspace constructs a namespace-opening ServeWorkspace without
 // registering any HTTP routes.
 //
+// This is the lower-level serving constructor. Use it when the caller already
+// has a complete ObjectWorkspace, such as a custom layout stack or an
+// ObjectWorkspace built with NewHeaderLayoutWorkspace, NewSidecarLayoutWorkspace,
+// or NewStreamLayoutWorkspace. For ordinary application-managed storage backed
+// by payload and metadata workspaces, prefer NewLayoutServeWorkspace.
+//
 // Open returns namespace-scoped blob stores whose URLs route back through the
 // shared handlers registered by this workspace.
 func BuildServeWorkspace(workspace ObjectWorkspace, baseURL *url.URL, mods ...ServeStoreOption) (*ServeWorkspace, error) {
@@ -192,7 +200,14 @@ func (s *ServeWorkspace) Register(register khttp.RegisterFunc) error {
 	return nil
 }
 
-// NewServeWorkspace is a convenience wrapper around BuildServeWorkspace + Register.
+// NewServeWorkspace is a convenience wrapper around BuildServeWorkspace +
+// Register.
+//
+// Use NewServeWorkspace when you already have a complete ObjectWorkspace and
+// only need to expose it through upload/download HTTP handlers. If you have a
+// payload StreamWorkspace and want the library to choose and assemble the
+// standard header, sidecar, or stream object workspace, use
+// NewLayoutServeWorkspace instead.
 func NewServeWorkspace(workspace ObjectWorkspace, register khttp.RegisterFunc, baseURL *url.URL, mods ...ServeStoreOption) (*ServeWorkspace, error) {
 	ws, err := BuildServeWorkspace(workspace, baseURL, mods...)
 	if err != nil {
@@ -207,7 +222,7 @@ func NewServeWorkspace(workspace ObjectWorkspace, register khttp.RegisterFunc, b
 func normalizePrefix(prefix string) string {
 	normalized := strings.TrimSpace(prefix)
 	if normalized == "" {
-		normalized = defaultPrefix
+		normalized = DefaultServePrefix
 	}
 	if !strings.HasPrefix(normalized, "/") {
 		normalized = "/" + normalized
