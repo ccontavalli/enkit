@@ -15,9 +15,15 @@ import (
 	"github.com/ccontavalli/enkit/lib/multierror"
 )
 
-const shutdownTimeout = 5 * time.Second
+var shutdownTimeout = 5 * time.Second
 
 type Modifier func(*Options) error
+
+// ApplyOption customizes one Plan.Apply call.
+type ApplyOption func(*applyOptions)
+
+// DrainWaitGroupOption customizes a DrainWaitGroup.
+type DrainWaitGroupOption func(*DrainWaitGroup)
 
 type Modifiers []Modifier
 
@@ -87,14 +93,130 @@ type Change struct {
 	Message             string
 }
 
+type DrainEvent struct {
+	Name        string
+	ListenerKey string
+	Bind        string
+	Operation   ChangeOperation
+	Err         error
+}
+
+// DrainWaitGroup tracks listeners retired by one Plan.Apply call.
+//
+// It is backed by sync.WaitGroup: callers can wait for all retired listeners
+// to drain, observe each listener drain event, or run a callback once the whole
+// apply's retired listener set has drained. A DrainWaitGroup must not be copied
+// after first use.
+type DrainWaitGroup struct {
+	wg sync.WaitGroup
+
+	mu         sync.Mutex
+	events     []DrainEvent
+	onDrain    func(DrainEvent)
+	onDrained  func([]DrainEvent)
+	done       chan struct{}
+	finishOnce sync.Once
+}
+
+// NewDrainWaitGroup creates a wait group for listeners retired by one
+// Plan.Apply call.
+func NewDrainWaitGroup(options ...DrainWaitGroupOption) *DrainWaitGroup {
+	group := &DrainWaitGroup{done: make(chan struct{})}
+	for _, option := range options {
+		option(group)
+	}
+	return group
+}
+
+// OnDrain registers a callback for each listener retired by a Plan.Apply call.
+func OnDrain(callback func(DrainEvent)) DrainWaitGroupOption {
+	return func(group *DrainWaitGroup) {
+		group.onDrain = callback
+	}
+}
+
+// OnDrained registers a callback after all listeners retired by a Plan.Apply
+// call have drained.
+func OnDrained(callback func([]DrainEvent)) DrainWaitGroupOption {
+	return func(group *DrainWaitGroup) {
+		group.onDrained = callback
+	}
+}
+
+// WithDrainWaitGroup attaches group to one Plan.Apply call.
+func WithDrainWaitGroup(group *DrainWaitGroup) ApplyOption {
+	return func(opts *applyOptions) {
+		opts.drainGroup = group
+	}
+}
+
+// Wait blocks until all listeners retired by the associated Plan.Apply call
+// have drained and the OnDrained callback has returned.
+func (group *DrainWaitGroup) Wait() {
+	<-group.Done()
+}
+
+// Done is closed when all listeners retired by the associated Plan.Apply call
+// have drained and the OnDrained callback has returned.
+func (group *DrainWaitGroup) Done() <-chan struct{} {
+	return group.done
+}
+
+// Events returns the drain events completed so far.
+func (group *DrainWaitGroup) Events() []DrainEvent {
+	group.mu.Lock()
+	defer group.mu.Unlock()
+	return append([]DrainEvent(nil), group.events...)
+}
+
+func (group *DrainWaitGroup) add() {
+	if group == nil {
+		return
+	}
+	group.wg.Add(1)
+}
+
+func (group *DrainWaitGroup) complete(event DrainEvent) {
+	if group == nil {
+		return
+	}
+	group.mu.Lock()
+	group.events = append(group.events, event)
+	group.mu.Unlock()
+	if group.onDrain != nil {
+		group.onDrain(event)
+	}
+	group.wg.Done()
+}
+
+func (group *DrainWaitGroup) finish() {
+	if group == nil {
+		return
+	}
+	group.finishOnce.Do(func() {
+		go func() {
+			group.wg.Wait()
+			events := group.Events()
+			if group.onDrained != nil {
+				group.onDrained(events)
+			}
+			close(group.done)
+		}()
+	})
+}
+
+type applyOptions struct {
+	drainGroup *DrainWaitGroup
+}
+
 // WithConfig adds a named server config. name identifies the runtime slot.
 // listenerKey identifies the socket that can be reused for that slot. A later
 // Apply using the same name and listenerKey replaces the http.Server on a
 // dup(2) of the current listener, then drains the old server. A different
 // listenerKey closes the old listener before starting the replacement.
 //
-// The multiserver takes ownership of cfg; callers must not modify it
-// after passing it here.
+// The multiserver takes ownership of cfg; callers must not modify it after
+// passing it here.
 func WithConfig(name, listenerKey string, cfg *khttp.Config) Modifier {
 	return func(opts *Options) error {
 		if name == "" {
@@ -144,7 +266,8 @@ func (opts *Options) addServer(name, listenerKey string, server *http.Server) er
 			return fmt.Errorf("server %q uses listener key %q already configured by server %q", name, listenerKey, existing.name)
 		}
 	}
-	opts.servers = append(opts.servers, &serverState{name: name, listenerKey: listenerKey, server: server})
+	state := &serverState{name: name, listenerKey: listenerKey, server: server}
+	opts.servers = append(opts.servers, state)
 	return nil
 }
 
@@ -216,8 +339,13 @@ func (ms *MultiServer) Run(mods ...Modifier) error {
 	ms.servers = map[string]*serverState{}
 	ms.mu.Unlock()
 
-	err := shutdownServers(servers)
-	return errors.Join(closeErr, err)
+	var errs []error
+	for _, server := range servers {
+		if err := server.shutdown(); err != nil {
+			errs = append(errs, server.error(ServerOperationStop, err))
+		}
+	}
+	return errors.Join(closeErr, multierror.New(errs))
 }
 
 // Close requests shutdown. The actual graceful server shutdown is performed by
@@ -357,7 +485,15 @@ func (p *Plan) Generation() uint64 {
 //
 // Per-server failures are returned as a multierror.MultiError containing
 // *ServerError values.
-func (p *Plan) Apply() error {
+func (p *Plan) Apply(options ...ApplyOption) error {
+	opts := &applyOptions{}
+	for _, option := range options {
+		option(opts)
+	}
+	if opts.drainGroup != nil {
+		defer opts.drainGroup.finish()
+	}
+
 	ms := p.parent
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
@@ -375,7 +511,7 @@ func (p *Plan) Apply() error {
 	for _, step := range p.steps {
 		switch step.change.Operation {
 		case ChangeOperationClose:
-			if err := step.current.drain(); err != nil {
+			if err := step.current.drain(ChangeOperationClose, opts.drainGroup); err != nil {
 				errs = append(errs, step.current.error(ServerOperationStop, err))
 			}
 			changed = true
@@ -405,7 +541,7 @@ func (p *Plan) Apply() error {
 			}
 			live[step.next.name] = step.next
 			changed = true
-			if err := step.current.drain(); err != nil {
+			if err := step.current.drain(ChangeOperationReload, opts.drainGroup); err != nil {
 				errs = append(errs, step.current.error(ServerOperationStop, err))
 			}
 		case ChangeOperationKeep:
@@ -434,16 +570,6 @@ type serverState struct {
 	rawListener net.Listener
 }
 
-func shutdownServers(servers map[string]*serverState) error {
-	var errs []error
-	for _, server := range servers {
-		if err := server.shutdown(); err != nil {
-			errs = append(errs, server.error(ServerOperationStop, err))
-		}
-	}
-	return multierror.New(errs)
-}
-
 func (s *serverState) start(report func(error)) error {
 	listener, err := net.Listen("tcp", s.server.Addr)
 	if err != nil {
@@ -467,20 +593,33 @@ func (s *serverState) startOnListener(raw net.Listener, report func(error)) erro
 }
 
 func (s *serverState) shutdown() error {
-	if err := s.closeListener(); err != nil {
-		return err
-	}
-	return s.shutdownServer()
+	closeErr := s.closeListener()
+	return errors.Join(closeErr, s.shutdownServer())
 }
 
-func (s *serverState) drain() error {
-	if err := s.closeListener(); err != nil {
-		return err
+func (s *serverState) drain(operation ChangeOperation, group *DrainWaitGroup) error {
+	closeErr := s.closeListener()
+	if group != nil {
+		group.add()
 	}
 	go func() {
-		_ = s.shutdownServer()
+		event := s.finishShutdown(operation, closeErr)
+		if group != nil {
+			group.complete(event)
+		}
 	}()
-	return nil
+	return closeErr
+}
+
+func (s *serverState) finishShutdown(operation ChangeOperation, closeErr error) DrainEvent {
+	err := errors.Join(closeErr, s.shutdownServer())
+	return DrainEvent{
+		Name:        s.name,
+		ListenerKey: s.listenerKey,
+		Bind:        s.bind(),
+		Operation:   operation,
+		Err:         err,
+	}
 }
 
 func (s *serverState) shutdownServer() error {
@@ -489,6 +628,11 @@ func (s *serverState) shutdownServer() error {
 	err := s.server.Shutdown(ctx)
 	if isExpectedServeError(err) {
 		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		if closeErr := s.server.Close(); !isExpectedServeError(closeErr) {
+			return errors.Join(err, closeErr)
+		}
 	}
 	return err
 }

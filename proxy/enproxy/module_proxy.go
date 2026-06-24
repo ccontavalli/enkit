@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync/atomic"
 
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -144,48 +143,32 @@ func (pm *proxyRuntimeModule) Plan() (modulePlan, error) {
 	return &proxyPlan{
 		module:   pm,
 		handlers: map[string]*proxyHandler{},
-		updates:  map[*proxyHandler]proxyHandlerUpdate{},
 	}, nil
 }
 
 type proxyPlan struct {
 	module   *proxyRuntimeModule
 	handlers map[string]*proxyHandler
-	updates  map[*proxyHandler]proxyHandlerUpdate
-}
-
-type proxyHandlerUpdate struct {
-	effectiveKey string
-	handler      http.Handler
 }
 
 type proxyHandler struct {
 	effectiveKey string
-	handler      atomic.Value
-}
-
-type proxyHandlerValue struct {
-	handler http.Handler
+	handler      http.Handler
 }
 
 func newProxyHandler(effectiveKey string, handler http.Handler) *proxyHandler {
-	ph := &proxyHandler{}
-	ph.update(effectiveKey, handler)
-	return ph
+	return &proxyHandler{
+		effectiveKey: effectiveKey,
+		handler:      handler,
+	}
 }
 
 func (ph *proxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	value, _ := ph.handler.Load().(proxyHandlerValue)
-	if value.handler == nil {
+	if ph.handler == nil {
 		http.Error(w, "proxy handler is not initialized", http.StatusServiceUnavailable)
 		return
 	}
-	value.handler.ServeHTTP(w, r)
-}
-
-func (ph *proxyHandler) update(effectiveKey string, handler http.Handler) {
-	ph.effectiveKey = effectiveKey
-	ph.handler.Store(proxyHandlerValue{handler: handler})
+	ph.handler.ServeHTTP(w, r)
 }
 
 func (pp *proxyPlan) Map(target moduleTarget, register RouteRegistrar) error {
@@ -205,22 +188,13 @@ func (pp *proxyPlan) Map(target moduleTarget, register RouteRegistrar) error {
 	if handler == nil {
 		handler = pp.handlers[key]
 	}
-	if handler == nil {
+	if handler == nil || (named && handler.effectiveKey != effectiveKey) {
 		inner, err := pp.module.builder.CreateHandler(effective)
 		if err != nil {
 			return err
 		}
 		handler = newProxyHandler(effectiveKey, inner)
 		pp.handlers[key] = handler
-	} else if named && handler.effectiveKey != effectiveKey {
-		inner, err := pp.module.builder.CreateHandler(effective)
-		if err != nil {
-			return err
-		}
-		pp.updates[handler] = proxyHandlerUpdate{
-			effectiveKey: effectiveKey,
-			handler:      inner,
-		}
 	}
 
 	return register(nil, effective.To, handler)
@@ -231,9 +205,6 @@ func (pp *proxyPlan) Domains() []string {
 }
 
 func (pp *proxyPlan) Commit() {
-	for handler, update := range pp.updates {
-		handler.update(update.effectiveKey, update.handler)
-	}
 	for key, handler := range pp.handlers {
 		pp.module.handlers[key] = handler
 	}

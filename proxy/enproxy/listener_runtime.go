@@ -13,7 +13,7 @@ import (
 	"golang.org/x/crypto/acme/autocert"
 )
 
-func listenerModifiers(specs []normalizedListenerSpec, base http.Handler) ([]multiserver.Modifier, error) {
+func listenerModifiers(specs []normalizedListenerSpec, handlers map[string]http.Handler) ([]multiserver.Modifier, error) {
 	autocertManagers := map[string]*autocert.Manager{}
 	for _, spec := range specs {
 		if spec.TLSMode != "autocert" {
@@ -29,6 +29,10 @@ func listenerModifiers(specs []normalizedListenerSpec, base http.Handler) ([]mul
 	mods := make([]multiserver.Modifier, 0, len(specs))
 	challengeManager := singleAutocertManager(autocertManagers)
 	for _, spec := range specs {
+		base := handlers[spec.Name]
+		if base == nil {
+			base = http.NotFoundHandler()
+		}
 		cfg, err := listenerConfig(spec, base, autocertManagers, challengeManager)
 		if err != nil {
 			return nil, err
@@ -36,6 +40,14 @@ func listenerModifiers(specs []normalizedListenerSpec, base http.Handler) ([]mul
 		mods = append(mods, multiserver.WithConfig(spec.Name, knetwork.ListenerKey(spec.Name, spec.Bind), cfg))
 	}
 	return mods, nil
+}
+
+func listenerSpecsByName(specs []normalizedListenerSpec) map[string]normalizedListenerSpec {
+	out := make(map[string]normalizedListenerSpec, len(specs))
+	for _, spec := range specs {
+		out[spec.Name] = spec
+	}
+	return out
 }
 
 func singleAutocertManager(managers map[string]*autocert.Manager) *autocert.Manager {

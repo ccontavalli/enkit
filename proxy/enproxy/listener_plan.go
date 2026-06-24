@@ -3,6 +3,7 @@ package enproxy
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/ccontavalli/enkit/lib/khttp/multiserver"
 	"github.com/ccontavalli/enkit/lib/knetwork"
@@ -19,6 +20,7 @@ type ListenerRef struct {
 	Key          string
 	BindConfig   string
 	BindAssigned string
+	Muxes        []string
 }
 
 type ListenerPlanEntry struct {
@@ -44,14 +46,18 @@ type ListenerError struct {
 }
 
 func (ep *Enproxy) listenerPlan(desired []normalizedListenerSpec) (ListenerPlan, error) {
-	listenerMods, err := listenerModifiers(desired, ep.handler)
+	ep.mu.Lock()
+	server := ep.server
+	current := append([]normalizedListenerSpec(nil), ep.listeners...)
+	ep.mu.Unlock()
+	handlers := map[string]http.Handler{}
+	for _, spec := range desired {
+		handlers[spec.Name] = http.NotFoundHandler()
+	}
+	listenerMods, err := listenerModifiers(desired, handlers)
 	if err != nil {
 		return ListenerPlan{}, err
 	}
-
-	ep.mu.Lock()
-	server := ep.server
-	ep.mu.Unlock()
 	if server == nil {
 		server = multiserver.New()
 	}
@@ -61,12 +67,14 @@ func (ep *Enproxy) listenerPlan(desired []normalizedListenerSpec) (ListenerPlan,
 		return ListenerPlan{}, err
 	}
 	changes := plan.Changes()
+	currentByName := listenerSpecsByName(current)
+	desiredByName := listenerSpecsByName(desired)
 
 	entries := make([]ListenerPlanEntry, 0, len(changes))
 	for _, change := range changes {
 		entry := ListenerPlanEntry{
 			ChangeOperation: change.Operation,
-			SocketReused:    change.Operation == multiserver.ChangeOperationKeep || change.Operation == multiserver.ChangeOperationReload,
+			SocketReused:    change.Operation == multiserver.ChangeOperationReload,
 			Message:         change.Message,
 		}
 		if change.Operation != multiserver.ChangeOperationOpen {
@@ -83,13 +91,16 @@ func (ep *Enproxy) listenerPlan(desired []normalizedListenerSpec) (ListenerPlan,
 				Key:          currentKey,
 				BindConfig:   currentBind,
 				BindAssigned: listenerActualBind(server, currentName),
+				Muxes:        append([]string{}, currentByName[currentName].Muxes...),
 			}
 		}
 		if change.Operation != multiserver.ChangeOperationClose {
+			desiredSpec := desiredByName[change.Name]
 			entry.Desired = ListenerRef{
 				Name:       change.Name,
 				Key:        change.ListenerKey,
 				BindConfig: change.Bind,
+				Muxes:      append([]string{}, desiredSpec.Muxes...),
 			}
 		}
 		entries = append(entries, entry)
@@ -100,7 +111,6 @@ func (ep *Enproxy) listenerPlan(desired []normalizedListenerSpec) (ListenerPlan,
 func listenerStatuses(specs []normalizedListenerSpec, server *multiserver.MultiServer) []ListenerStatus {
 	statuses := make([]ListenerStatus, 0, len(specs))
 	for _, spec := range specs {
-		key := listenerSpecKey(spec)
 		actual := listenerActualBind(server, spec.Name)
 		message := "listener is configured but not currently bound"
 		if actual != "" {
@@ -109,9 +119,10 @@ func listenerStatuses(specs []normalizedListenerSpec, server *multiserver.MultiS
 		statuses = append(statuses, ListenerStatus{
 			Current: ListenerRef{
 				Name:         spec.Name,
-				Key:          key,
+				Key:          knetwork.ListenerKey(spec.Name, spec.Bind),
 				BindConfig:   spec.Bind,
 				BindAssigned: actual,
+				Muxes:        append([]string{}, spec.Muxes...),
 			},
 			TLSMode:           spec.TLSMode,
 			Redirect:          spec.Redirect.Mode,
@@ -174,8 +185,4 @@ func listenerActualBind(server *multiserver.MultiServer, name string) string {
 		return ""
 	}
 	return server.Addr(name)
-}
-
-func listenerSpecKey(spec normalizedListenerSpec) string {
-	return knetwork.ListenerKey(spec.Name, spec.Bind)
 }

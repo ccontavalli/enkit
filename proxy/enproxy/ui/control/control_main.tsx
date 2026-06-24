@@ -37,6 +37,7 @@ import type { GetActiveConfigResponse, ListenerPlan } from "proxy/enproxy/proto/
 import { createTransport } from "./client";
 import {
   ConfigEditor,
+  countConfigDraftRoutes,
   parseConfigDraft,
   stringifyConfigDraft,
   type ConfigDraft,
@@ -178,6 +179,10 @@ function listenerActionFallback(action: string): string {
   }
 }
 
+function muxList(muxes: readonly string[] | undefined): string {
+  return muxes == null || muxes.length === 0 ? "default" : muxes.join(", ");
+}
+
 function ListenerPlanPreview({ plan }: { plan: ListenerPlan | null }) {
   const entries = plan?.entries ?? [];
   if (entries.length === 0) {
@@ -199,6 +204,7 @@ function ListenerPlanPreview({ plan }: { plan: ListenerPlan | null }) {
                 <Table.Th>Action</Table.Th>
                 <Table.Th>Listener</Table.Th>
                 <Table.Th>Bind</Table.Th>
+                <Table.Th>Muxes</Table.Th>
                 <Table.Th>Impact</Table.Th>
               </Table.Tr>
             </Table.Thead>
@@ -209,6 +215,7 @@ function ListenerPlanPreview({ plan }: { plan: ListenerPlan | null }) {
                 const action = entry.changeOperation;
                 const name = desired?.name || current?.name || "unnamed";
                 const bind = desired?.bindConfig || current?.bindConfig || desired?.key || current?.key || "";
+                const muxes = desired?.muxes?.length ? desired.muxes : current?.muxes;
                 return (
                   <Table.Tr key={`${String(index)}:${action}:${current?.key ?? ""}:${desired?.key ?? ""}`}>
                     <Table.Td><Badge color={listenerActionColor(action)} variant="light">{action}</Badge></Table.Td>
@@ -221,6 +228,7 @@ function ListenerPlanPreview({ plan }: { plan: ListenerPlan | null }) {
                       </Stack>
                     </Table.Td>
                     <Table.Td><Code>{bind}</Code></Table.Td>
+                    <Table.Td><Code>{muxList(muxes)}</Code></Table.Td>
                     <Table.Td>{entry.message || listenerActionFallback(action)}</Table.Td>
                   </Table.Tr>
                 );
@@ -267,6 +275,7 @@ function ListenerRuntimeStatus({ activeConfig }: { activeConfig: GetActiveConfig
                 <Table.Th>Name</Table.Th>
                 <Table.Th>Configured bind</Table.Th>
                 <Table.Th>Bound address</Table.Th>
+                <Table.Th>Muxes</Table.Th>
                 <Table.Th>TLS</Table.Th>
                 <Table.Th>Redirect</Table.Th>
                 <Table.Th>Status</Table.Th>
@@ -280,6 +289,7 @@ function ListenerRuntimeStatus({ activeConfig }: { activeConfig: GetActiveConfig
                     <Table.Td>{current?.name}</Table.Td>
                     <Table.Td><Code>{current?.bindConfig}</Code></Table.Td>
                     <Table.Td><Code>{current?.bindAssigned || "not bound"}</Code></Table.Td>
+                    <Table.Td><Code>{muxList(current?.muxes)}</Code></Table.Td>
                     <Table.Td><Badge variant="light">{status.tlsMode || "disabled"}</Badge></Table.Td>
                     <Table.Td><Badge color={status.redirectMode === "disabled" ? "gray" : "teal"} variant="light">{status.redirectMode || "disabled"}</Badge></Table.Td>
                     <Table.Td>{status.message}</Table.Td>
@@ -629,7 +639,7 @@ function App() {
               </Alert>
             ) : null}
             <Warnings warnings={state.warnings} />
-            <ActiveConfigCards activeConfig={state.activeConfig} routeCount={state.draftConfig?.mapping?.length ?? 0} />
+            <ActiveConfigCards activeConfig={state.activeConfig} routeCount={countConfigDraftRoutes(state.draftConfig)} />
             <ListenerErrors activeConfig={state.activeConfig} />
             <ListenerPlanPreview plan={state.listenerPlan} />
             <ListenerRuntimeStatus activeConfig={state.activeConfig} />

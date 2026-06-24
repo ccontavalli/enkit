@@ -55,6 +55,10 @@ type RouteDraft = {
   target?: TargetDraft;
 };
 
+type MuxDraft = Record<string, unknown> & {
+  mapping?: RouteDraft[];
+};
+
 type ListenerTLSDraft = Record<string, unknown> & {
   mode?: string;
   certdata?: string;
@@ -82,6 +86,7 @@ type ListenerAutocertDraft = Record<string, unknown> & {
 type ListenerDraft = Record<string, unknown> & {
   name?: string;
   bind?: string;
+  muxes?: string[];
   tls?: ListenerTLSDraft;
   redirect?: ListenerRedirectDraft;
   server?: ListenerServerDraft;
@@ -95,6 +100,7 @@ type ConfigDraft = {
   controlmodules?: Record<string, Record<string, never>>;
   listeners?: ListenerDraft[];
   mapping?: RouteDraft[];
+  muxes?: Record<string, MuxDraft>;
   domains?: string[];
   tunnels?: string[];
 };
@@ -116,9 +122,11 @@ type ConfigModuleMaps = Record<ModuleMapField, ModuleMapDraft | undefined>;
 type ListenerEditorMode = "create" | "edit";
 type ListenerTLSMode = "disabled" | "cert" | "autocert";
 type ListenerRedirectMode = "disabled" | "https" | "url";
+type RouteEditorMode = "create" | "edit" | "copy";
 
 const implicitInstanceValue = "__default__";
 const defaultModuleName = "default";
+const defaultMuxName = "default";
 
 const moduleFieldByKind: Record<TargetKind, ModuleMapField> = {
   proxy: "proxymodules",
@@ -244,6 +252,10 @@ function cloneListener(listener: ListenerDraft): ListenerDraft {
   return JSON.parse(JSON.stringify(listener)) as ListenerDraft;
 }
 
+function cloneMux(mux: MuxDraft): MuxDraft {
+  return JSON.parse(JSON.stringify(mux)) as MuxDraft;
+}
+
 function defaultRoute(): RouteDraft {
   return {
     from: { path: "/" },
@@ -258,6 +270,119 @@ function defaultListener(): ListenerDraft {
     tls: { mode: "disabled" },
     redirect: { mode: "disabled" },
   };
+}
+
+function muxNames(config: ConfigDraft): string[] {
+  const names = new Set<string>([defaultMuxName]);
+  for (const name of Object.keys(config.muxes ?? {})) {
+    if (name.trim() !== "") {
+      names.add(name);
+    }
+  }
+  return [...names].sort((a, b) => {
+    if (a === defaultMuxName) {
+      return -1;
+    }
+    if (b === defaultMuxName) {
+      return 1;
+    }
+    return a.localeCompare(b);
+  });
+}
+
+function muxRouteMapping(config: ConfigDraft, muxName: string): RouteDraft[] {
+  if (muxName === defaultMuxName && (config.mapping != null || config.muxes?.[defaultMuxName] == null)) {
+    return config.mapping ?? [];
+  }
+  return config.muxes?.[muxName]?.mapping ?? [];
+}
+
+function setMuxRouteMapping(config: ConfigDraft, muxName: string, mapping: RouteDraft[]): ConfigDraft {
+  const next = cloneConfig(config);
+  if (muxName === defaultMuxName && (next.mapping != null || next.muxes?.[defaultMuxName] == null)) {
+    next.mapping = mapping;
+    return next;
+  }
+  const muxes = { ...(next.muxes ?? {}) };
+  const mux = cloneMux(muxes[muxName] ?? {});
+  mux.mapping = mapping;
+  muxes[muxName] = mux;
+  next.muxes = muxes;
+  return next;
+}
+
+function uniqueMuxName(config: ConfigDraft, base: string): string {
+  const names = new Set(muxNames(config));
+  let candidate = base.trim() || "mux";
+  if (!names.has(candidate)) {
+    return candidate;
+  }
+  for (let ix = 2; ; ix += 1) {
+    candidate = `${base}-${ix}`;
+    if (!names.has(candidate)) {
+      return candidate;
+    }
+  }
+}
+
+function addMux(config: ConfigDraft, name: string): ConfigDraft {
+  const muxName = name.trim();
+  if (muxName === "" || muxName === defaultMuxName) {
+    return config;
+  }
+  const next = cloneConfig(config);
+  const muxes = { ...(next.muxes ?? {}) };
+  muxes[muxName] = muxes[muxName] ?? { mapping: [] };
+  next.muxes = muxes;
+  return next;
+}
+
+function duplicateMux(config: ConfigDraft, source: string, name: string): ConfigDraft {
+  const muxName = name.trim();
+  if (muxName === "" || muxName === defaultMuxName) {
+    return config;
+  }
+  const next = cloneConfig(config);
+  const muxes = { ...(next.muxes ?? {}) };
+  const sourceMux = source === defaultMuxName && next.muxes?.[defaultMuxName] == null
+    ? { mapping: cloneConfig({ mapping: next.mapping ?? [] }).mapping ?? [] }
+    : cloneMux(next.muxes?.[source] ?? { mapping: muxRouteMapping(next, source) });
+  muxes[muxName] = sourceMux;
+  next.muxes = muxes;
+  return next;
+}
+
+function renameMux(config: ConfigDraft, from: string, to: string): ConfigDraft {
+  const target = to.trim();
+  if (from === defaultMuxName || target === "" || target === defaultMuxName || muxNames(config).includes(target)) {
+    return config;
+  }
+  const next = cloneConfig(config);
+  const muxes = { ...(next.muxes ?? {}) };
+  muxes[target] = cloneMux(muxes[from] ?? { mapping: [] });
+  delete muxes[from];
+  next.muxes = muxes;
+  next.listeners = (next.listeners ?? []).map((listener) => {
+    if ((listener.muxes ?? []).length === 0) {
+      return listener;
+    }
+    return {
+      ...listener,
+      muxes: (listener.muxes ?? []).map((mux) => mux === from ? target : mux),
+    };
+  });
+  return next;
+}
+
+function removeMux(config: ConfigDraft, name: string): ConfigDraft {
+  if (name === defaultMuxName) {
+    return config;
+  }
+  const next = cloneConfig(config);
+  const muxes = { ...(next.muxes ?? {}) };
+  delete muxes[name];
+  next.muxes = muxes;
+  return next;
 }
 
 function replaceListener(config: ConfigDraft, index: number, listener: ListenerDraft): ConfigDraft {
@@ -280,24 +405,34 @@ function removeListener(config: ConfigDraft, index: number): ConfigDraft {
   return next;
 }
 
-function replaceRoute(config: ConfigDraft, index: number, route: RouteDraft): ConfigDraft {
-  const next = cloneConfig(config);
-  const mapping = [...(next.mapping ?? [])];
+function replaceRoute(config: ConfigDraft, muxName: string, index: number, route: RouteDraft): ConfigDraft {
+  const mapping = [...muxRouteMapping(config, muxName)];
   mapping[index] = route;
-  next.mapping = mapping;
-  return next;
+  return setMuxRouteMapping(config, muxName, mapping);
 }
 
-function appendRoute(config: ConfigDraft, route: RouteDraft): ConfigDraft {
-  const next = cloneConfig(config);
-  next.mapping = [...(next.mapping ?? []), route];
-  return next;
+function appendRoute(config: ConfigDraft, muxName: string, route: RouteDraft): ConfigDraft {
+  return setMuxRouteMapping(config, muxName, [...muxRouteMapping(config, muxName), route]);
 }
 
-function removeRoute(config: ConfigDraft, index: number): ConfigDraft {
-  const next = cloneConfig(config);
-  next.mapping = (next.mapping ?? []).filter((_, ix) => ix !== index);
-  return next;
+function removeRoute(config: ConfigDraft, muxName: string, index: number): ConfigDraft {
+  return setMuxRouteMapping(config, muxName, muxRouteMapping(config, muxName).filter((_, ix) => ix !== index));
+}
+
+function moveRoute(config: ConfigDraft, fromMux: string, index: number, toMux: string, route: RouteDraft): ConfigDraft {
+  const without = removeRoute(config, fromMux, index);
+  return appendRoute(without, toMux, route);
+}
+
+export function countConfigDraftRoutes(config: ConfigDraft | null | undefined): number {
+  if (config == null) {
+    return 0;
+  }
+  let count = config.mapping?.length ?? 0;
+  for (const mux of Object.values(config.muxes ?? {})) {
+    count += mux.mapping?.length ?? 0;
+  }
+  return count;
 }
 
 function sortedModuleNames(config: ConfigDraft, kind: TargetKind, current: string | undefined): string[] {
@@ -478,6 +613,26 @@ function listenerRuntimeMeaning(listener: ListenerDraft): string {
   return "Plain HTTP listener";
 }
 
+function listenerMuxLabel(listener: ListenerDraft): string {
+  const muxes = listener.muxes?.filter((mux) => mux.trim() !== "") ?? [];
+  return muxes.length === 0 ? defaultMuxName : muxes.join(", ");
+}
+
+function listenerMuxInput(listener: ListenerDraft): string {
+  return listener.muxes?.join(", ") ?? "";
+}
+
+function setListenerMuxes(listener: ListenerDraft, value: string): ListenerDraft {
+  const muxes = value.split(",").map((mux) => mux.trim()).filter((mux) => mux !== "");
+  const next = cloneListener(listener);
+  if (muxes.length === 0) {
+    delete next.muxes;
+  } else {
+    next.muxes = muxes;
+  }
+  return next;
+}
+
 function updateInstanceField(
   config: ConfigDraft,
   moduleField: "proxymodules" | "nasshmodules",
@@ -575,11 +730,11 @@ function instanceSelectData(config: ConfigDraft, kind: TargetKind, route: RouteD
   ];
 }
 
-function routeEditorDraft(config: ConfigDraft, mode: RouteEditorMode, index: number | null): RouteDraft {
+function routeEditorDraft(config: ConfigDraft, muxName: string, mode: RouteEditorMode, index: number | null): RouteDraft {
   if (mode === "create" || index == null) {
     return defaultRoute();
   }
-  return forceNasshRootPath(cloneRoute(config.mapping?.[index] ?? defaultRoute()));
+  return forceNasshRootPath(cloneRoute(muxRouteMapping(config, muxName)[index] ?? defaultRoute()));
 }
 
 function listenerEditorDraft(config: ConfigDraft, mode: ListenerEditorMode, index: number | null): ListenerDraft {
@@ -588,8 +743,6 @@ function listenerEditorDraft(config: ConfigDraft, mode: ListenerEditorMode, inde
   }
   return cloneListener(config.listeners?.[index] ?? defaultListener());
 }
-
-type RouteEditorMode = "create" | "edit";
 
 function ListenerEditorDrawer(props: {
   config: ConfigDraft;
@@ -636,6 +789,12 @@ function ListenerEditorDrawer(props: {
             onChange={(event) => setListener(setListenerString(listener, "bind", event.currentTarget.value))}
           />
         </SimpleGrid>
+        <TextInput
+          label="Muxes"
+          placeholder={defaultMuxName}
+          value={listenerMuxInput(listener)}
+          onChange={(event) => setListener(setListenerMuxes(listener, event.currentTarget.value))}
+        />
 
         <Divider label="TLS" />
         <Select
@@ -746,6 +905,8 @@ function ListenerEditorDrawer(props: {
 
 function RouteEditorDrawer(props: {
   config: ConfigDraft;
+  muxName: string;
+  muxNames: string[];
   mode: RouteEditorMode;
   index: number | null;
   onCancel: () => void;
@@ -754,17 +915,19 @@ function RouteEditorDrawer(props: {
   const [newModuleName, setNewModuleName] = React.useState("");
   const [creatingModule, setCreatingModule] = React.useState(false);
   const [workingConfig, setWorkingConfig] = React.useState<ConfigDraft>(props.config);
-  const [route, setRoute] = React.useState<RouteDraft>(() => routeEditorDraft(props.config, props.mode, props.index));
+  const [routeMux, setRouteMux] = React.useState(props.muxName);
+  const [route, setRoute] = React.useState<RouteDraft>(() => routeEditorDraft(props.config, props.muxName, props.mode, props.index));
   const kind = targetKind(route);
   const selectedModule = route.module?.trim() || "";
   const selectedInstanceName = selectedModule || defaultModuleName;
 
   React.useEffect(() => {
     setWorkingConfig(cloneConfig(props.config));
-    setRoute(routeEditorDraft(props.config, props.mode, props.index));
+    setRouteMux(props.muxName);
+    setRoute(routeEditorDraft(props.config, props.muxName, props.mode, props.index));
     setNewModuleName("");
     setCreatingModule(false);
-  }, [props.config, props.index, props.mode]);
+  }, [props.config, props.index, props.mode, props.muxName]);
 
   const updateRoute = (nextRoute: RouteDraft) => {
     setRoute(forceNasshRootPath(nextRoute));
@@ -780,9 +943,14 @@ function RouteEditorDrawer(props: {
     setCreatingModule(false);
   };
   const saveRoute = () => {
-    const nextConfig = props.mode === "create"
-      ? appendRoute(workingConfig, route)
-      : replaceRoute(workingConfig, props.index ?? 0, route);
+    let nextConfig: ConfigDraft;
+    if (props.mode === "create" || props.mode === "copy") {
+      nextConfig = appendRoute(workingConfig, routeMux, route);
+    } else if (routeMux === props.muxName) {
+      nextConfig = replaceRoute(workingConfig, props.muxName, props.index ?? 0, route);
+    } else {
+      nextConfig = moveRoute(workingConfig, props.muxName, props.index ?? 0, routeMux, route);
+    }
     props.onSave(nextConfig);
   };
 
@@ -790,7 +958,7 @@ function RouteEditorDrawer(props: {
     <Drawer
       opened
       onClose={props.onCancel}
-      title={props.mode === "create" ? "Add route" : `Edit route ${(props.index ?? 0) + 1}`}
+      title={props.mode === "create" ? "Add route" : props.mode === "copy" ? "Copy route" : `Edit route ${(props.index ?? 0) + 1}`}
       position="right"
       size="lg"
     >
@@ -800,6 +968,14 @@ function RouteEditorDrawer(props: {
           selected handler below. Saving here updates the config draft; use "apply to runtime" when
           you want the running proxy to use the draft.
         </Alert>
+
+        <Select
+          label="Mux"
+          allowDeselect={false}
+          value={routeMux}
+          data={props.muxNames.map((name) => ({ value: name, label: name }))}
+          onChange={(value) => setRouteMux(value ?? props.muxName)}
+        />
 
         <Divider label="Route label" />
         <Stack gap="sm">
@@ -1022,6 +1198,8 @@ function RouteEditorDrawer(props: {
 export function ConfigEditor(props: ConfigEditorProps) {
   const [editor, setEditor] = React.useState<{ mode: RouteEditorMode; index: number | null } | null>(null);
   const [listenerEditor, setListenerEditor] = React.useState<{ mode: ListenerEditorMode; index: number | null } | null>(null);
+  const [selectedMux, setSelectedMux] = React.useState(defaultMuxName);
+  const [newMuxName, setNewMuxName] = React.useState("");
 
   if (props.config == null) {
     return (
@@ -1033,10 +1211,117 @@ export function ConfigEditor(props: ConfigEditorProps) {
 
   const config = props.config;
   const listeners = config.listeners ?? [];
-  const mapping = config.mapping ?? [];
+  const names = muxNames(config);
+  const activeMux = names.includes(selectedMux) ? selectedMux : defaultMuxName;
+  const mapping = muxRouteMapping(config, activeMux);
 
   return (
     <Stack gap="md">
+      <Group justify="space-between" align="flex-start">
+        <Stack gap={2}>
+          <Title order={4}>Muxes</Title>
+          <Text c="dimmed" size="sm">
+            Editing {names.length} mux{names.length === 1 ? "" : "es"}.
+          </Text>
+        </Stack>
+      </Group>
+
+      <Table.ScrollContainer minWidth={760}>
+        <Table verticalSpacing="sm">
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th>Name</Table.Th>
+              <Table.Th>Routes</Table.Th>
+              <Table.Th>Actions</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {names.map((name) => (
+              <Table.Tr key={name}>
+                <Table.Td>
+                  <Group gap="xs">
+                    <Badge variant={name === activeMux ? "filled" : "light"}>{name}</Badge>
+                    {name === defaultMuxName && config.mapping != null ? <Text size="xs" c="dimmed">legacy mapping</Text> : null}
+                  </Group>
+                </Table.Td>
+                <Table.Td>{muxRouteMapping(config, name).length}</Table.Td>
+                <Table.Td>
+                  <Group gap="xs">
+                    <Button variant="light" size="xs" onClick={() => setSelectedMux(name)}>
+                      Select
+                    </Button>
+                    <Button
+                      variant="subtle"
+                      size="xs"
+                      onClick={() => {
+                        const copyName = uniqueMuxName(config, `${name}-copy`);
+                        props.onChange(duplicateMux(config, name, copyName));
+                        setSelectedMux(copyName);
+                      }}
+                    >
+                      Duplicate
+                    </Button>
+                    {name !== defaultMuxName ? (
+                      <>
+                        <Button
+                          variant="subtle"
+                          size="xs"
+                          onClick={() => {
+                            const renamed = window.prompt("Rename mux", name)?.trim() ?? "";
+                            if (renamed !== "") {
+                              props.onChange(renameMux(config, name, renamed));
+                              setSelectedMux(renamed);
+                            }
+                          }}
+                        >
+                          Rename
+                        </Button>
+                        <Button
+                          color="red"
+                          variant="subtle"
+                          size="xs"
+                          onClick={() => {
+                            props.onChange(removeMux(config, name));
+                            if (activeMux === name) {
+                              setSelectedMux(defaultMuxName);
+                            }
+                          }}
+                        >
+                          Delete
+                        </Button>
+                      </>
+                    ) : null}
+                  </Group>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+
+      <Group align="end">
+        <TextInput
+          label="New mux"
+          placeholder="public"
+          value={newMuxName}
+          onChange={(event) => setNewMuxName(event.currentTarget.value)}
+        />
+        <Button
+          variant="light"
+          onClick={() => {
+            const muxName = newMuxName.trim();
+            if (muxName === "") {
+              return;
+            }
+            props.onChange(addMux(config, muxName));
+            setSelectedMux(muxName);
+            setNewMuxName("");
+          }}
+        >
+          Add mux
+        </Button>
+      </Group>
+
       <Group justify="space-between" align="flex-start">
         <Stack gap={2}>
           <Title order={4}>Listeners</Title>
@@ -1057,6 +1342,7 @@ export function ConfigEditor(props: ConfigEditorProps) {
               <Table.Tr>
                 <Table.Th>Name</Table.Th>
                 <Table.Th>Bind</Table.Th>
+                <Table.Th>Muxes</Table.Th>
                 <Table.Th>TLS mode</Table.Th>
                 <Table.Th>Redirect mode</Table.Th>
                 <Table.Th>Runtime meaning</Table.Th>
@@ -1073,6 +1359,7 @@ export function ConfigEditor(props: ConfigEditorProps) {
                     </Stack>
                   </Table.Td>
                   <Table.Td><Code>{listener.bind || "not set"}</Code></Table.Td>
+                  <Table.Td><Code>{listenerMuxLabel(listener)}</Code></Table.Td>
                   <Table.Td><Badge variant="light">{listenerTLSLabel(listener)}</Badge></Table.Td>
                   <Table.Td><Badge color={listenerRedirectMode(listener) === "disabled" ? "gray" : "teal"} variant="light">{listenerRedirectLabel(listener)}</Badge></Table.Td>
                   <Table.Td>{listenerRuntimeMeaning(listener)}</Table.Td>
@@ -1117,7 +1404,7 @@ export function ConfigEditor(props: ConfigEditorProps) {
         <Stack gap={2}>
           <Title order={4}>Routes</Title>
           <Text c="dimmed" size="sm">
-            Editing {mapping.length} draft route{mapping.length === 1 ? "" : "s"}.
+            Editing {mapping.length} draft route{mapping.length === 1 ? "" : "s"} in <Code>{activeMux}</Code>.
           </Text>
         </Stack>
       </Group>
@@ -1165,12 +1452,15 @@ export function ConfigEditor(props: ConfigEditorProps) {
                         <Button variant="light" size="xs" onClick={() => setEditor({ mode: "edit", index })}>
                           Edit
                         </Button>
+                        <Button variant="subtle" size="xs" onClick={() => setEditor({ mode: "copy", index })}>
+                          Copy
+                        </Button>
                         <Button
                           color="red"
                           variant="subtle"
                           size="xs"
                           onClick={() => {
-                            props.onChange(removeRoute(config, index));
+                            props.onChange(removeRoute(config, activeMux, index));
                             if (editor?.mode === "edit" && editor.index === index) {
                               setEditor(null);
                             }
@@ -1201,6 +1491,8 @@ export function ConfigEditor(props: ConfigEditorProps) {
       {editor != null ? (
         <RouteEditorDrawer
           config={config}
+          muxName={activeMux}
+          muxNames={names}
           mode={editor.mode}
           index={editor.index}
           onCancel={() => setEditor(null)}

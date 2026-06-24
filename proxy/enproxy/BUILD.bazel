@@ -14,6 +14,8 @@ go_library(
         "module_metrics.go",
         "module_nassh.go",
         "module_proxy.go",
+        "mux_runtime.go",
+        "muxes.go",
         "reconcile.go",
     ],
     importpath = "github.com/ccontavalli/enkit/proxy/enproxy",

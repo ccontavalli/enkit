@@ -61,6 +61,8 @@ message ListenerRef {
   string bind_config = 3;
   // Address assigned by the OS for a running socket.
   string bind_assigned = 4;
+  // Ordered mux route tables served by this listener.
+  repeated string muxes = 5;
 }
 
 message ListenerPlanEntry {

@@ -523,7 +523,7 @@ func TestInvalidConfig(t *testing.T) {
 	assert.Regexp(t, "error in mapping entry 0", err)
 	assert.Nil(t, ep)
 
-	// Valid, but there is no tunnel configuration nor authentication, it should spew a few warnings.
+	// Valid, but there is no tunnel configuration nor authentication, it should warn.
 	accumulator := logger.NewAccumulator()
 	config.Mapping[0].Auth = httpp.MappingPublic
 	ep, err = New(rng, WithConfig(config), WithLogging(accumulator))
@@ -531,7 +531,8 @@ func TestInvalidConfig(t *testing.T) {
 	assert.NotNil(t, ep)
 
 	events := accumulator.Retrieve()
-	assert.True(t, len(events) >= 3, "%v", events)
+	require.NotEmpty(t, events)
+	assert.Contains(t, events[0].Message, "ssh gateway disabled")
 }
 
 func TestConfigRejectsEmptyModuleMapKeys(t *testing.T) {
@@ -1358,6 +1359,80 @@ func TestCloseWaitsForRunProxyBeforeClosingModules(t *testing.T) {
 	}
 }
 
+func TestApplyConfigStructClosesStaleModulesAfterListenerDrain(t *testing.T) {
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	var startedOnce sync.Once
+	firstBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedOnce.Do(func() {
+			close(requestStarted)
+		})
+		<-releaseRequest
+		_, _ = w.Write([]byte("first"))
+	}))
+	require.NoError(t, err)
+	secondBackend, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("second")))
+	require.NoError(t, err)
+
+	initial := PublicConfig("frontend.test", "/", firstBackend, "*")
+	initial.Listeners = []Listener{{Name: "http", Bind: "127.0.0.1:0"}}
+	updated := PublicConfig("frontend.test", "/", secondBackend, "*")
+	updated.Listeners = []Listener{{Name: "http", Bind: "127.0.0.1:0"}}
+	ep, err := New(rand.New(rand.NewSource(1)), WithConfig(initial))
+	require.NoError(t, err)
+	listeners := startEnproxyWithListeners(t, ep)
+
+	observer := newCloseObserverModule("observer:test")
+	ep.mu.Lock()
+	ep.modules[observer.ID()] = observer
+	ep.mu.Unlock()
+
+	req, err := http.NewRequest(http.MethodGet, listeners["http"], nil)
+	require.NoError(t, err)
+	req.Host = "frontend.test"
+	responseDone := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if resp != nil {
+			_, copyErr := io.Copy(io.Discard, resp.Body)
+			closeErr := resp.Body.Close()
+			err = errors.Join(err, copyErr, closeErr)
+		}
+		responseDone <- err
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for blocked request")
+	}
+
+	require.NoError(t, ep.ApplyConfigStruct(updated))
+	select {
+	case <-observer.closed:
+		require.Fail(t, "module closed before old listener generation drained")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	resp, body := GetWithHost(t, listeners["http"], "frontend.test")
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "second", body)
+
+	close(releaseRequest)
+	select {
+	case err := <-responseDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for old response")
+	}
+	select {
+	case <-observer.closed:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "stale module was not closed after listener drain")
+	}
+}
+
 func TestApplyConfigStructReconcilesMixedRouteChanges(t *testing.T) {
 	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
 	assert.NoError(t, err)
@@ -2046,7 +2121,7 @@ func TestApplyConfigStructReusesUnchangedProxyHandlers(t *testing.T) {
 	assert.NotSame(t, initialHandler, proxyHandlerForMapping(t, changedConfig, updatedEffective))
 }
 
-func TestApplyConfigStructReusesNamedProxyHandlerAcrossBackendChange(t *testing.T) {
+func TestApplyConfigStructReplacesNamedProxyHandlerAcrossBackendChange(t *testing.T) {
 	s1, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s1")))
 	assert.NoError(t, err)
 	s2, err := ktest.Start(http.HandlerFunc(ktest.StringHandler("s2")))
@@ -2086,7 +2161,7 @@ func TestApplyConfigStructReusesNamedProxyHandlerAcrossBackendChange(t *testing.
 
 	err = ep.ApplyConfigStruct(updated)
 	assert.NoError(t, err)
-	assert.Same(t, initialHandler, proxyHandlerForMapping(t, singleProxyModule(t, ep.modules), updatedMapping))
+	assert.NotSame(t, initialHandler, proxyHandlerForMapping(t, singleProxyModule(t, ep.modules), updatedMapping))
 
 	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
 	assert.NoError(t, err)

@@ -92,6 +92,7 @@ type moduleBuild struct {
 	gatherer    prometheus.Gatherer
 	state       *desiredState
 	seenModules map[string]string
+	routeTable  *desiredRouteTable
 }
 
 // addRoute adds or reuses one desired module and attaches one mapping to it.
@@ -109,7 +110,7 @@ func (build *moduleBuild) addRoute(ix int, kind, name, key string, module desire
 	if err := addDesiredModule(build.state, build.seenModules, ix, kind, name, id, key, module); err != nil {
 		return err
 	}
-	build.state.Routes = append(build.state.Routes, desiredRoute{
+	build.routeTable.Routes = append(build.routeTable.Routes, desiredRoute{
 		ModuleID: id,
 		Target:   target,
 		Index:    ix,

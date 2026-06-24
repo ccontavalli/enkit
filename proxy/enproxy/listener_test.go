@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"math/rand"
 	"net"
@@ -174,6 +175,271 @@ func TestMultipleListenersServeSameGlobalRoutes(t *testing.T) {
 	}
 }
 
+func TestListenersServeConfiguredMuxes(t *testing.T) {
+	publicBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("public"))
+	}))
+	require.NoError(t, err)
+	adminBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("admin"))
+	}))
+	require.NoError(t, err)
+
+	ep, err := New(newTestRand(), WithConfig(Config{
+		Listeners: []Listener{
+			{Name: "public", Bind: "127.0.0.1:0", Muxes: []string{"public"}},
+			{Name: "admin", Bind: "127.0.0.1:0", Muxes: []string{"admin"}},
+			{Name: "combined", Bind: "127.0.0.1:0", Muxes: []string{"admin", "public"}},
+		},
+		Muxes: map[string]Mux{
+			"public": {
+				Mapping: ProxyMappings(httpp.Mapping{
+					From: httpp.HostPath{Host: "frontend.test", Path: "/public"},
+					Auth: httpp.MappingPublic,
+					To:   publicBackend,
+				}),
+			},
+			"admin": {
+				Mapping: ProxyMappings(httpp.Mapping{
+					From: httpp.HostPath{Host: "frontend.test", Path: "/admin"},
+					Auth: httpp.MappingPublic,
+					To:   adminBackend,
+				}),
+			},
+		},
+	}))
+	require.NoError(t, err)
+
+	listeners := startEnproxyWithListeners(t, ep)
+	_, body := GetWithHost(t, listeners["public"]+"public", "frontend.test")
+	assert.Equal(t, "public", body)
+	_, body = GetWithHost(t, listeners["admin"]+"admin", "frontend.test")
+	assert.Equal(t, "admin", body)
+	_, body = GetWithHost(t, listeners["combined"]+"admin", "frontend.test")
+	assert.Equal(t, "admin", body)
+	_, body = GetWithHost(t, listeners["combined"]+"public", "frontend.test")
+	assert.Equal(t, "public", body)
+}
+
+func TestListenerMuxesAreCombinedIntoSingleRouteTable(t *testing.T) {
+	firstBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("first"))
+	}))
+	require.NoError(t, err)
+	secondBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("second"))
+	}))
+	require.NoError(t, err)
+
+	ep, err := New(newTestRand(), WithConfig(Config{
+		Listeners: []Listener{{Name: "ordered", Bind: "127.0.0.1:0", Muxes: []string{"first", "second"}}},
+		Muxes: map[string]Mux{
+			"first": {
+				Mapping: ProxyMappings(httpp.Mapping{
+					From: httpp.HostPath{Host: "frontend.test", Path: "/app/"},
+					Auth: httpp.MappingPublic,
+					To:   firstBackend,
+				}),
+			},
+			"second": {
+				Mapping: ProxyMappings(httpp.Mapping{
+					From: httpp.HostPath{Host: "frontend.test", Path: "/app/exact"},
+					Auth: httpp.MappingPublic,
+					To:   secondBackend,
+				}),
+			},
+		},
+	}))
+	require.NoError(t, err)
+
+	listeners := startEnproxyWithListeners(t, ep)
+	req, err := http.NewRequest(http.MethodGet, listeners["ordered"]+"app/exact", nil)
+	require.NoError(t, err)
+	req.Host = "frontend.test"
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	bodyBytes, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "second", string(bodyBytes))
+}
+
+func TestListenerMuxesPreserveMuxiePathPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		routePath   string
+		requestPath string
+	}{
+		{name: "param", routePath: "/users/:id", requestPath: "/users/123"},
+		{name: "wildcard", routePath: "/files/*name", requestPath: "/files/a/b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nativeBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("native"))
+			}))
+			require.NoError(t, err)
+			fallbackBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("fallback"))
+			}))
+			require.NoError(t, err)
+
+			ep, err := New(newTestRand(), WithConfig(Config{
+				Listeners: []Listener{{Name: "ordered", Bind: "127.0.0.1:0", Muxes: []string{"native", "fallback"}}},
+				Muxes: map[string]Mux{
+					"native": {
+						Mapping: ProxyMappings(httpp.Mapping{
+							From: httpp.HostPath{Host: "frontend.test", Path: tc.routePath},
+							Auth: httpp.MappingPublic,
+							To:   nativeBackend,
+						}),
+					},
+					"fallback": {
+						Mapping: ProxyMappings(httpp.Mapping{
+							From: httpp.HostPath{Host: "frontend.test", Path: "/*"},
+							Auth: httpp.MappingPublic,
+							To:   fallbackBackend,
+						}),
+					},
+				},
+			}))
+			require.NoError(t, err)
+
+			listeners := startEnproxyWithListeners(t, ep)
+			resp, body := GetWithHost(t, listeners["ordered"]+strings.TrimPrefix(tc.requestPath, "/"), "frontend.test")
+			require.NotNil(t, resp)
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			assert.Equal(t, "native", body)
+		})
+	}
+}
+
+func TestValidateConfigNormalizesImplicitDefaultMux(t *testing.T) {
+	ep, err := New(newTestRand(), WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Listeners = []Listener{{Name: "http", Bind: "127.0.0.1:0"}}
+	normalized, _, _, err := ep.ValidateConfigStruct(desired)
+	require.NoError(t, err)
+	require.Len(t, normalized.Listeners, 1)
+	assert.Equal(t, []string{defaultMuxName}, normalized.Listeners[0].Muxes)
+}
+
+func TestValidateConfigRejectsUnknownListenerMux(t *testing.T) {
+	ep, err := New(newTestRand(), WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	_, _, _, err = ep.ValidateConfigStruct(Config{
+		Listeners: []Listener{{Name: "http", Bind: "127.0.0.1:0", Muxes: []string{"missing"}}},
+		Muxes: map[string]Mux{
+			"public": {Mapping: PublicConfig("frontend.test", "/", "http://backend").Mapping},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown mux "missing"`)
+}
+
+func TestValidateConfigRejectsInvalidListenerMuxList(t *testing.T) {
+	ep, err := New(newTestRand(), WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	for _, tc := range []struct {
+		name  string
+		muxes []string
+		want  string
+	}{
+		{name: "empty", muxes: []string{"public", " "}, want: "listener mux entry 1 is empty"},
+		{name: "duplicate", muxes: []string{"public", " public "}, want: `listener mux "public" is listed more than once`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, err = ep.ValidateConfigStruct(Config{
+				Listeners: []Listener{{Name: "http", Bind: "127.0.0.1:0", Muxes: tc.muxes}},
+				Muxes: map[string]Mux{
+					"public": {Mapping: PublicConfig("frontend.test", "/", "http://backend").Mapping},
+				},
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestValidateConfigRejectsDuplicateCombinedListenerMuxRoutes(t *testing.T) {
+	ep, err := New(newTestRand(), WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	_, _, _, err = ep.ValidateConfigStruct(Config{
+		Listeners: []Listener{{Name: "http", Bind: "127.0.0.1:0", Muxes: []string{"first", "second"}}},
+		Muxes: map[string]Mux{
+			"first": {Mapping: ProxyMappings(httpp.Mapping{
+				From: httpp.HostPath{Host: "frontend.test", Path: "/same"},
+				Auth: httpp.MappingPublic,
+				To:   "http://backend-one",
+			})},
+			"second": {Mapping: ProxyMappings(httpp.Mapping{
+				From: httpp.HostPath{Host: "frontend.test", Path: "/same"},
+				Auth: httpp.MappingPublic,
+				To:   "http://backend-two",
+			})},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `listener "http" combines duplicate route "/same"`)
+}
+
+func TestValidateConfigRejectsAmbiguousDefaultMux(t *testing.T) {
+	ep, err := New(newTestRand(), WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	desired := PublicConfig("frontend.test", "/", "http://backend")
+	desired.Muxes = map[string]Mux{
+		defaultMuxName: {Mapping: PublicConfig("frontend.test", "/other", "http://backend").Mapping},
+	}
+	_, _, _, err = ep.ValidateConfigStruct(desired)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "top-level mapping")
+}
+
+func TestRouteOnlyApplyReloadsListenerServerGeneration(t *testing.T) {
+	firstBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("first"))
+	}))
+	require.NoError(t, err)
+	secondBackend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("second"))
+	}))
+	require.NoError(t, err)
+
+	initial := PublicConfig("frontend.test", "/", firstBackend)
+	initial.Listeners = []Listener{{Name: "http", Bind: "127.0.0.1:0"}}
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	listeners := startEnproxyWithListeners(t, ep)
+
+	ep.mu.Lock()
+	before := ep.server.Generation()
+	ep.mu.Unlock()
+
+	updated := PublicConfig("frontend.test", "/", secondBackend)
+	updated.Listeners = []Listener{{Name: "http", Bind: "127.0.0.1:0"}}
+	require.NoError(t, ep.ApplyConfigStruct(updated))
+
+	ep.mu.Lock()
+	after := ep.server.Generation()
+	ep.mu.Unlock()
+	assert.Equal(t, before+1, after)
+
+	_, body := GetWithHost(t, listeners["http"], "frontend.test")
+	assert.Equal(t, "second", body)
+}
+
 func TestHTTPListenerRedirectsToHTTPS(t *testing.T) {
 	cache := t.TempDir()
 	backend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -323,9 +589,11 @@ func TestControlValidateConfigIncludesListenerPlan(t *testing.T) {
 	assert.Equal(t, "reload", entries[1].GetChangeOperation())
 	assert.Equal(t, "keep", entries[1].GetCurrent().GetName())
 	assert.Equal(t, "keep", entries[1].GetDesired().GetName())
+	assert.True(t, entries[1].GetSocketReused())
 	assert.Equal(t, "reload", entries[2].GetChangeOperation())
 	assert.Equal(t, "reload", entries[2].GetCurrent().GetName())
 	assert.Equal(t, "reload", entries[2].GetDesired().GetName())
+	assert.True(t, entries[2].GetSocketReused())
 	assert.Equal(t, "open", entries[3].GetChangeOperation())
 	assert.Nil(t, entries[3].GetCurrent())
 	assert.Equal(t, "open", entries[3].GetDesired().GetName())
@@ -422,6 +690,42 @@ func TestApplyListenerBindFailureExposesListenerError(t *testing.T) {
 	assert.Equal(t, "start", active.ListenerErrors[0].Operation)
 	assert.Contains(t, active.ListenerErrors[0].Message, "failed to start")
 	assert.Contains(t, active.ListenerErrors[0].Message, blockedAddr)
+}
+
+func TestApplyListenerBindFailureCanRecoverWithSameConfig(t *testing.T) {
+	backend, err := ktest.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("recovered"))
+	}))
+	require.NoError(t, err)
+
+	blocked, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = blocked.Close() })
+	blockedAddr := blocked.Addr().String()
+
+	initial := PublicConfig("frontend.test", "/", backend)
+	initial.Listeners = []Listener{{Name: "initial", Bind: "127.0.0.1:0"}}
+	ep, err := New(newTestRand(), WithConfig(initial))
+	require.NoError(t, err)
+	startEnproxyWithListeners(t, ep)
+
+	desired := PublicConfig("frontend.test", "/", backend)
+	desired.Listeners = []Listener{{Name: "blocked", Bind: blockedAddr}}
+	err = ep.ApplyConfigStruct(desired)
+	require.Error(t, err)
+	_, ok := ep.ListenerAddr("blocked")
+	require.False(t, ok)
+
+	require.NoError(t, blocked.Close())
+	require.NoError(t, ep.ApplyConfigStruct(desired))
+
+	addr, ok := ep.ListenerAddr("blocked")
+	require.True(t, ok)
+	resp, body := GetWithHost(t, "http://"+addr+"/", "frontend.test")
+	require.NotNil(t, resp)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "recovered", body)
+	assert.Empty(t, ep.GetActiveConfig().ListenerErrors)
 }
 
 func newTestRand() *rand.Rand {

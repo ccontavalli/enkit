@@ -243,7 +243,7 @@ func listenerPlanProto(plan ListenerPlan) *controlpb.ListenerPlan {
 }
 
 func listenerRefProto(ref ListenerRef) *controlpb.ListenerRef {
-	if ref == (ListenerRef{}) {
+	if ref.Name == "" && ref.Key == "" && ref.BindConfig == "" && ref.BindAssigned == "" && len(ref.Muxes) == 0 {
 		return nil
 	}
 	return &controlpb.ListenerRef{
@@ -251,6 +251,7 @@ func listenerRefProto(ref ListenerRef) *controlpb.ListenerRef {
 		Key:          ref.Key,
 		BindConfig:   ref.BindConfig,
 		BindAssigned: ref.BindAssigned,
+		Muxes:        append([]string{}, ref.Muxes...),
 	}
 }
 

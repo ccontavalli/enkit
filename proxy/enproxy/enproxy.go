@@ -55,7 +55,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	ocookie "github.com/ccontavalli/enkit/lib/oauth/cookie"
-	"github.com/ccontavalli/enkit/proxy/amux/amuxie"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -115,7 +114,12 @@ type Mapping struct {
 	Target Target `json:"target,omitempty" yaml:"target,omitempty" toml:"target,omitempty"`
 }
 
+type Mux struct {
+	Mapping []Mapping `json:"mapping,omitempty" yaml:"mapping,omitempty" toml:"mapping,omitempty"`
+}
+
 const defaultModuleName = "default"
+const defaultMuxName = "default"
 
 // Config is the content of the proxy configuration file.
 type Config struct {
@@ -126,7 +130,10 @@ type Config struct {
 
 	// Which URLs to map to which modules or targets.
 	Mapping []Mapping `json:"mapping,omitempty" yaml:"mapping,omitempty" toml:"mapping,omitempty"`
-	// Listeners serve the current global route table.
+	// Named route tables. Listeners select muxes by name, and selected mappings
+	// are merged into that listener's route table in configured order.
+	Muxes map[string]Mux `json:"muxes,omitempty" yaml:"muxes,omitempty" toml:"muxes,omitempty"`
+	// Listeners serve one or more mux route tables.
 	//
 	// Listener reloads are best-effort, not all-or-nothing transactions. A
 	// "safe" reload means enproxy tries to avoid closing the existing listen
@@ -265,15 +272,58 @@ func NewConfigNormalizer(defaultNasshRelayHost string, withoutAuthentication, un
 func (normalizer *ConfigNormalizer) NormalizeConfig(config Config) (Config, Warnings, error) {
 	normalized := config
 	normalized.Domains = normalizeDomains(config.Domains)
+	if len(config.Mapping) > 0 && len(config.Muxes[defaultMuxName].Mapping) > 0 {
+		return Config{}, nil, fmt.Errorf("config defines both top-level mapping and muxes.%s.mapping; move default routes to one place", defaultMuxName)
+	}
 	listeners, err := normalizeListeners(config.Listeners)
 	if err != nil {
 		return Config{}, nil, err
 	}
 	normalized.Listeners = listeners
-	normalized.Mapping = make([]Mapping, len(config.Mapping))
 	var warnings Warnings
 
-	for ix, mapping := range config.Mapping {
+	normalized.Mapping, err = normalizer.normalizeMappings(&normalized, config.Mapping, &warnings)
+	if err != nil {
+		return Config{}, nil, err
+	}
+	normalized.Muxes = make(map[string]Mux, len(config.Muxes))
+	for _, name := range sortedMuxNames(config.Muxes) {
+		trimmedName := strings.TrimSpace(name)
+		if trimmedName == "" {
+			return Config{}, nil, fmt.Errorf("mux map cannot use an empty name; use %q", defaultMuxName)
+		}
+		if trimmedName != name {
+			return Config{}, nil, fmt.Errorf("mux %q must not have leading or trailing whitespace", name)
+		}
+		mux := config.Muxes[name]
+		mapping, err := normalizer.normalizeMappings(&normalized, mux.Mapping, &warnings)
+		if err != nil {
+			return Config{}, nil, fmt.Errorf("mux %q: %w", name, err)
+		}
+		mux.Mapping = mapping
+		normalized.Muxes[name] = mux
+	}
+	if len(allMuxMappings(normalized)) > 0 {
+		muxNames := map[string]bool{}
+		for _, mux := range effectiveMuxes(normalized) {
+			muxNames[mux.Name] = true
+		}
+		for ix, listener := range normalized.Listeners {
+			for _, mux := range listener.Muxes {
+				if muxNames[mux] {
+					continue
+				}
+				return Config{}, nil, fmt.Errorf("listener entry %d references unknown mux %q", ix, mux)
+			}
+		}
+	}
+
+	return normalized, warnings, nil
+}
+
+func (normalizer *ConfigNormalizer) normalizeMappings(config *Config, mappings []Mapping, warnings *Warnings) ([]Mapping, error) {
+	normalized := make([]Mapping, len(mappings))
+	for ix, mapping := range mappings {
 		normalizedMapping := mapping
 		normalizedMapping.Name = strings.TrimSpace(mapping.Name)
 		normalizedMapping.From.Host = utils.NormalizeHost(mapping.From.Host)
@@ -283,24 +333,23 @@ func (normalizer *ConfigNormalizer) NormalizeConfig(config Config) (Config, Warn
 
 		kind, err := moduleKindForTarget(normalizer.moduleKinds, normalizedMapping.Target)
 		if err != nil {
-			return Config{}, nil, fmt.Errorf("error in mapping entry %d - %w", ix, err)
+			return nil, fmt.Errorf("error in mapping entry %d - %w", ix, err)
 		}
-		target, err := kind.NormalizeTarget(&normalized, ix, normalizedMapping)
+		target, err := kind.NormalizeTarget(config, ix, normalizedMapping)
 		if err != nil {
-			return Config{}, nil, err
+			return nil, err
 		}
 		normalizedMapping.Target = target
 		if normalizedMapping.Auth != httpp.MappingPublic && normalizedMapping.Target.Nassh == nil && normalizer.withoutAuthentication {
 			if !normalizer.unsafeIgnoreAuthentication {
-				return Config{}, nil, fmt.Errorf("error in mapping entry %d - authentication was requested, but --without-authentication was specified; pass --unsafe-ignore-authentication to treat it as public for testing", ix)
+				return nil, fmt.Errorf("error in mapping entry %d - authentication was requested, but --without-authentication was specified; pass --unsafe-ignore-authentication to treat it as public for testing", ix)
 			}
 			warnings.Add(fmt.Sprintf("mapping entry %d requested authentication, but it is being treated as public due to --unsafe-ignore-authentication", ix))
 			normalizedMapping.Auth = httpp.MappingPublic
 		}
-		normalized.Mapping[ix] = normalizedMapping
+		normalized[ix] = normalizedMapping
 	}
-
-	return normalized, warnings, nil
+	return normalized, nil
 }
 
 // NormalizeConfig returns a copy of config with representable runtime defaults
@@ -369,7 +418,8 @@ type ActiveConfig struct {
 func (config *Config) Parse() (utils.PatternList, Warnings, error) {
 	var warn Warnings
 
-	if len(config.Mapping) <= 0 {
+	mappings := allMuxMappings(*config)
+	if len(mappings) <= 0 {
 		return nil, warn, kflags.NewUsageErrorf("config file: has no Mapping(s) defined")
 	}
 	for _, kind := range moduleKinds {
@@ -379,20 +429,23 @@ func (config *Config) Parse() (utils.PatternList, Warnings, error) {
 			}
 		}
 	}
-	if err := validateRouteNames(config.Mapping); err != nil {
+	if err := validateRouteNames(mappings); err != nil {
 		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
 	}
 	if err := validateListeners(config.Listeners); err != nil {
 		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
 	}
 
-	for ix, mapping := range config.Mapping {
-		kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
-		if err != nil {
-			return nil, warn, kflags.NewUsageErrorf("config file: mapping entry %d %w", ix, err)
-		}
-		if err := kind.Check(config, ix, mapping, &warn); err != nil {
-			return nil, warn, kflags.NewUsageErrorf("config file: mapping entry %d - %w", ix, err)
+	for _, mux := range effectiveMuxes(*config) {
+		for ix, mapping := range mux.Mapping {
+			label := muxMappingLabel(mux, ix)
+			kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
+			if err != nil {
+				return nil, warn, kflags.NewUsageErrorf("config file: %s %w", label, err)
+			}
+			if err := kind.Check(config, ix, mapping, &warn); err != nil {
+				return nil, warn, kflags.NewUsageErrorf("config file: %s - %w", label, err)
+			}
 		}
 	}
 
@@ -931,7 +984,6 @@ type Enproxy struct {
 
 	domains    []string
 	listeners  []normalizedListenerSpec
-	handler    *khttp.ReplaceableHandler
 	server     *multiserver.MultiServer
 	serverDone chan struct{}
 
@@ -981,11 +1033,8 @@ func New(rng *rand.Rand, mods ...Modifier) (*Enproxy, error) {
 	}
 
 	ep := &Enproxy{
-		rng: rng,
-		log: op.log,
-		handler: khttp.NewReplaceableHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "configuration not loaded", http.StatusServiceUnavailable)
-		})),
+		rng:                        rng,
+		log:                        op.log,
 		whitelist:                  utils.NewReplaceableWhitelist(),
 		modules:                    map[string]runtimeModule{},
 		flagListeners:              append([]Listener(nil), op.flagListeners...),
@@ -1053,7 +1102,7 @@ func normalizeDomains(domains []string) []string {
 	seen := map[string]bool{}
 	out := []string{}
 	for _, domain := range domains {
-		normalized := normalizeDomain(domain)
+		normalized := utils.NormalizeHost(khttp.LooselyGetHost(domain))
 		if normalized == "" || seen[normalized] {
 			continue
 		}
@@ -1063,16 +1112,14 @@ func normalizeDomains(domains []string) []string {
 	return out
 }
 
-func normalizeDomain(domain string) string {
-	return utils.NormalizeHost(khttp.LooselyGetHost(domain))
-}
-
 const defaultConfigTargetLabel = "enproxy/enproxy"
 
 func collectDomains(desired *desiredState, plans map[string]modulePlan) []string {
 	domains := append([]string{}, desired.Domains...)
-	for _, route := range desired.Routes {
-		domains = append(domains, route.Target.From.Host)
+	for _, table := range desired.RouteTables {
+		for _, route := range table.Routes {
+			domains = append(domains, route.Target.From.Host)
+		}
 	}
 	for _, desiredModule := range desired.Modules {
 		plan := plans[desiredModule.ID()]
@@ -1081,12 +1128,11 @@ func collectDomains(desired *desiredState, plans map[string]modulePlan) []string
 	return normalizeDomains(domains)
 }
 
-func closeAbandonedModules(current, next map[string]runtimeModule) {
-	for id, module := range next {
-		if current[id] == module {
-			continue
+func closeRuntimeModules(log logger.Logger, modules []runtimeModule) {
+	for _, module := range modules {
+		if err := module.Close(); err != nil {
+			log.Warnf("failed closing stale module %s: %v", module.ID(), err)
 		}
-		_ = module.Close()
 	}
 }
 
@@ -1148,13 +1194,9 @@ func (ep *Enproxy) validateConfigStruct(config Config) (Config, Warnings, []norm
 		return Config{}, nil, nil, err
 	}
 
-	bindings := []httpp.Binding{}
-	seenBindings := map[string]int{}
-	for _, route := range desired.Routes {
-		plan := plans[route.ModuleID]
-		if err := plan.Map(route.Target, routeRegistrar(route.Target, route.Index, &bindings, seenBindings)); err != nil {
-			return Config{}, nil, nil, fmt.Errorf("error in mapping entry %d - %w", route.Index, err)
-		}
+	muxTables, err := buildMuxRouteTables(desired, plans)
+	if err != nil {
+		return Config{}, nil, nil, err
 	}
 
 	domains := collectDomains(desired, plans)
@@ -1162,33 +1204,10 @@ func (ep *Enproxy) validateConfigStruct(config Config) (Config, Warnings, []norm
 	if err != nil {
 		return Config{}, nil, nil, err
 	}
-	return normalized, warns, listeners, nil
-}
-
-func routeRegistrar(target moduleTarget, index int, bindings *[]httpp.Binding, seenBindings map[string]int) RouteRegistrar {
-	return func(from *httpp.HostPath, label string, handler http.Handler) error {
-		mount := target.From
-		if from != nil {
-			mount = *from
-		}
-
-		expanded, _ := httpp.BindingsForMapping(httpp.Mapping{
-			From: mount,
-			To:   label,
-		}, handler)
-		for _, binding := range expanded {
-			bkey := binding.Host + "\x00" + binding.Path
-			if previous, found := seenBindings[bkey]; found {
-				return fmt.Errorf(
-					"duplicate route %q on host %q already defined by mapping entry %d",
-					binding.Path, binding.Host, previous,
-				)
-			}
-			seenBindings[bkey] = index
-			*bindings = append(*bindings, binding)
-		}
-		return nil
+	if _, err := listenerHandlers(listeners, muxTables, logger.Nil); err != nil {
+		return Config{}, nil, nil, err
 	}
+	return normalized, warns, listeners, nil
 }
 
 func (ep *Enproxy) ApplyConfigFile(name string, data []byte) error {
@@ -1298,7 +1317,12 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 	cleanupModules := true
 	defer func() {
 		if cleanupModules {
-			closeAbandonedModules(currentModules, modules)
+			for id, module := range modules {
+				if currentModules[id] == module {
+					continue
+				}
+				_ = module.Close()
+			}
 		}
 	}()
 
@@ -1307,16 +1331,10 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 		return err
 	}
 
-	mux := amuxie.New()
-	bindings := []httpp.Binding{}
-	seenBindings := map[string]int{}
-	for _, route := range desired.Routes {
-		plan := plans[route.ModuleID]
-		if err := plan.Map(route.Target, routeRegistrar(route.Target, route.Index, &bindings, seenBindings)); err != nil {
-			return fmt.Errorf("error in mapping entry %d - %w", route.Index, err)
-		}
+	muxTables, err := buildMuxRouteTables(desired, plans)
+	if err != nil {
+		return err
 	}
-	httpp.InstallBindings(mux, ep.log, bindings)
 
 	domains := collectDomains(desired, plans)
 	listeners, err := resolveListenerSpecs(normalized, domains)
@@ -1324,14 +1342,21 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 		return err
 	}
 
-	listenerMods, err := listenerModifiers(listeners, ep.handler)
+	ep.mu.Lock()
+	server := ep.server
+	ep.mu.Unlock()
+
+	handlers, err := listenerHandlers(listeners, muxTables, ep.log)
+	if err != nil {
+		return err
+	}
+	listenerMods, err := listenerModifiers(listeners, handlers)
 	if err != nil {
 		return err
 	}
 
 	var listenerPlan *multiserver.Plan
 	ep.mu.Lock()
-	server := ep.server
 	if server != nil {
 		listenerPlan, err = server.Plan(listenerMods...)
 	} else {
@@ -1347,7 +1372,6 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 	}
 
 	commitModulePlans(orderedPlans)
-	ep.handler.Swap(mux)
 	desired.Warnings.Print(ep.log.Warnf)
 	ep.modules = modules
 	ep.domains = domains
@@ -1361,13 +1385,13 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 	ep.mu.Unlock()
 
 	cleanupModules = false
-	for _, module := range stale {
-		if err := module.Close(); err != nil {
-			ep.log.Warnf("failed closing stale module %s: %v", module.ID(), err)
-		}
-	}
 	if listenerPlan != nil {
-		err := listenerPlan.Apply()
+		drains := multiserver.NewDrainWaitGroup(multiserver.OnDrain(func(event multiserver.DrainEvent) {
+			if event.Err != nil {
+				ep.log.Warnf("listener %q drain after %s completed with error: %v", event.Name, event.Operation, event.Err)
+			}
+		}))
+		err := listenerPlan.Apply(multiserver.WithDrainWaitGroup(drains))
 		ep.mu.Lock()
 		if err != nil {
 			ep.listenerErrors = listenerErrorsFromApplyError(err)
@@ -1375,8 +1399,18 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 			ep.listenerErrors = nil
 		}
 		ep.mu.Unlock()
-		return err
+		if err != nil {
+			return err
+		}
+		if len(stale) > 0 {
+			go func() {
+				drains.Wait()
+				closeRuntimeModules(ep.log, stale)
+			}()
+		}
+		return nil
 	}
+	closeRuntimeModules(ep.log, stale)
 	return nil
 }
 

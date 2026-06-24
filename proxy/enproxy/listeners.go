@@ -21,6 +21,7 @@ const (
 type Listener struct {
 	Name     string           `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
 	Bind     string           `json:"bind,omitempty" yaml:"bind,omitempty" toml:"bind,omitempty"`
+	Muxes    []string         `json:"muxes,omitempty" yaml:"muxes,omitempty" toml:"muxes,omitempty"`
 	TLS      ListenerTLS      `json:"tls,omitempty" yaml:"tls,omitempty" toml:"tls,omitempty"`
 	Redirect ListenerRedirect `json:"redirect,omitempty" yaml:"redirect,omitempty" toml:"redirect,omitempty"`
 	Server   ListenerServer   `json:"server,omitempty" yaml:"server,omitempty" toml:"server,omitempty"`
@@ -61,6 +62,7 @@ type normalizedListenerSpec struct {
 	Server    normalizedListenerServer
 	Autocert  ListenerAutocert
 	Domains   []string
+	Muxes     []string
 	Synthetic bool
 }
 
@@ -308,6 +310,24 @@ func normalizeListener(listener Listener) (Listener, error) {
 	if listener.Name == "" {
 		return Listener{}, fmt.Errorf("missing listener name")
 	}
+	if len(listener.Muxes) == 0 {
+		listener.Muxes = []string{defaultMuxName}
+	} else {
+		seenMuxes := map[string]bool{}
+		muxes := make([]string, 0, len(listener.Muxes))
+		for ix, mux := range listener.Muxes {
+			name := strings.TrimSpace(mux)
+			if name == "" {
+				return Listener{}, fmt.Errorf("listener mux entry %d is empty", ix)
+			}
+			if seenMuxes[name] {
+				return Listener{}, fmt.Errorf("listener mux %q is listed more than once", name)
+			}
+			seenMuxes[name] = true
+			muxes = append(muxes, name)
+		}
+		listener.Muxes = muxes
+	}
 
 	mode, err := normalizeListenerTLSMode(listener)
 	if err != nil {
@@ -454,7 +474,8 @@ func normalizeListenerBind(bind, tlsMode string) (string, error) {
 		return "", fmt.Errorf("missing bind address")
 	}
 	defaultPort := 80
-	if listenerUsesTLSMode(tlsMode) {
+	switch tlsMode {
+	case "autocert", "cert":
 		defaultPort = 443
 	}
 	return listenerAddDefaultPort(bind, defaultPort)
@@ -488,15 +509,6 @@ func validateListeners(listeners []Listener) error {
 	return nil
 }
 
-func listenerUsesTLSMode(mode string) bool {
-	switch mode {
-	case "autocert", "cert":
-		return true
-	default:
-		return false
-	}
-}
-
 func resolveListenerSpecs(config Config, routeDomains []string) ([]normalizedListenerSpec, error) {
 	if len(config.Listeners) == 0 {
 		return nil, nil
@@ -518,6 +530,7 @@ func resolveListenerSpecs(config Config, routeDomains []string) ([]normalizedLis
 			Server:    server,
 			Autocert:  listener.Autocert,
 			Domains:   normalizeDomains(append(append([]string{}, routeDomains...), listener.Autocert.Domains...)),
+			Muxes:     append([]string{}, listener.Muxes...),
 			Synthetic: isLegacyListenerName(listener.Name),
 		}
 		specs[ix] = spec

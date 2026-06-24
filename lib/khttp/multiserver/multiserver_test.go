@@ -1,6 +1,8 @@
 package multiserver
 
 import (
+	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
@@ -517,6 +519,287 @@ func TestPlanChangesReportsReloadForSameListenerKey(t *testing.T) {
 	assert.Contains(t, changes[0].Message, "reload")
 }
 
+func TestDrainWaitGroupReportsReload(t *testing.T) {
+	events := make(chan DrainEvent, 1)
+	ms := New()
+	done := runMultiServer(t, ms,
+		withHTTPHandler(t, "plain", "plain", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	plan, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	drains := NewDrainWaitGroup(OnDrain(func(event DrainEvent) { events <- event }))
+	require.NoError(t, plan.Apply(WithDrainWaitGroup(drains)))
+	drains.Wait()
+
+	event := waitDrainEvent(t, events)
+	assert.Equal(t, ChangeOperationReload, event.Operation)
+	assert.Equal(t, "plain", event.Name)
+	assert.Equal(t, "plain", event.ListenerKey)
+	assert.NoError(t, event.Err)
+}
+
+func TestDrainWaitGroupReportsClose(t *testing.T) {
+	events := make(chan DrainEvent, 1)
+	ms := New()
+	done := runMultiServer(t, ms,
+		withHTTPHandler(t, "plain", "plain", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	plan, err := ms.Plan()
+	require.NoError(t, err)
+	drains := NewDrainWaitGroup(OnDrain(func(event DrainEvent) { events <- event }))
+	require.NoError(t, plan.Apply(WithDrainWaitGroup(drains)))
+	drains.Wait()
+
+	event := waitDrainEvent(t, events)
+	assert.Equal(t, ChangeOperationClose, event.Operation)
+	assert.Equal(t, "plain", event.Name)
+	assert.NoError(t, event.Err)
+}
+
+func TestDrainWaitGroupWaitsForAllRetiredListeners(t *testing.T) {
+	requestStarted := make(chan struct{})
+	releaseRequest := make(chan struct{})
+	clientDone := make(chan error, 1)
+	var startedOnce sync.Once
+	events := make(chan DrainEvent, 2)
+	allDrained := make(chan []DrainEvent, 1)
+
+	ms := New()
+	done := runMultiServer(t, ms,
+		withHTTPHandler(t, "slow", "slow", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			startedOnce.Do(func() { close(requestStarted) })
+			<-releaseRequest
+			_, _ = w.Write([]byte("slow"))
+		})),
+		withHTTPHandler(t, "fast", "fast", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+	)
+	defer closeMultiServer(t, ms, done)
+	slowAddr, ok := waitAddr(t, ms, "slow")
+	require.True(t, ok, "slow listener not found")
+	_, ok = waitAddr(t, ms, "fast")
+	require.True(t, ok, "fast listener not found")
+
+	go func() {
+		resp, err := http.Get("http://" + slowAddr)
+		if resp != nil {
+			_, copyErr := io.Copy(io.Discard, resp.Body)
+			closeErr := resp.Body.Close()
+			err = errors.Join(err, copyErr, closeErr)
+		}
+		clientDone <- err
+	}()
+	select {
+	case <-requestStarted:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for blocked request")
+	}
+
+	drains := NewDrainWaitGroup(
+		OnDrain(func(event DrainEvent) { events <- event }),
+		OnDrained(func(events []DrainEvent) { allDrained <- events }),
+	)
+	plan, err := ms.Plan()
+	require.NoError(t, err)
+	require.NoError(t, plan.Apply(WithDrainWaitGroup(drains)))
+
+	select {
+	case <-drains.Done():
+		require.Fail(t, "drain wait group completed before slow listener drained")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseRequest)
+	select {
+	case err := <-clientDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for old response")
+	}
+	drains.Wait()
+
+	drainEvents := drains.Events()
+	require.Len(t, drainEvents, 2)
+	assert.ElementsMatch(t, []string{"slow", "fast"}, []string{drainEvents[0].Name, drainEvents[1].Name})
+	assert.Equal(t, ChangeOperationClose, drainEvents[0].Operation)
+	assert.Equal(t, ChangeOperationClose, drainEvents[1].Operation)
+	assert.NoError(t, drainEvents[0].Err)
+	assert.NoError(t, drainEvents[1].Err)
+
+	select {
+	case drainedEvents := <-allDrained:
+		require.Len(t, drainedEvents, 2)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for all-drained callback")
+	}
+}
+
+func TestDrainWaitGroupCompletesWhenApplyRetiresNoListeners(t *testing.T) {
+	allDrained := make(chan []DrainEvent, 1)
+	ms := New()
+	done := runMultiServer(t, ms)
+	defer closeMultiServer(t, ms, done)
+
+	drains := NewDrainWaitGroup(OnDrained(func(events []DrainEvent) { allDrained <- events }))
+	plan, err := ms.Plan(
+		withHTTPHandler(t, "plain", "plain", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+	)
+	require.NoError(t, err)
+	require.NoError(t, plan.Apply(WithDrainWaitGroup(drains)))
+
+	select {
+	case events := <-allDrained:
+		assert.Empty(t, events)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for all-drained callback")
+	}
+	drains.Wait()
+	assert.Empty(t, drains.Events())
+}
+
+func TestDrainClosesIdleKeepAliveConnection(t *testing.T) {
+	events := make(chan DrainEvent, 1)
+	ms := New()
+	done := runMultiServer(t, ms,
+		withHTTPHandler(t, "plain", "plain", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+		})),
+	)
+	defer closeMultiServer(t, ms, done)
+	addr, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	conn, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+
+	_, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: example.test\r\nConnection: keep-alive\r\n\r\n")
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(reader, nil)
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, "ok", string(body))
+
+	plan, err := ms.Plan()
+	require.NoError(t, err)
+	drains := NewDrainWaitGroup(OnDrain(func(event DrainEvent) { events <- event }))
+	require.NoError(t, plan.Apply(WithDrainWaitGroup(drains)))
+	drains.Wait()
+
+	event := waitDrainEvent(t, events)
+	assert.Equal(t, ChangeOperationClose, event.Operation)
+	assert.NoError(t, event.Err)
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+	_, err = reader.Peek(1)
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestDrainWaitGroupDoesNotReportReloadFailureBeforeRetiringCurrent(t *testing.T) {
+	events := make(chan DrainEvent, 1)
+	ms := New()
+	done := runMultiServer(t, ms,
+		withHTTPHandler(t, "plain", "plain", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+	)
+	defer closeMultiServer(t, ms, done)
+	_, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	ms.mu.Lock()
+	require.NoError(t, ms.servers["plain"].rawListener.Close())
+	ms.mu.Unlock()
+
+	plan, err := ms.Plan(
+		WithBuilder("plain", "plain", khttp.WithConfigModifiers(
+			khttp.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})),
+			khttp.WithHTTPAddr("127.0.0.1:0"),
+		)),
+	)
+	require.NoError(t, err)
+	drains := NewDrainWaitGroup(OnDrain(func(event DrainEvent) { events <- event }))
+	err = plan.Apply(WithDrainWaitGroup(drains))
+	require.Error(t, err)
+	drains.Wait()
+
+	select {
+	case event := <-events:
+		require.Failf(t, "unexpected drain event", "%+v", event)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestDrainTimeoutForceClosesAndReportsError(t *testing.T) {
+	oldTimeout := shutdownTimeout
+	shutdownTimeout = 50 * time.Millisecond
+	defer func() { shutdownTimeout = oldTimeout }()
+
+	handlerStarted := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	var startedOnce sync.Once
+	events := make(chan DrainEvent, 1)
+
+	ms := New()
+	done := runMultiServer(t, ms,
+		withHTTPHandler(t, "plain", "plain", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			startedOnce.Do(func() { close(handlerStarted) })
+			<-releaseHandler
+		})),
+	)
+	defer closeMultiServer(t, ms, done)
+	addr, ok := waitAddr(t, ms, "plain")
+	require.True(t, ok, "plain listener not found")
+
+	clientDone := make(chan error, 1)
+	go func() {
+		resp, err := http.Get("http://" + addr)
+		if resp != nil {
+			_, copyErr := io.Copy(io.Discard, resp.Body)
+			closeErr := resp.Body.Close()
+			err = errors.Join(err, copyErr, closeErr)
+		}
+		clientDone <- err
+	}()
+
+	select {
+	case <-handlerStarted:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for handler")
+	}
+
+	plan, err := ms.Plan()
+	require.NoError(t, err)
+	drains := NewDrainWaitGroup(OnDrain(func(event DrainEvent) { events <- event }))
+	require.NoError(t, plan.Apply(WithDrainWaitGroup(drains)))
+	drains.Wait()
+
+	event := waitDrainEvent(t, events)
+	assert.Equal(t, ChangeOperationClose, event.Operation)
+	assert.ErrorIs(t, event.Err, context.DeadlineExceeded)
+
+	select {
+	case err := <-clientDone:
+		require.Error(t, err, "client connection should be force-closed before handler releases")
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for client connection to close")
+	}
+	close(releaseHandler)
+}
+
 func TestPlanChangesReportsOpenAndCloseForKeyChanges(t *testing.T) {
 	ms := New()
 	done := runMultiServer(t, ms,
@@ -743,6 +1026,28 @@ func waitBody(t *testing.T, url, want string) {
 	require.Eventually(t, func() bool {
 		return getBody(t, url) == want
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func waitDrainEvent(t *testing.T, events <-chan DrainEvent) DrainEvent {
+	t.Helper()
+	select {
+	case event := <-events:
+		return event
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "timed out waiting for drain event")
+		return DrainEvent{}
+	}
+}
+
+func withHTTPHandler(t *testing.T, name, listenerKey string, handler http.Handler) Modifier {
+	t.Helper()
+	cfg, err := khttp.NewConfig(
+		khttp.WithHandler(handler),
+		khttp.WithHTTPAddr("127.0.0.1:0"),
+		khttp.WithHTTPSAddr(""),
+	)
+	require.NoError(t, err)
+	return WithConfig(name, listenerKey, cfg)
 }
 
 func freeAddr(t *testing.T) string {

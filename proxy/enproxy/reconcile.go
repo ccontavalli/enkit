@@ -10,10 +10,10 @@ import (
 )
 
 type desiredState struct {
-	Warnings Warnings
-	Domains  []string
-	Modules  []desiredModule
-	Routes   []desiredRoute
+	Warnings    Warnings
+	Domains     []string
+	Modules     []desiredModule
+	RouteTables []desiredRouteTable
 }
 
 // desiredModule is the module-level state requested by one config load.
@@ -125,6 +125,12 @@ type desiredRoute struct {
 	Index    int
 }
 
+type desiredRouteTable struct {
+	Name   string
+	Legacy bool
+	Routes []desiredRoute
+}
+
 // moduleTarget is the target-level configuration passed from moduleKind.Build
 // to modulePlan.Map.
 //
@@ -229,10 +235,10 @@ func compileDesiredState(builder *httpp.Proxy, ep *Enproxy, config Config, patte
 	domains := append([]string{}, config.Domains...)
 
 	state := &desiredState{
-		Warnings: warnings,
-		Domains:  domains,
-		Modules:  []desiredModule{},
-		Routes:   []desiredRoute{},
+		Warnings:    warnings,
+		Domains:     domains,
+		Modules:     []desiredModule{},
+		RouteTables: []desiredRouteTable{},
 	}
 
 	build := moduleBuild{
@@ -244,13 +250,24 @@ func compileDesiredState(builder *httpp.Proxy, ep *Enproxy, config Config, patte
 		state:       state,
 		seenModules: map[string]string{},
 	}
-	for ix, mapping := range config.Mapping {
-		kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
-		if err != nil {
-			return nil, fmt.Errorf("error in mapping entry %d - %w", ix, err)
-		}
-		if err := kind.Build(&build, ix, mapping); err != nil {
-			return nil, err
+	for _, mux := range effectiveMuxes(config) {
+		state.RouteTables = append(state.RouteTables, desiredRouteTable{
+			Name:   mux.Name,
+			Legacy: mux.Legacy,
+			Routes: []desiredRoute{},
+		})
+		build.routeTable = &state.RouteTables[len(state.RouteTables)-1]
+		for ix, mapping := range mux.Mapping {
+			kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
+			if err != nil {
+				return nil, fmt.Errorf("error in %s - %w", muxMappingLabel(mux, ix), err)
+			}
+			if err := kind.Build(&build, ix, mapping); err != nil {
+				if mux.Legacy {
+					return nil, err
+				}
+				return nil, fmt.Errorf("mux %q: %w", mux.Name, err)
+			}
 		}
 	}
 
