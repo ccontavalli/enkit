@@ -7,10 +7,18 @@
 // - WithMaxOpenConns, WithMaxIdleConns configure connection pool limits.
 //
 // Defaults: journal_mode=WAL, synchronous=NORMAL, busy_timeout=5000ms.
+//
+// If the DSN contains modernc.org/sqlite _pragma parameters, the driver applies
+// those first. Enkit then applies its configured PRAGMA defaults/options, so
+// enkit settings override overlapping DSN pragmas. Set numeric PRAGMA options to
+// 0, and string PRAGMA options to "", to skip the enkit setting and let the DSN
+// value stand.
 package sqlite
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,7 +28,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/multierror"
-	_ "modernc.org/sqlite"
+	modernsqlite "modernc.org/sqlite"
 )
 
 const schema = `
@@ -55,21 +63,27 @@ type Modifier func(*options) error
 type Flags struct {
 	// Path specifies a filesystem path to the SQLite database.
 	Path string
-	// JournalMode configures PRAGMA journal_mode (for example, WAL).
+	// JournalMode configures PRAGMA journal_mode (for example, WAL). Empty skips
+	// the enkit setting, allowing a DSN _pragma value to stand.
 	JournalMode string
-	// Synchronous configures PRAGMA synchronous (for example, NORMAL).
+	// Synchronous configures PRAGMA synchronous (for example, NORMAL). Empty
+	// skips the enkit setting, allowing a DSN _pragma value to stand.
 	Synchronous string
-	// BusyTimeoutMs configures PRAGMA busy_timeout in milliseconds.
+	// BusyTimeoutMs configures PRAGMA busy_timeout in milliseconds. Zero skips
+	// the enkit setting, allowing a DSN _pragma value to stand.
 	BusyTimeoutMs int
 	// MaxOpenConns configures the database/sql connection pool limit.
 	MaxOpenConns int
 	// MaxIdleConns configures the database/sql idle connection pool size.
 	MaxIdleConns int
-	// CacheSize configures PRAGMA cache_size (pages; negative means KiB).
+	// CacheSize configures PRAGMA cache_size (pages; negative means KiB). Zero
+	// skips the enkit setting, allowing a DSN _pragma value to stand.
 	CacheSize int
-	// MmapSize configures PRAGMA mmap_size in bytes.
+	// MmapSize configures PRAGMA mmap_size in bytes. Zero skips the enkit
+	// setting, allowing a DSN _pragma value to stand.
 	MmapSize int
-	// TempStore configures PRAGMA temp_store (DEFAULT, FILE, MEMORY).
+	// TempStore configures PRAGMA temp_store (DEFAULT, FILE, MEMORY). Empty
+	// skips the enkit setting, allowing a DSN _pragma value to stand.
 	TempStore string
 }
 
@@ -90,14 +104,14 @@ func DefaultFlags() *Flags {
 // Register registers the sqlite flags with the provided FlagSet.
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.StringVar(&f.Path, prefix+"config-store-sqlite-path", f.Path, "Custom path for SQLite config backend (optional, defaults to user config dir)")
-	set.StringVar(&f.JournalMode, prefix+"config-store-sqlite-journal-mode", f.JournalMode, "SQLite journal mode (for example, WAL)")
-	set.StringVar(&f.Synchronous, prefix+"config-store-sqlite-synchronous", f.Synchronous, "SQLite synchronous mode (for example, NORMAL)")
-	set.IntVar(&f.BusyTimeoutMs, prefix+"config-store-sqlite-busy-timeout-ms", f.BusyTimeoutMs, "SQLite busy timeout in milliseconds")
+	set.StringVar(&f.JournalMode, prefix+"config-store-sqlite-journal-mode", f.JournalMode, "SQLite journal mode (for example, WAL); overrides DSN _pragma, set empty to leave DSN/default driver behavior unchanged")
+	set.StringVar(&f.Synchronous, prefix+"config-store-sqlite-synchronous", f.Synchronous, "SQLite synchronous mode (for example, NORMAL); overrides DSN _pragma, set empty to leave DSN/default driver behavior unchanged")
+	set.IntVar(&f.BusyTimeoutMs, prefix+"config-store-sqlite-busy-timeout-ms", f.BusyTimeoutMs, "SQLite busy timeout in milliseconds; overrides DSN _pragma, set 0 to leave DSN/default driver behavior unchanged")
 	set.IntVar(&f.MaxOpenConns, prefix+"config-store-sqlite-max-open-conns", f.MaxOpenConns, "SQLite max open connections (database/sql)")
 	set.IntVar(&f.MaxIdleConns, prefix+"config-store-sqlite-max-idle-conns", f.MaxIdleConns, "SQLite max idle connections (database/sql)")
-	set.IntVar(&f.CacheSize, prefix+"config-store-sqlite-cache-size", f.CacheSize, "SQLite cache_size pragma (pages; negative means KiB)")
-	set.IntVar(&f.MmapSize, prefix+"config-store-sqlite-mmap-size", f.MmapSize, "SQLite mmap_size pragma in bytes")
-	set.StringVar(&f.TempStore, prefix+"config-store-sqlite-temp-store", f.TempStore, "SQLite temp_store pragma (DEFAULT, FILE, MEMORY)")
+	set.IntVar(&f.CacheSize, prefix+"config-store-sqlite-cache-size", f.CacheSize, "SQLite cache_size pragma (pages; negative means KiB); overrides DSN _pragma, set 0 to leave DSN/default driver behavior unchanged")
+	set.IntVar(&f.MmapSize, prefix+"config-store-sqlite-mmap-size", f.MmapSize, "SQLite mmap_size pragma in bytes; overrides DSN _pragma, set 0 to leave DSN/default driver behavior unchanged")
+	set.StringVar(&f.TempStore, prefix+"config-store-sqlite-temp-store", f.TempStore, "SQLite temp_store pragma (DEFAULT, FILE, MEMORY); overrides DSN _pragma, set empty to leave DSN/default driver behavior unchanged")
 	return f
 }
 
@@ -122,7 +136,10 @@ func FromFlags(flags *Flags) Modifier {
 	}
 }
 
-// WithDSN specifies the SQLite data source name.
+// WithDSN specifies the SQLite data source name. DSN _pragma parameters are
+// applied by modernc.org/sqlite before enkit applies configured PRAGMA
+// defaults/options; set overlapping enkit PRAGMA options to zero or empty to let
+// DSN values stand.
 func WithDSN(dsn string) Modifier {
 	return func(o *options) error {
 		o.dsn = dsn
@@ -460,10 +477,7 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 		return nil, fmt.Errorf("sqlite dsn is required")
 	}
 
-	db, err := sql.Open("sqlite", opts.dsn)
-	if err != nil {
-		return nil, err
-	}
+	db := sql.OpenDB(newSQLiteConnector(opts))
 	if opts.maxOpenConns > 0 {
 		db.SetMaxOpenConns(opts.maxOpenConns)
 	}
@@ -476,41 +490,88 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if opts.synchronous != "" {
-		if _, err := db.Exec("PRAGMA synchronous=" + opts.synchronous + ";"); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
-	if opts.busyTimeout > 0 {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA busy_timeout=%d;", opts.busyTimeout)); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
-	if opts.cacheSize != 0 {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA cache_size=%d;", opts.cacheSize)); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
-	if opts.mmapSize > 0 {
-		if _, err := db.Exec(fmt.Sprintf("PRAGMA mmap_size=%d;", opts.mmapSize)); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
-	if opts.tempStore != "" {
-		if _, err := db.Exec("PRAGMA temp_store=" + opts.tempStore + ";"); err != nil {
-			db.Close()
-			return nil, err
-		}
-	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+type sqliteConnector struct {
+	driver *modernsqlite.Driver
+	dsn    string
+}
+
+func newSQLiteConnector(opts options) *sqliteConnector {
+	sqliteDriver := &modernsqlite.Driver{}
+	pragmas := sqliteConnectionPragmas{
+		busyTimeout: opts.busyTimeout,
+		synchronous: opts.synchronous,
+		cacheSize:   opts.cacheSize,
+		mmapSize:    opts.mmapSize,
+		tempStore:   opts.tempStore,
+	}
+	if pragmas.enabled() {
+		sqliteDriver.RegisterConnectionHook(func(conn modernsqlite.ExecQuerierContext, dsn string) error {
+			_ = dsn
+			return pragmas.apply(conn)
+		})
+	}
+	return &sqliteConnector{
+		driver: sqliteDriver,
+		dsn:    opts.dsn,
+	}
+}
+
+type sqliteConnectionPragmas struct {
+	busyTimeout int
+	synchronous string
+	cacheSize   int
+	mmapSize    int
+	tempStore   string
+}
+
+func (p sqliteConnectionPragmas) enabled() bool {
+	return p.busyTimeout > 0 || p.synchronous != "" || p.cacheSize != 0 || p.mmapSize > 0 || p.tempStore != ""
+}
+
+func (p sqliteConnectionPragmas) apply(conn modernsqlite.ExecQuerierContext) error {
+	ctx := context.Background()
+	if p.busyTimeout > 0 {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d;", p.busyTimeout), nil); err != nil {
+			return err
+		}
+	}
+	if p.synchronous != "" {
+		if _, err := conn.ExecContext(ctx, "PRAGMA synchronous="+p.synchronous+";", nil); err != nil {
+			return err
+		}
+	}
+	if p.cacheSize != 0 {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA cache_size=%d;", p.cacheSize), nil); err != nil {
+			return err
+		}
+	}
+	if p.mmapSize > 0 {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA mmap_size=%d;", p.mmapSize), nil); err != nil {
+			return err
+		}
+	}
+	if p.tempStore != "" {
+		if _, err := conn.ExecContext(ctx, "PRAGMA temp_store="+p.tempStore+";", nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *sqliteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	_ = ctx
+	return c.driver.Open(c.dsn)
+}
+
+func (c *sqliteConnector) Driver() driver.Driver {
+	return c.driver
 }
 
 func newLoader(db *sql.DB, scope string) (*Loader, error) {
