@@ -251,16 +251,28 @@ func (as *AssetStats) add(ptr *uint64, value int) {
 	(*ptr) += uint64(value)
 }
 func (as *AssetStats) AddJsCompressed(size int) {
+	if as == nil {
+		return
+	}
 	as.add(&as.JsCompressed, size)
 }
 func (as *AssetStats) AddJsTotal(size int) {
+	if as == nil {
+		return
+	}
 	as.add(&as.JsTotal, size)
 }
 
 func (as *AssetStats) AddTotal(size int) {
+	if as == nil {
+		return
+	}
 	as.add(&as.Total, size)
 }
 func (as *AssetStats) AddCompressed(size int) {
+	if as == nil {
+		return
+	}
 	as.add(&as.Compressed, size)
 }
 
@@ -350,10 +362,11 @@ func assetPrimaryPath(res AssetResource) string {
 	return primary
 }
 
-// RegisterAssets goes oever each asset supplied, creates an http handler, and registers it with AssetMapper.
+// RegisterAssets goes over each asset supplied, creates an http handler, and registers it with AssetMapper.
 //
 // assets is a dict generated via a go_embed_data target, basically a map between a path and byte array
 // with the content of the file.
+// stats is optional; pass nil if asset statistics are not needed.
 // base is a string determining the top level directory containing the assets, can be empty.
 // mapper is a function in charge of mapping the asset and detected handler with the mux.
 //
