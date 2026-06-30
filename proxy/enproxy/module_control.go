@@ -241,25 +241,18 @@ func newControlGRPCWebHandler(ep *Enproxy) (http.Handler, error) {
 
 func newControlUIHandler(basePath, grpcBasePath string) (http.Handler, error) {
 	data := controlassets.Data()
-	index := data["index.html"]
-	delete(data, "index.html")
-
-	mux := http.NewServeMux()
-	stats := kassets.AssetStats{}
-	kassets.RegisterAssets(&stats, data, "", kassets.BasicMapper(kassets.MuxMapper(mux)))
-
 	bootstrap, _ := json.Marshal(map[string]string{
 		"basePath":     basePath,
 		"grpcBasePath": strings.TrimSuffix(grpcBasePath, "/"),
 	})
 	placeholder := []byte("%ENPROXY_CONTROL_BOOTSTRAP%")
+	index := data["index.html"]
 	if !bytes.Contains(index, placeholder) {
 		return nil, fmt.Errorf("control UI index.html is missing bootstrap placeholder")
 	}
-	page := bytes.Replace(index, placeholder, bootstrap, 1)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(page)
-	})
+	data["index.html"] = bytes.Replace(index, placeholder, bootstrap, 1)
+
+	mux := http.NewServeMux()
+	kassets.RegisterAssets(nil, data, "", kassets.BasicMapper(kassets.MuxMapper(mux)))
 	return mux, nil
 }

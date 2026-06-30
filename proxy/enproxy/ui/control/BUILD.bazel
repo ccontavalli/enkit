@@ -1,6 +1,7 @@
 load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@rules_go//go:def.bzl", "go_library")
+load("//bazel/esbuild_assets:defs.bzl", "esbuild_html_template")
 
 # gazelle:exclude assets.go
 
@@ -39,6 +40,11 @@ ts_project(
 esbuild(
     name = "control_ui",
     srcs = [":control_ts"],
+    config = {
+        "assetNames": "assets/[name]-[hash]",
+        "chunkNames": "chunks/[name]-[hash]",
+        "entryNames": "[name]-[hash]",
+    },
     entry_point = "control_ts/control_main.js",
     metafile = True,
     minify = True,
@@ -47,12 +53,26 @@ esbuild(
     tsconfig = "//:tsconfig",
 )
 
+esbuild_html_template(
+    name = "index_generated",
+    out = "index.html",
+    metafile = ":control_ui",
+    template = "index.template.html",
+)
+
+sh_test(
+    name = "index_generated_test",
+    srcs = ["index_generated_test.sh"],
+    args = ["$(location :index_generated)"],
+    data = [":index_generated"],
+)
+
 go_library(
     name = "assets",
     srcs = ["assets.go"],
     embedsrcs = [
         ":control_ui",
-        "index.html",
+        ":index_generated",
     ],
     importpath = "github.com/ccontavalli/enkit/proxy/enproxy/ui/control",
     visibility = ["//visibility:public"],
