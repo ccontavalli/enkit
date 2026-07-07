@@ -35,9 +35,14 @@ go_library(
 
 go_test(
     name = "oauth_test",
-    srcs = ["factory_test.go"],
+    srcs = [
+        "factory_test.go",
+        "handlers_test.go",
+    ],
     embed = [":oauth"],
     deps = [
+        "//lib/khttp/kassets",
+        "//lib/khttp/kcookie",
         "//lib/srand",
         "//lib/token",
         "@com_github_stretchr_testify//assert",

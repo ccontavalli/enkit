@@ -18,11 +18,15 @@ package kassets
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
 	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,48 +35,275 @@ import (
 	"github.com/dustin/go-humanize"
 )
 
+const (
+	DefaultNoCacheControl   = "no-cache, max-age=0"
+	DefaultLongCacheControl = "public, max-age=21600"
+)
+
+// CacheControlMaxAge returns a Cache-Control value for the supplied duration.
+func CacheControlMaxAge(duration time.Duration) string {
+	if duration <= 0 {
+		return DefaultNoCacheControl
+	}
+	seconds := duration / time.Second
+	if duration%time.Second != 0 {
+		seconds++
+	}
+	return "public, max-age=" + strconv.FormatInt(int64(seconds), 10)
+}
+
 // AcceptsEncoding returns true if the "Accept-Encoding" header supplied in the
 // accepts parameter supports the encoding specified in the encoding parameter.
 //
-// The answer is believed to be RFC compliant, but the header parsing in this
-// function is not complete: it does the bare minimum necessary to determine if
-// the encoding is accepted, or not.
+// Parsing here is incomplete and purposedly naive. The idea is to return true
+// when the format is explicitly supported (eg, a widlcard statement by the browser
+// is not sufficient), and there's no confusion around priorities.
 //
-// If accepted, true is returned. false otherwise.
+// This can result in returning false when the encoding is actually accepted.
+// This is generally considered conservative and safe when talking about
+// gzip or compression related encodings, and sane browsers.
 func AcceptsEncoding(accepts, encoding string) bool {
 	index := strings.Index(accepts, encoding)
 	if index < 0 {
 		return false
 	}
-
-	left := accepts[index+len(encoding):]
-	if !strings.HasPrefix(left, ";q=0") {
+	left := strings.TrimLeft(accepts[index+len(encoding):], " \t")
+	if !strings.HasPrefix(left, ";") {
 		return true
 	}
-	left = left[len(";q=0"):]
-	for i := 0; ; i++ {
-		if i >= len(left) {
-			return true
-		}
-		if left[i] == '.' {
-			continue
-		}
+	left = strings.TrimLeft(left[1:], " \t")
+	return !strings.HasPrefix(left, "q=0")
+}
 
-		if left[i] < '0' && left[i] > '9' {
-			return true
+// Option configures RegisterAssets.
+type Option func(*Options)
+
+// Options stores the decorator pipeline used by RegisterAssets.
+type Options struct {
+	AssetDecorators []AssetDecorator
+	RouteDecorators []RouteDecorator
+}
+
+// AssetDecorator mutates an asset once after its identity bytes are prepared.
+type AssetDecorator func(*Asset)
+
+// RouteDecorator mutates one final serving route before registration finishes.
+type RouteDecorator func(*AssetRoute)
+
+// CachePolicy describes how cache headers should be selected for a route.
+type CachePolicy uint8
+
+const (
+	CacheNotStated CachePolicy = iota
+	CacheNoCache
+	CacheLongCache
+)
+
+type routeOptions uint
+
+const (
+	routeSynthesized routeOptions = 1 << iota
+	routeCacheControlSet
+	routeCachePolicyShift = iota
+	routeCachePolicyMask  = routeOptions(3) << routeCachePolicyShift
+)
+
+// AssetVariant is one alternate wire representation of an asset.
+type AssetVariant struct {
+	Encoding string
+	Data     []byte
+	ETag     string
+}
+
+// Asset represents one source asset after startup-time preparation.
+type Asset struct {
+	Name string
+	Mime string
+
+	Data []byte
+	Hash string
+	ETag string
+
+	Variants []AssetVariant
+}
+
+type Wrapper func(khttp.FuncHandler) khttp.FuncHandler
+
+// AssetRoute represents one final registered route for a prepared asset.
+type AssetRoute struct {
+	Path    string
+	Headers http.Header
+	Asset   *Asset
+
+	Register khttp.RegisterFunc
+	Wrapper  Wrapper
+
+	options routeOptions
+}
+
+// Synthesized returns true if this route was generated from another asset path.
+func (route *AssetRoute) Synthesized() bool {
+	return route.options&routeSynthesized != 0
+}
+
+// SetSynthesized marks whether this route was generated from another asset path.
+func (route *AssetRoute) SetSynthesized(synthesized bool) {
+	if synthesized {
+		route.options |= routeSynthesized
+		return
+	}
+	route.options &^= routeSynthesized
+}
+
+// CachePolicy returns the cache policy explicitly selected for this route.
+func (route *AssetRoute) CachePolicy() CachePolicy {
+	return CachePolicy((route.options & routeCachePolicyMask) >> routeCachePolicyShift)
+}
+
+// SetCachePolicy selects the cache policy for this route.
+func (route *AssetRoute) SetCachePolicy(policy CachePolicy) {
+	route.options &^= routeCachePolicyMask
+	route.options |= routeOptions(policy) << routeCachePolicyShift
+}
+
+// Wrap adds a handler wrapper to this route.
+func (route *AssetRoute) Wrap(wrapper Wrapper) {
+	if route.Wrapper == nil {
+		route.Wrapper = wrapper
+		return
+	}
+	previous := route.Wrapper
+	route.Wrapper = func(handler khttp.FuncHandler) khttp.FuncHandler {
+		return previous(wrapper(handler))
+	}
+}
+
+// AddVariant adds an encoded representation using an ETag derived from the identity hash.
+func (asset *Asset) AddVariant(encoding string, data []byte) {
+	hash := sha256.New()
+	hash.Write([]byte(asset.Hash))
+	hash.Write([]byte{0})
+	hash.Write([]byte(encoding))
+	asset.Variants = append(asset.Variants, AssetVariant{
+		Encoding: encoding,
+		Data:     data,
+		ETag:     `W/"` + hex.EncodeToString(hash.Sum(nil)) + `"`,
+	})
+}
+
+// WithAssetDecorators appends startup-time asset decorators.
+func WithAssetDecorators(decorators ...AssetDecorator) Option {
+	return func(opts *Options) {
+		opts.AssetDecorators = append(opts.AssetDecorators, decorators...)
+	}
+}
+
+// WithRouteDecorators appends final-route decorators.
+func WithRouteDecorators(decorators ...RouteDecorator) Option {
+	return func(opts *Options) {
+		opts.RouteDecorators = append(opts.RouteDecorators, decorators...)
+	}
+}
+
+// ClearAssetDecorators removes all startup-time asset decorators.
+func ClearAssetDecorators() Option {
+	return func(opts *Options) {
+		opts.AssetDecorators = nil
+	}
+}
+
+// ClearRouteDecorators removes all final-route decorators.
+func ClearRouteDecorators() Option {
+	return func(opts *Options) {
+		opts.RouteDecorators = nil
+	}
+}
+
+// ClearDecorators removes all asset and route decorators.
+func ClearDecorators() Option {
+	return func(opts *Options) {
+		opts.AssetDecorators = nil
+		opts.RouteDecorators = nil
+	}
+}
+
+// GzipVariant adds a gzip representation when compression saves enough bytes.
+func GzipVariant() AssetDecorator {
+	return func(asset *Asset) {
+		compressed := &bytes.Buffer{}
+		writer := gzip.NewWriter(compressed)
+		_, _ = writer.Write(asset.Data)
+		_ = writer.Close()
+		if float32(compressed.Len()) >= float32(len(asset.Data))*0.98 {
+			return
 		}
-		if left[i] != '0' {
-			break
+		asset.AddVariant("gzip", compressed.Bytes())
+	}
+}
+
+// FixedCacheControl sets the same Cache-Control value on every route.
+func FixedCacheControl(value string) RouteDecorator {
+	return func(route *AssetRoute) {
+		if value == "" {
+			route.Headers.Del("Cache-Control")
+			route.options |= routeCacheControlSet
+			return
+		}
+		route.Headers.Set("Cache-Control", value)
+		route.options |= routeCacheControlSet
+	}
+}
+
+// NoCacheControl removes Cache-Control from every route.
+func NoCacheControl() RouteDecorator {
+	return FixedCacheControl("")
+}
+
+// CacheControlFunc computes Cache-Control per route.
+func CacheControlFunc(fn func(*AssetRoute) string) RouteDecorator {
+	return func(route *AssetRoute) {
+		FixedCacheControl(fn(route))(route)
+	}
+}
+
+// DefaultCachePolicy returns the cache policy for routes that did not state one.
+func DefaultCachePolicy(route *AssetRoute) CachePolicy {
+	if route.Synthesized() {
+		return CacheNoCache
+	}
+	return CacheLongCache
+}
+
+// DefaultCacheControl applies the default Cache-Control values based on route cache policy.
+func DefaultCacheControl() RouteDecorator {
+	return CacheControl(DefaultNoCacheControl, DefaultLongCacheControl)
+}
+
+// CacheControl applies Cache-Control values based on route cache policy.
+func CacheControl(noCache, longCache string) RouteDecorator {
+	return func(route *AssetRoute) {
+		if route.options&routeCacheControlSet != 0 {
+			return
+		}
+		policy := route.CachePolicy()
+		if policy == CacheNotStated {
+			policy = DefaultCachePolicy(route)
+		}
+		switch policy {
+		case CacheNoCache:
+			FixedCacheControl(noCache)(route)
+		case CacheLongCache:
+			FixedCacheControl(longCache)(route)
 		}
 	}
-	return false
 }
 
 // AssetMapper is a function capable of taking a file name as found in the
 // assets (original), the desired name or path to be used on the web server
-// (name) together with a handler to be associated with it.
+// (name), and returning the routes to register.
 //
-// It returns the actual set of paths programmed in the web server.
+// Mappers may mark returned routes as synthesized when they generate friendly
+// paths from the original asset path.
 //
 // AssetMappers are designed to be chained together: imagine that a file,
 // index.html is to be served in the web server.
@@ -88,13 +319,15 @@ func AcceptsEncoding(accepts, encoding string) bool {
 // It would then return all the names generated by concatenating the names
 // returned by each child AssetMapper, which may in turn mangle, change, drop
 // or add additional names.
-type AssetMapper func(original, name string, handler khttp.FuncHandler) []string
+type AssetMapper func(original, name string) []AssetRoute
 
 // RegisterMapper returns an AssetMapper that registers handlers using a function.
 func RegisterMapper(register khttp.RegisterFunc) AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
-		register(name, handler)
-		return []string{name}
+	return func(original, name string) []AssetRoute {
+		return []AssetRoute{{
+			Path:     name,
+			Register: register,
+		}}
 	}
 }
 
@@ -102,8 +335,6 @@ func RegisterMapper(register khttp.RegisterFunc) AssetMapper {
 func MuxMapper(mux *http.ServeMux) AssetMapper {
 	return RegisterMapper(mux.HandleFunc)
 }
-
-type Wrapper func(khttp.FuncHandler) khttp.FuncHandler
 
 // WrapMapper will wrap the computed handler with a handler of your choice.
 //
@@ -113,8 +344,12 @@ type Wrapper func(khttp.FuncHandler) khttp.FuncHandler
 // The function you provide (Wrapper) will be invoked and expected to return
 // a new handler replacing the originally computed one.
 func WrapMapper(wrap Wrapper, mapper AssetMapper) AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
-		return mapper(original, name, wrap(handler))
+	return func(original, name string) []AssetRoute {
+		routes := mapper(original, name)
+		for i := range routes {
+			routes[i].Wrap(wrap)
+		}
+		return routes
 	}
 }
 
@@ -134,21 +369,24 @@ func WrapMapper(wrap Wrapper, mapper AssetMapper) AssetMapper {
 // If neither a match nor a default match can be found, the URL is
 // EXCLUDED from further processing - no other AssetMapper is applied.
 func MapWrapper(mapping map[string]Wrapper, child AssetMapper) AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
+	return func(original, name string) []AssetRoute {
 		wrapper, found := mapping[original]
 		if !found {
 			wrapper, found = mapping[""]
 
 			if !found {
-				return []string{}
+				return []AssetRoute{}
 			}
 		}
 
-		if wrapper != nil {
-			handler = wrapper(handler)
+		routes := child(original, name)
+		if wrapper == nil {
+			return routes
 		}
-
-		return child(original, name, handler)
+		for i := range routes {
+			routes[i].Wrap(wrapper)
+		}
+		return routes
 	}
 }
 
@@ -156,46 +394,62 @@ func MapWrapper(mapping map[string]Wrapper, child AssetMapper) AssetMapper {
 //
 // Specifically:
 // - leaves favicon.ico alone.
-// - removes the .html extension.
-// - maps index.html files to /.
+// - removes .html and .htm extensions.
+// - maps index HTML files to /.
 func BasicMapper(mapper AssetMapper) AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
+	return func(original, name string) []AssetRoute {
 		if name == "/favicon.ico" {
-			return mapper(original, name, handler)
+			return mapper(original, name)
 		}
 
-		ext := filepath.Ext(name)
-		if ext == ".html" {
-			name = strings.TrimSuffix(name, ext)
-			res := mapper(original, name, handler)
-			if strings.HasSuffix(name, "/index") {
-				target := strings.TrimSuffix(name, "index")
-				res = append(res, mapper(original, target, handler)...)
+		ext := path.Ext(name)
+		if ext == ".html" || ext == ".htm" {
+			mapped := strings.TrimSuffix(name, ext)
+			routes := mapper(original, mapped)
+			for i := range routes {
+				routes[i].SetSynthesized(true)
 			}
-			return res
+
+			base := path.Base(name)
+			stem := strings.TrimSuffix(base, ext)
+			if stem == "index" {
+				target := strings.TrimSuffix(name, base)
+				indexRoutes := mapper(original, target)
+				for i := range indexRoutes {
+					indexRoutes[i].SetSynthesized(true)
+				}
+				routes = append(routes, indexRoutes...)
+			}
+			return routes
 		}
 
-		return mapper(original, name, handler)
+		return mapper(original, name)
 	}
 }
 
 // PrefixMapper returns an AssetMapper that always prepends a prefix.
 func PrefixMapper(prefix string, mapper AssetMapper) AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
+	return func(original, name string) []AssetRoute {
 		hasTrailing := strings.HasSuffix(name, "/")
 		joined := path.Join(prefix, name)
 		if hasTrailing && !strings.HasSuffix(joined, "/") {
 			joined += "/"
 		}
-		return mapper(original, joined, handler)
+		return mapper(original, joined)
 	}
 }
 
 // StripExtensionMapper returns an AssetMapper to strip all extensions.
 func StripExtensionMapper(mapper AssetMapper) AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
-		name = strings.TrimSuffix(name, path.Ext(name))
-		return mapper(original, name, handler)
+	return func(original, name string) []AssetRoute {
+		ext := path.Ext(name)
+		routes := mapper(original, strings.TrimSuffix(name, ext))
+		if ext != "" {
+			for i := range routes {
+				routes[i].SetSynthesized(true)
+			}
+		}
+		return routes
 	}
 }
 
@@ -209,17 +463,27 @@ func DefaultMuxMapper(mux *http.ServeMux) AssetMapper {
 	return DefaultMapper(mux.HandleFunc)
 }
 
+// AssetVariantResource represents one encoded variant of an asset.
+type AssetVariantResource struct {
+	Encoding string
+	Size     int
+}
+
 // AssetResource represents an asset after beign pre-processed.
 type AssetResource struct {
 	Base string
 
-	Name string
-	Mime string
+	Name         string
+	Mime         string
+	Hash         string
+	ETag         string
+	CacheControl string
 
-	Size       int
-	Compressed int
+	Size int
 
-	Paths []string
+	Paths     []string
+	Encodings []string
+	Variants  []AssetVariantResource
 }
 
 // AssetStats represents asset statistics useful for debugging.
@@ -227,8 +491,11 @@ type AssetStats struct {
 	Skipped []AssetResource
 	Mapped  []AssetResource
 
-	Total, Compressed     uint64
-	JsTotal, JsCompressed uint64
+	Total   uint64
+	JsTotal uint64
+
+	VariantTotals   map[string]uint64
+	JsVariantTotals map[string]uint64
 }
 
 func (as *AssetStats) AddSkipped(res AssetResource) {
@@ -244,36 +511,33 @@ func (as *AssetStats) AddMapped(res AssetResource) {
 	as.Mapped = append(as.Mapped, res)
 }
 
-func (as *AssetStats) add(ptr *uint64, value int) {
+func (as *AssetStats) AddTotal(mime string, data []byte) {
 	if as == nil {
 		return
 	}
-	(*ptr) += uint64(value)
+	size := uint64(len(data))
+	as.Total += size
+	if !strings.Contains(mime, "javascript") {
+		return
+	}
+	as.JsTotal += size
 }
-func (as *AssetStats) AddJsCompressed(size int) {
-	if as == nil {
-		return
+func (as *AssetStats) addVariant(totals *map[string]uint64, encoding string, data []byte) {
+	if *totals == nil {
+		*totals = map[string]uint64{}
 	}
-	as.add(&as.JsCompressed, size)
-}
-func (as *AssetStats) AddJsTotal(size int) {
-	if as == nil {
-		return
-	}
-	as.add(&as.JsTotal, size)
+	(*totals)[encoding] += uint64(len(data))
 }
 
-func (as *AssetStats) AddTotal(size int) {
+func (as *AssetStats) AddVariant(mime, encoding string, data []byte) {
 	if as == nil {
 		return
 	}
-	as.add(&as.Total, size)
-}
-func (as *AssetStats) AddCompressed(size int) {
-	if as == nil {
+	as.addVariant(&as.VariantTotals, encoding, data)
+	if !strings.Contains(mime, "javascript") {
 		return
 	}
-	as.add(&as.Compressed, size)
+	as.addVariant(&as.JsVariantTotals, encoding, data)
 }
 
 // Log will log all statistics collected by an AssetStats object.
@@ -306,7 +570,14 @@ func (as AssetStats) Log(p logger.Printer) {
 			if res.Base != "" {
 				base = res.Base + ": "
 			}
-			p("  - %s (from %s%s) - %s - size %s (%s compressed)", primary, base, res.Name, res.Mime, humanize.Bytes(uint64(res.Size)), humanize.Bytes(uint64(res.Compressed)))
+			variants := ""
+			for _, variant := range res.Variants {
+				if variants == "" {
+					variants = " - variants"
+				}
+				variants += " " + variant.Encoding + " " + humanize.Bytes(uint64(variant.Size))
+			}
+			p("  - %s (from %s%s) - %s - size %s%s", primary, base, res.Name, res.Mime, humanize.Bytes(uint64(res.Size)), variants)
 			if len(res.Paths) > 0 {
 				paths := append([]string(nil), res.Paths...)
 				sort.Strings(paths)
@@ -337,16 +608,36 @@ func (as AssetStats) Log(p logger.Printer) {
 		}
 	}
 
-	gain := float64(0)
-	if as.Total > 0 {
-		gain = (100 * float64(as.Compressed)) / float64(as.Total)
+	p("-------------------------------")
+	p("Total: size %s", humanize.Bytes(as.Total))
+	for _, encoding := range sortedKeys(as.VariantTotals) {
+		size := as.VariantTotals[encoding]
+		gain := float64(0)
+		if as.Total > 0 {
+			gain = (100 * float64(size)) / float64(as.Total)
+		}
+		p("  %s variants: size %s (%0.2f%% of total)", encoding, humanize.Bytes(size), gain)
 	}
+	p("Javascript: size %s", humanize.Bytes(as.JsTotal))
+	for _, encoding := range sortedKeys(as.JsVariantTotals) {
+		size := as.JsVariantTotals[encoding]
+		gain := float64(0)
+		if as.JsTotal > 0 {
+			gain = (100 * float64(size)) / float64(as.JsTotal)
+		}
+		p("  %s javascript variants: size %s (%0.2f%% of javascript total)", encoding, humanize.Bytes(size), gain)
+	}
+	p("Mapped: %d, skipped %d", len(as.Mapped), len(as.Skipped))
+	p("-------------------------------")
+}
 
-	p("-------------------------------")
-	p("Total: size %s (compressed: %s)", humanize.Bytes(as.Total), humanize.Bytes(as.Compressed))
-	p("Javascript: size %s (compressed: %s)", humanize.Bytes(as.JsTotal), humanize.Bytes(as.JsCompressed))
-	p("Mapped: %d, skipped %d - compressed %0.2f%% of total", len(as.Mapped), len(as.Skipped), gain)
-	p("-------------------------------")
+func sortedKeys(values map[string]uint64) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func assetPrimaryPath(res AssetResource) string {
@@ -373,8 +664,20 @@ func assetPrimaryPath(res AssetResource) string {
 // Example:
 // if you set base to be "/data/", assets like "foo/bar/baz/data/test.html" will be mapped
 // as "test.html", all that's after "/data/". Files not containing "/data/" will be skipped.
-func RegisterAssets(stats *AssetStats, assets map[string][]byte, base string, mapper AssetMapper) {
+func RegisterAssets(stats *AssetStats, assets map[string][]byte, base string, mapper AssetMapper, options ...Option) {
 	now := time.Now()
+	opts := Options{
+		AssetDecorators: []AssetDecorator{
+			GzipVariant(),
+		},
+		RouteDecorators: []RouteDecorator{
+			DefaultCacheControl(),
+		},
+	}
+	for _, option := range options {
+		option(&opts)
+	}
+
 	for name, data := range assets {
 		if base != "" {
 			ix := strings.Index(name, base)
@@ -396,43 +699,98 @@ func RegisterAssets(stats *AssetStats, assets map[string][]byte, base string, ma
 			name = "/" + name
 		}
 
-		asset := data
 		mtype := mime.TypeByExtension(filepath.Ext(name))
 		if mtype == "" {
 			mtype = "text/plain"
 		}
-
-		compressed := &bytes.Buffer{}
-		writer := gzip.NewWriter(compressed)
-		writer.Write(asset)
-		writer.Close()
-		clen := len(compressed.Bytes())
-		if float32(clen) >= float32(len(asset))*0.98 {
-			compressed = nil
-			clen = len(asset)
+		asset := &Asset{
+			Name: name,
+			Mime: mtype,
+			Data: data,
+			Hash: assetHash(data),
+		}
+		asset.ETag = `"` + asset.Hash + `"`
+		for _, decorator := range opts.AssetDecorators {
+			decorator(asset)
 		}
 
-		stats.AddCompressed(clen)
-		stats.AddTotal(len(asset))
-		// text/javascript; charset=utf-8 is also valid.
-		if strings.HasPrefix(mtype, "text/javascript") {
-			stats.AddJsCompressed(clen)
-			stats.AddJsTotal(len(asset))
-		}
-
-		handler := func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", mtype)
-			w.Header().Set("Vary", "Accept-Encoding")
-
-			if compressed != nil && AcceptsEncoding(r.Header.Get("Accept-Encoding"), "gzip") {
-				w.Header().Set("Content-Encoding", "gzip")
-				http.ServeContent(w, r, "", now, bytes.NewReader(compressed.Bytes()))
-			} else {
-				http.ServeContent(w, r, "", now, bytes.NewReader(asset))
+		routes := mapper(name, name)
+		paths := make([]string, 0, len(routes))
+		assetCacheControl := ""
+		for i := range routes {
+			route := &routes[i]
+			route.Asset = asset
+			if route.Headers == nil {
+				route.Headers = http.Header{}
 			}
+			for _, decorator := range opts.RouteDecorators {
+				decorator(route)
+			}
+			if route.Headers.Get("Content-Type") == "" {
+				route.Headers.Set("Content-Type", asset.Mime)
+			}
+			route.Headers.Set("ETag", asset.ETag)
+			if len(asset.Variants) > 0 && !strings.Contains(route.Headers.Get("Vary"), "Accept-Encoding") {
+				route.Headers.Add("Vary", "Accept-Encoding")
+			}
+			if len(paths) == 0 {
+				assetCacheControl = route.Headers.Get("Cache-Control")
+			}
+
+			headers := route.Headers
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				maps.Copy(w.Header(), headers)
+
+				data := asset.Data
+				acceptEncoding := r.Header.Get("Accept-Encoding")
+				for i := range asset.Variants {
+					variant := &asset.Variants[i]
+					if AcceptsEncoding(acceptEncoding, variant.Encoding) {
+						data = variant.Data
+						w.Header().Set("Content-Encoding", variant.Encoding)
+						w.Header().Set("ETag", variant.ETag)
+						break
+					}
+				}
+				http.ServeContent(w, r, "", now, bytes.NewReader(data))
+			}
+			if route.Wrapper != nil {
+				handler = route.Wrapper(handler)
+			}
+			route.Register(route.Path, handler)
+			paths = append(paths, route.Path)
 		}
 
-		paths := mapper(name, name, handler)
-		stats.AddMapped(AssetResource{Base: base, Name: name, Size: len(asset), Compressed: clen, Mime: mtype, Paths: paths})
+		stats.AddTotal(asset.Mime, asset.Data)
+
+		encodings := make([]string, 0, len(asset.Variants))
+		variants := make([]AssetVariantResource, 0, len(asset.Variants))
+		for _, variant := range asset.Variants {
+			encodings = append(encodings, variant.Encoding)
+			res := AssetVariantResource{
+				Encoding: variant.Encoding,
+				Size:     len(variant.Data),
+			}
+			variants = append(variants, res)
+			stats.AddVariant(asset.Mime, variant.Encoding, variant.Data)
+		}
+
+		stats.AddMapped(AssetResource{
+			Base:         base,
+			Name:         asset.Name,
+			Mime:         asset.Mime,
+			Hash:         asset.Hash,
+			ETag:         asset.ETag,
+			CacheControl: assetCacheControl,
+			Size:         len(asset.Data),
+			Paths:        paths,
+			Encodings:    encodings,
+			Variants:     variants,
+		})
 	}
+}
+
+func assetHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }

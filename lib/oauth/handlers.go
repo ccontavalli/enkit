@@ -13,18 +13,31 @@ import (
 // Mapper configures all the URLs to redirect to / unless an authentication cookie is provided by the browser.
 // Further, it configures / to redirect and perform oauth authentication.
 func Mapper(a IAuthenticator, mapper kassets.AssetMapper, lm ...LoginModifier) kassets.AssetMapper {
-	return func(original, name string, handler khttp.FuncHandler) []string {
+	return func(original, name string) []kassets.AssetRoute {
+		routes := mapper(original, name)
 		ext := filepath.Ext(original)
+		var wrapper kassets.Wrapper
 		switch {
 		case name == "/favicon.ico":
-			return mapper(original, name, handler)
+			return routes
 		case name == "/":
-			return mapper(original, name, MakeAuthHandler(a, MakeLoginHandler(a, handler, lm...)))
+			wrapper = func(handler khttp.FuncHandler) khttp.FuncHandler {
+				return MakeAuthHandler(a, MakeLoginHandler(a, handler, lm...))
+			}
 		case ext == ".html":
-			return mapper(original, name, WithCredentialsOrRedirect(a, handler, "/"))
+			wrapper = func(handler khttp.FuncHandler) khttp.FuncHandler {
+				return WithCredentialsOrRedirect(a, handler, "/")
+			}
 		default:
-			return mapper(original, name, WithCredentialsOrError(a, handler))
+			wrapper = func(handler khttp.FuncHandler) khttp.FuncHandler {
+				return WithCredentialsOrError(a, handler)
+			}
 		}
+		for i := range routes {
+			routes[i].SetCachePolicy(kassets.CacheNoCache)
+			routes[i].Wrap(wrapper)
+		}
+		return routes
 	}
 }
 
