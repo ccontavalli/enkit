@@ -14,6 +14,14 @@ import (
 	"reflect"
 )
 
+// MultiOauth chains supplementary authenticators followed by one required
+// authenticator into a single login flow.
+//
+// Every authenticator in OptAuth runs in order. Their identities are collected
+// in AuthData.Identities, but they do not issue the final credential cookie.
+// RequiredAuth runs last, supplies AuthData.Creds, and owns the final cookie.
+// The OptAuth name is historical: the identities are supplementary to the final
+// credentials, but each configured authentication step is performed.
 type MultiOauth struct {
 	RequiredAuth   *Authenticator
 	OptAuth        []*Authenticator
@@ -21,12 +29,15 @@ type MultiOauth struct {
 	LoginModifiers []LoginModifier
 }
 
+// MultiOAuthState is the encrypted state carried between authenticators in a
+// MultiOauth flow. Extra contains the application state supplied at login.
 type MultiOAuthState struct {
 	CurrentFlow   int
 	OptIdentities []Identity
 	Extra         interface{}
 }
 
+// NewState wraps application state in a fresh MultiOauth flow state.
 func (mo *MultiOauth) NewState(Extra interface{}) *MultiOAuthState {
 	return &MultiOAuthState{
 		Extra: Extra,
@@ -49,7 +60,7 @@ func (mo *MultiOauth) decodeString(state string) (*MultiOAuthState, error) {
 	return nil, multierror.New(errs)
 }
 
-// decodeState will check if the state alignment is present. If it isnt it will return a
+// decodeState returns a new state for a fresh flow or decodes callback state.
 func (mo *MultiOauth) decodeState(r *http.Request) (*MultiOAuthState, error) {
 	query := r.URL.Query()
 	state := query.Get("state")
@@ -69,7 +80,14 @@ func (mo *MultiOauth) authenticator(state *MultiOAuthState) *Authenticator {
 	return mo.OptAuth[state.CurrentFlow]
 }
 
-func (mo *MultiOauth) PerformAuth(w http.ResponseWriter, r *http.Request, mods ...kcookie.Modifier) (AuthData, error) {
+// ExtractAuth validates the current callback without issuing the final
+// credential cookie.
+//
+// For a supplementary callback, ExtractAuth saves the identity in encrypted
+// flow state, redirects to the next authenticator, and returns empty AuthData
+// with a nil error. For the required callback, it returns terminal credentials,
+// the original application state, and all supplementary identities.
+func (mo *MultiOauth) ExtractAuth(w http.ResponseWriter, r *http.Request) (AuthData, error) {
 	flowState, err := mo.decodeState(r)
 	if err != nil {
 		return AuthData{}, err
@@ -81,11 +99,6 @@ func (mo *MultiOauth) PerformAuth(w http.ResponseWriter, r *http.Request, mods .
 	}
 	// This is the terminal condition.
 	if a == mo.RequiredAuth {
-		data, err := a.SetAuthCookie(data, w, mods...)
-		if err != nil {
-			return AuthData{}, err
-		}
-
 		data.Identities = flowState.OptIdentities
 		data.State = flowState.Extra
 		return data, nil
@@ -98,9 +111,24 @@ func (mo *MultiOauth) PerformAuth(w http.ResponseWriter, r *http.Request, mods .
 		log.Printf("ERROR - could not perform login - %s", err)
 		return AuthData{}, err
 	}
-	return data, nil
+	return AuthData{}, nil
 }
 
+// PerformAuth handles the current callback and issues the required
+// authenticator's credential cookie when the terminal step is reached. An
+// intermediate step returns empty AuthData with a nil error after redirecting to
+// the next authenticator.
+func (mo *MultiOauth) PerformAuth(w http.ResponseWriter, r *http.Request, mods ...kcookie.Modifier) (AuthData, error) {
+	data, err := mo.ExtractAuth(w, r)
+	if err != nil || data.Creds == nil {
+		return data, err
+	}
+	return mo.RequiredAuth.SetAuthCookie(data, w, mods...)
+}
+
+// PerformLogin starts or continues the MultiOauth flow at its current
+// authenticator. Target, application state, and login modifiers are propagated
+// through every step.
 func (mo *MultiOauth) PerformLogin(w http.ResponseWriter, r *http.Request, lm ...LoginModifier) error {
 	mo.LoginModifiers = lm
 	options := LoginModifiers(lm).Apply(&LoginOptions{})
@@ -118,6 +146,9 @@ func (mo *MultiOauth) PerformLogin(w http.ResponseWriter, r *http.Request, lm ..
 	return a.PerformLogin(w, r, lm...)
 }
 
+// GetCredentialsFromRequest validates the final credential cookie using the
+// required authenticator. Supplementary authenticators do not issue session
+// cookies.
 func (mo *MultiOauth) GetCredentialsFromRequest(r *http.Request) (*CredentialsCookie, string, error) {
 	return mo.RequiredAuth.GetCredentialsFromRequest(r)
 }
@@ -126,6 +157,9 @@ func init() {
 	gob.Register(MultiOAuthState{})
 }
 
+// NewMultiOAuth constructs a chained login that runs opts in order and required
+// last. The required authenticator supplies the final credentials and cookie;
+// identities from opts are returned as supplementary AuthData.Identities.
 func NewMultiOAuth(rng *rand.Rand, required *Authenticator, opts ...*Authenticator) *MultiOauth {
 	var encs []*token.TypeEncoder
 	for _, v := range opts {

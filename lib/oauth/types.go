@@ -18,7 +18,12 @@ var ErrorCannotAuthenticate = errors.New("Who are you? Sorry, you have no authen
 var ErrorStateUnsupported = errors.New("Incorrect API usage - the authentication method does not support propagating state")
 var ErrorNotAuthenticated = errors.New("No authentication information found")
 
-// An IAuthenticator is any object capable of performing authentication for a web server.
+// IAuthenticator starts login, handles authentication callbacks, and reads the
+// credential cookie used by a web server.
+//
+// PerformAuth may return a nil error with AuthData.Creds unset when a multi-step
+// flow has written an intermediate response and authentication is still in
+// progress. Callers must return without writing another response in that case.
 type IAuthenticator interface {
 	PerformLogin(w http.ResponseWriter, r *http.Request, lm ...LoginModifier) error
 	PerformAuth(w http.ResponseWriter, r *http.Request, mods ...kcookie.Modifier) (AuthData, error)
@@ -106,6 +111,14 @@ func (lm LoginModifiers) Apply(lo *LoginOptions) *LoginOptions {
 	return lo
 }
 
+// AuthData is the result and application state carried through authentication.
+//
+// Creds contains the terminal credentials. A nil value with a nil error means a
+// multi-step flow is still in progress and has already written its response.
+// Identities contains supplementary identities collected by MultiOauth; they do
+// not replace the required identity in Creds. Cookie is the encoded credential
+// cookie value when one has been prepared. Target and State are values propagated
+// from the login request.
 type AuthData struct {
 	Creds      *CredentialsCookie
 	Identities []Identity
@@ -114,6 +127,8 @@ type AuthData struct {
 	State      interface{}
 }
 
+// Complete reports whether AuthData contains valid terminal identity and OAuth
+// token data. It is false for an in-progress multi-step authentication result.
 func (a *AuthData) Complete() bool {
 	if a.Creds == nil {
 		return false

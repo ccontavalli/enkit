@@ -124,10 +124,16 @@ func LoginHandler(a IAuthenticator, lm ...LoginModifier) khttp.FuncHandler {
 	}
 }
 
-// MakeAuthHandler turns the specified handler into an AuthHandler.
+// MakeAuthHandler handles an authentication callback before invoking handler.
+// Terminal credentials are added to the request context. If authentication is
+// still in progress, the authenticator has already written the response and
+// handler is not invoked.
 func MakeAuthHandler(a IAuthenticator, handler khttp.FuncHandler) khttp.FuncHandler {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := a.PerformAuth(w, r)
+		if err == nil && data.Creds == nil {
+			return
+		}
 		if err == nil && data.Complete() {
 			ctx := SetCredentials(r.Context(), data.Creds)
 			r = r.WithContext(ctx)
@@ -138,10 +144,16 @@ func MakeAuthHandler(a IAuthenticator, handler khttp.FuncHandler) khttp.FuncHand
 	}
 }
 
-// AuthHandler returns the http handler to be invoked at the end of the oauth process.
+// AuthHandler returns an HTTP callback handler that requires complete terminal
+// credentials and redirects to AuthData.Target or "/". An in-progress
+// multi-step result is left untouched because the authenticator has already
+// redirected to the next provider.
 func AuthHandler(a IAuthenticator) khttp.FuncHandler {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := a.PerformAuth(w, r)
+		if err == nil && data.Creds == nil {
+			return
+		}
 		if err != nil || !data.Complete() {
 			http.Error(w, "your lack of authentication cookie is impressive - something went wrong", http.StatusInternalServerError)
 			log.Printf("ERROR - could not complete authentication - %s", err)

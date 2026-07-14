@@ -1,4 +1,4 @@
-// Authenticates gRPC requests by using an oauth cookie.
+// Package ogrpc authenticates gRPC requests using oauth credential cookies.
 //
 // To authenticate gRPC requests, just use ogrpc.StreamInterceptor and ogrpc.UnaryInterceptor:
 //
@@ -15,11 +15,17 @@
 // The authentication cookie can then be retrieved using oauth.GetCredentials() on the grpc context
 // passed to your method.
 //
+// The Any variants accept cookies from alternative credential issuers. They try
+// extractors in configuration order and use the first valid cookie. They do not
+// combine identities or run a MultiOauth flow; MultiOauth is a chained login and
+// contributes only its required authenticator's final cookie extractor.
+//
 
 package ogrpc
 
 import (
 	"context"
+	"fmt"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -97,27 +103,64 @@ func ExtractCookie(lines []string, name string) *string {
 // context. This function extracts and parses an authentication cookie from a
 // context.
 func GetCredentials(auth *oauth.Extractor, ctx context.Context) (*oauth.CredentialsCookie, error) {
+	return GetCredentialsAny([]*oauth.Extractor{auth}, ctx)
+}
+
+// GetCredentialsAny extracts credentials using the first configured extractor
+// whose cookie is present and valid. Missing cookies are skipped, invalid cookies
+// are reported if no later extractor succeeds, and identities are not merged.
+func GetCredentialsAny(auths []*oauth.Extractor, ctx context.Context) (*oauth.CredentialsCookie, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
 		return nil, status.Errorf(codes.Unauthenticated, "no cookies in request")
 	}
-	cookie := ExtractCookie(md["cookie"], auth.CredentialsCookieName())
-	if cookie == nil {
-		return nil, status.Errorf(codes.Unauthenticated, "no credentials cookie")
+	if len(auths) == 0 {
+		return nil, status.Errorf(codes.Unauthenticated, "no credential extractors configured")
 	}
-	_, creds, err := auth.ParseCredentialsCookie(*cookie)
-	if err != nil {
-		return nil, status.Errorf(codes.Unauthenticated, "invalid credentials - %s", err)
+	var invalid []string
+	for _, auth := range auths {
+		if auth == nil {
+			continue
+		}
+		cookie := ExtractCookie(md["cookie"], auth.CredentialsCookieName())
+		if cookie == nil {
+			continue
+		}
+		_, creds, err := auth.ParseCredentialsCookie(*cookie)
+		if err != nil {
+			invalid = append(invalid, fmt.Sprintf("%s: %s", auth.CredentialsCookieName(), err))
+			continue
+		}
+		return creds, nil
 	}
-	return creds, nil
+	if len(invalid) > 0 {
+		return nil, status.Errorf(codes.Unauthenticated, "invalid credentials - %s", strings.Join(invalid, "; "))
+	}
+	return nil, status.Errorf(codes.Unauthenticated, "no credentials cookie")
 }
 
-// ProcessMetadata extracts the grpc metadata from a grpc provided context.Context, and
-// verifies that the request was effectively authenticated.
+// ProcessMetdata extracts and verifies credentials using one extractor and adds
+// them to the returned context.
 //
 // There is no authorization at this layer, just sets the credentials of the user.
+//
+// Deprecated: use ProcessMetadata.
 func ProcessMetdata(auth *oauth.Extractor, ctx context.Context) (context.Context, error) {
-	creds, err := GetCredentials(auth, ctx)
+	return ProcessMetadataAny([]*oauth.Extractor{auth}, ctx)
+}
+
+// ProcessMetadata extracts and verifies credentials using one extractor and adds
+// them to the returned context. It is the correctly spelled replacement for
+// ProcessMetdata.
+func ProcessMetadata(auth *oauth.Extractor, ctx context.Context) (context.Context, error) {
+	return ProcessMetdata(auth, ctx)
+}
+
+// ProcessMetadataAny extracts credentials using the first successful extractor
+// and adds them to the returned context. It performs authentication only, not
+// authorization.
+func ProcessMetadataAny(auths []*oauth.Extractor, ctx context.Context) (context.Context, error) {
+	creds, err := GetCredentialsAny(auths, ctx)
 	if err != nil {
 		return ctx, err
 	}
@@ -145,7 +188,15 @@ func SetContextStream(stream grpc.ServerStream, ctx context.Context) *ContextStr
 	return &ContextStream{ServerStream: stream, ctx: ctx}
 }
 
+// StreamInterceptor authenticates streaming RPCs using one extractor.
 func StreamInterceptor(auth *oauth.Extractor, unauthenticated ...string) grpc.StreamServerInterceptor {
+	return StreamInterceptorAny([]*oauth.Extractor{auth}, unauthenticated...)
+}
+
+// StreamInterceptorAny authenticates streaming RPCs using the first valid
+// credential cookie from auths. Methods with a prefix in unauthenticated may run
+// without credentials; valid credentials are still added when present.
+func StreamInterceptorAny(auths []*oauth.Extractor, unauthenticated ...string) grpc.StreamServerInterceptor {
 	return func(srv interface{}, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		authenticate := true
 		for _, direct := range unauthenticated {
@@ -154,14 +205,23 @@ func StreamInterceptor(auth *oauth.Extractor, unauthenticated ...string) grpc.St
 			}
 		}
 
-		ctx, err := ProcessMetdata(auth, stream.Context())
+		ctx, err := ProcessMetadataAny(auths, stream.Context())
 		if err != nil && authenticate {
 			return err
 		}
 		return handler(srv, SetContextStream(stream, ctx))
 	}
 }
+
+// UnaryInterceptor authenticates unary RPCs using one extractor.
 func UnaryInterceptor(auth *oauth.Extractor, unauthenticated ...string) grpc.UnaryServerInterceptor {
+	return UnaryInterceptorAny([]*oauth.Extractor{auth}, unauthenticated...)
+}
+
+// UnaryInterceptorAny authenticates unary RPCs using the first valid credential
+// cookie from auths. Methods with a prefix in unauthenticated may run without
+// credentials; valid credentials are still added when present.
+func UnaryInterceptorAny(auths []*oauth.Extractor, unauthenticated ...string) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
 		authenticate := true
 		for _, direct := range unauthenticated {
@@ -170,7 +230,7 @@ func UnaryInterceptor(auth *oauth.Extractor, unauthenticated ...string) grpc.Una
 			}
 		}
 
-		ctx, err := ProcessMetdata(auth, ctx)
+		ctx, err := ProcessMetadataAny(auths, ctx)
 		if err != nil && authenticate {
 			return nil, err
 		}

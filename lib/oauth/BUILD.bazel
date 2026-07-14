@@ -38,13 +38,17 @@ go_test(
     srcs = [
         "factory_test.go",
         "handlers_test.go",
+        "multi_test.go",
     ],
     embed = [":oauth"],
     deps = [
         "//lib/khttp/kassets",
         "//lib/khttp/kcookie",
+        "//lib/logger",
         "//lib/srand",
         "//lib/token",
         "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@org_golang_x_oauth2//:oauth2",
     ],
 )

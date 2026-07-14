@@ -51,3 +51,30 @@ func TestSigningExtractorFlags(t *testing.T) {
 		assert.NoError(t, err, "NewExtractor should succeed if only a verifying key is provided for a signing extractor")
 	})
 }
+
+func TestPrepareCredentialsCookiePreservesAuthData(t *testing.T) {
+	rng := rand.New(srand.Source)
+	extractor, err := NewExtractor(WithRng(rng), WithSigningExtractorFlags(DefaultSigningExtractorFlags()))
+	assert.NoError(t, err)
+
+	data, cookie, err := extractor.PrepareCredentialsCookie(AuthData{
+		Creds: &CredentialsCookie{Identity: Identity{
+			Id:           "email:required@example.com",
+			Username:     "required",
+			Organization: "example.com",
+		}},
+		Identities: []Identity{{
+			Id:           "email:optional@example.com",
+			Username:     "optional",
+			Organization: "example.com",
+		}},
+		Target: "/target",
+		State:  "state",
+	})
+	assert.NoError(t, err)
+	assert.NotNil(t, cookie)
+	assert.Len(t, data.Identities, 1)
+	assert.Equal(t, "optional@example.com", data.Identities[0].GlobalName())
+	assert.Equal(t, "/target", data.Target)
+	assert.Equal(t, "state", data.State)
+}

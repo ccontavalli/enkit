@@ -5,8 +5,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/ccontavalli/enkit/lib/khttp"
 	"github.com/ccontavalli/enkit/lib/khttp/kassets"
 	"github.com/ccontavalli/enkit/lib/khttp/kcookie"
+	"github.com/stretchr/testify/assert"
 )
 
 type testCacheAuthenticator struct{}
@@ -32,6 +34,21 @@ func (testCacheAuthenticator) GetCredentialsFromRequest(r *http.Request) (*Crede
 	}, "", nil
 }
 
+type testInProgressAuthenticator struct{}
+
+func (testInProgressAuthenticator) PerformLogin(http.ResponseWriter, *http.Request, ...LoginModifier) error {
+	return nil
+}
+
+func (testInProgressAuthenticator) PerformAuth(w http.ResponseWriter, r *http.Request, _ ...kcookie.Modifier) (AuthData, error) {
+	http.Redirect(w, r, "/next", http.StatusTemporaryRedirect)
+	return AuthData{}, nil
+}
+
+func (testInProgressAuthenticator) GetCredentialsFromRequest(*http.Request) (*CredentialsCookie, string, error) {
+	return nil, "", ErrorNotAuthenticated
+}
+
 func TestMapperMarksProtectedAssetsNoCache(t *testing.T) {
 	mux := http.NewServeMux()
 	kassets.RegisterAssets(nil, map[string][]byte{
@@ -43,10 +60,33 @@ func TestMapperMarksProtectedAssetsNoCache(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, kassets.DefaultNoCacheControl, rec.Header().Get("Cache-Control"))
+}
+
+func TestAuthHandlersLeaveInProgressResponseUntouched(t *testing.T) {
+	fallbackCalled := false
+	tests := []struct {
+		name    string
+		handler khttp.FuncHandler
+	}{
+		{name: "AuthHandler", handler: AuthHandler(testInProgressAuthenticator{})},
+		{name: "MakeAuthHandler", handler: MakeAuthHandler(testInProgressAuthenticator{}, func(w http.ResponseWriter, r *http.Request) {
+			fallbackCalled = true
+		})},
 	}
-	if got := rec.Header().Get("Cache-Control"); got != kassets.DefaultNoCacheControl {
-		t.Fatalf("Cache-Control = %q, want %q", got, kassets.DefaultNoCacheControl)
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fallbackCalled = false
+			req := httptest.NewRequest(http.MethodGet, "/callback", nil)
+			rec := httptest.NewRecorder()
+
+			test.handler(rec, req)
+
+			assert.Equal(t, http.StatusTemporaryRedirect, rec.Code)
+			assert.Equal(t, "/next", rec.Header().Get("Location"))
+			assert.False(t, fallbackCalled, "fallback handler ran while authentication was in progress")
+		})
 	}
 }

@@ -79,6 +79,10 @@ func (a *Authenticator) PerformLogin(w http.ResponseWriter, r *http.Request, lm 
 	return nil
 }
 
+// ExtractAuth validates an OAuth provider callback and returns credentials
+// without issuing the final credential cookie. Applications that need to apply
+// authorization or credential processing before login should call ExtractAuth,
+// then call SetAuthCookie only after those checks succeed.
 func (a *Authenticator) ExtractAuth(w http.ResponseWriter, r *http.Request) (AuthData, error) {
 	cookie, err := r.Cookie(authEncoder(a.baseCookie))
 	if err != nil || cookie == nil {
@@ -139,7 +143,9 @@ func (a *Authenticator) CredentialsCookie(value string, co ...kcookie.Modifier) 
 	return cookie.CredentialsCookie(a.baseCookie, value, co...)
 }
 
-// PerformAuth implements the logic to handle an oauth request from an oauth provider.
+// PerformAuth validates an OAuth provider callback and issues the credential
+// cookie. Use ExtractAuth followed by SetAuthCookie when application checks must
+// run before the cookie is written.
 func (a *Authenticator) PerformAuth(w http.ResponseWriter, r *http.Request, co ...kcookie.Modifier) (AuthData, error) {
 	auth, err := a.ExtractAuth(w, r)
 	if err != nil {

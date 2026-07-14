@@ -121,7 +121,7 @@ func (a *Extractor) PrepareCredentialsCookie(ad AuthData, co ...kcookie.Modifier
 		return AuthData{}, nil, err
 	}
 
-	return AuthData{Creds: ad.Creds, Cookie: ccookie, Target: ad.Target, State: ad.State}, cookie.CredentialsCookie(a.baseCookie, ccookie, co...), nil
+	return AuthData{Creds: ad.Creds, Identities: ad.Identities, Cookie: ccookie, Target: ad.Target, State: ad.State}, cookie.CredentialsCookie(a.baseCookie, ccookie, co...), nil
 }
 
 func (a *Extractor) SetCredentialsOnResponse(ad AuthData, w http.ResponseWriter, co ...kcookie.Modifier) (AuthData, error) {
