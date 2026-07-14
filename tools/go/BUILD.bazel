@@ -1,3 +1,5 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
 sh_binary(
     name = "update_go_deps",
     srcs = ["update_go_deps.sh"],

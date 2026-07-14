@@ -1,3 +1,5 @@
+load("@rules_cc//cc:defs.bzl", "CcInfo", "cc_common")
+
 def _cc_filter(ctx):
     src = ctx.attr.src
     lib_name = ctx.attr.name

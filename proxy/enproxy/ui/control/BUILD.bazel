@@ -1,6 +1,7 @@
 load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@rules_go//go:def.bzl", "go_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/esbuild_assets:defs.bzl", "esbuild_html_template")
 
 # gazelle:exclude assets.go

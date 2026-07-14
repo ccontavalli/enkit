@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_library.bzl", "sh_library")
 load("//bazel:shellutils.bzl", "shellcheck_test")
 load("//bazel/astore:defs.bzl", "astore_upload")
 load("//bazel/utils:diff_test.bzl", "diff_test")
