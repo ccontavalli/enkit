@@ -1067,7 +1067,12 @@ func TestReadAndApplyConfigReloadsFromBoundStore(t *testing.T) {
 	err = ep.ReadAndApplyConfig()
 	assert.NoError(t, err)
 
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(
+		fe,
+		protocol.Read(protocol.String(&body)),
+		protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})),
+		protocol.WithRequestOptions(krequest.SetHost("test.lan")),
+	)
 	assert.NoError(t, err)
 	assert.Equal(t, "s2", body)
 }
@@ -2163,7 +2168,12 @@ func TestApplyConfigStructReplacesNamedProxyHandlerAcrossBackendChange(t *testin
 	assert.NoError(t, err)
 	assert.NotSame(t, initialHandler, proxyHandlerForMapping(t, singleProxyModule(t, ep.modules), updatedMapping))
 
-	err = protocol.Get(fe, protocol.Read(protocol.String(&body)), protocol.WithRequestOptions(krequest.SetHost("test.lan")))
+	err = protocol.Get(
+		fe,
+		protocol.Read(protocol.String(&body)),
+		protocol.WithClientOptions(kclient.WithTransport(&http.Transport{DisableKeepAlives: true})),
+		protocol.WithRequestOptions(krequest.SetHost("test.lan")),
+	)
 	assert.NoError(t, err)
 	assert.Equal(t, "s2", body)
 }
