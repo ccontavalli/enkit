@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sort"
 	"testing"
 
@@ -23,6 +24,80 @@ type conformanceConfig struct {
 type storeFactory struct {
 	name string
 	open func(t *testing.T) (config.Store, func())
+}
+
+type scopeValidationWorkspace struct {
+	name    string
+	open    func(string, ...string) error
+	explore func(string, ...string) error
+}
+
+func TestWorkspaceScopeValidation(t *testing.T) {
+	directoryWorkspace := directory.New(t.TempDir())
+	memoryStoreWorkspace := memory.NewRaw()
+	memoryLoaderWorkspace := memory.NewMarshal()
+	boltWorkspace, err := bbolt.New(bbolt.WithPath(filepath.Join(t.TempDir(), "config.bbolt")))
+	assert.NoError(t, err)
+	defer boltWorkspace.Close()
+	sqliteWorkspace, err := sqlite.New(sqlite.WithPath(filepath.Join(t.TempDir(), "config.db")))
+	assert.NoError(t, err)
+	defer sqliteWorkspace.Close()
+
+	storeWorkspace := func(name string, workspace config.StoreWorkspace) scopeValidationWorkspace {
+		return scopeValidationWorkspace{
+			name: name,
+			open: func(app string, namespace ...string) error {
+				store, err := workspace.Open(app, namespace...)
+				if store != nil {
+					_ = store.Close()
+				}
+				return err
+			},
+			explore: func(app string, namespace ...string) error {
+				explorer, err := workspace.Explore(app, namespace...)
+				if explorer != nil {
+					_ = explorer.Close()
+				}
+				return err
+			},
+		}
+	}
+	loaderWorkspace := func(name string, workspace config.LoaderWorkspace) scopeValidationWorkspace {
+		return scopeValidationWorkspace{
+			name: name,
+			open: func(app string, namespace ...string) error {
+				loader, err := workspace.Open(app, namespace...)
+				if loader != nil {
+					_ = loader.Close()
+				}
+				return err
+			},
+			explore: func(app string, namespace ...string) error {
+				explorer, err := workspace.Explore(app, namespace...)
+				if explorer != nil {
+					_ = explorer.Close()
+				}
+				return err
+			},
+		}
+	}
+
+	workspaces := []scopeValidationWorkspace{
+		loaderWorkspace("directory", directoryWorkspace),
+		storeWorkspace("memory-store", memoryStoreWorkspace),
+		loaderWorkspace("memory-loader", memoryLoaderWorkspace),
+		loaderWorkspace("bbolt", boltWorkspace),
+		loaderWorkspace("sqlite", sqliteWorkspace),
+	}
+	for _, workspace := range workspaces {
+		workspace := workspace
+		t.Run(workspace.name, func(t *testing.T) {
+			assert.EqualError(t, workspace.open(""), "workspace app name cannot be empty")
+			assert.EqualError(t, workspace.open("app", "namespace", ""), "workspace namespace component 1 cannot be empty")
+			assert.EqualError(t, workspace.explore(""), "workspace app name cannot be empty")
+			assert.EqualError(t, workspace.explore("app", "namespace", ""), "workspace namespace component 1 cannot be empty")
+		})
+	}
 }
 
 func TestStoreConformance(t *testing.T) {

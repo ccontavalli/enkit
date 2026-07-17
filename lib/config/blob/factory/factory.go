@@ -27,12 +27,17 @@ const (
 
 	URLCodecPlain = "plain"
 	URLCodecToken = "token"
+
+	KeyCodecEscaped = "escaped"
+	KeyCodecRaw     = "raw"
 )
 
 // Flags holds the top-level blob workspace selection.
 type Flags struct {
 	// Backend selects the blob backend: "selfserve" or "s3".
 	Backend string
+	// KeyCodec selects how logical object keys are represented by backends.
+	KeyCodec string
 
 	SelfServe *SelfServeFlags
 	Remote    *RemoteFlags
@@ -91,11 +96,13 @@ type SelfServeOptions struct {
 	URLToken     *blob.TokenCodecFlags
 
 	Encryption EncryptionOptions
+	KeyCodec   config.KeyCodec
 }
 
 // RemoteOptions holds NewRemoteWorkspace configuration.
 type RemoteOptions struct {
-	S3 []blobs3.Option
+	S3       []blobs3.Option
+	KeyCodec config.KeyCodec
 }
 
 // EncryptionOptions configures self-served payload encryption.
@@ -150,6 +157,7 @@ func (mods RemoteModifiers) Apply(opts *RemoteOptions) error {
 func DefaultFlags() *Flags {
 	return &Flags{
 		Backend:   BackendSelfServe,
+		KeyCodec:  KeyCodecEscaped,
 		SelfServe: DefaultSelfServeFlags(),
 		Remote:    DefaultRemoteFlags(),
 	}
@@ -189,6 +197,7 @@ func DefaultEncryptionFlags() *EncryptionFlags {
 // Register registers unified blob flags.
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.StringVar(&f.Backend, prefix+"blob-backend", f.Backend, "Blob backend to use. selfserve stores blobs in a configured local/config loader and serves upload/download URLs through this process' HTTP handlers; s3 stores blobs directly in S3 and returns presigned S3 URLs")
+	set.StringVar(&f.KeyCodec, prefix+"blob-key-codec", f.KeyCodec, "How logical blob keys are stored: escaped protects path separators and percent signs; raw accesses legacy unescaped physical keys")
 	f.SelfServe.Register(set, prefix)
 	f.Remote.Register(set, prefix)
 	return f
@@ -224,9 +233,46 @@ func FromFlags(flags *Flags) Modifier {
 	return func(opts *Options) error {
 		return Modifiers{
 			WithBackend(flags.Backend),
-			WithSelfServe(FromSelfServeFlags(flags.SelfServe)),
-			WithRemote(FromRemoteFlags(flags.Remote)),
+			WithKeyCodecName(flags.KeyCodec),
+			WithSelfServeOptions(FromSelfServeFlags(flags.SelfServe)),
+			WithRemoteOptions(FromRemoteFlags(flags.Remote)),
 		}.Apply(opts)
+	}
+}
+
+// WithKeyCodecName selects the physical representation of logical blob keys.
+func WithKeyCodecName(name string) Modifier {
+	return func(opts *Options) error {
+		codec, err := KeyCodecByName(name)
+		if err != nil {
+			return err
+		}
+		return WithKeyCodec(codec)(opts)
+	}
+}
+
+// WithKeyCodec sets the physical key codec for every blob backend.
+func WithKeyCodec(codec config.KeyCodec) Modifier {
+	return func(opts *Options) error {
+		if codec == nil {
+			return fmt.Errorf("blob key codec is required")
+		}
+		return Modifiers{
+			WithSelfServeOptions(WithSelfServeKeyCodec(codec)),
+			WithRemoteOptions(WithRemoteKeyCodec(codec)),
+		}.Apply(opts)
+	}
+}
+
+// KeyCodecByName returns the configured physical key codec for name.
+func KeyCodecByName(name string) (config.KeyCodec, error) {
+	switch name {
+	case "", KeyCodecEscaped:
+		return config.DefaultKeyCodec(), nil
+	case KeyCodecRaw:
+		return config.IdentityKeyCodec{}, nil
+	default:
+		return nil, fmt.Errorf("unknown blob key codec: %s", name)
 	}
 }
 
@@ -273,16 +319,16 @@ func WithBackend(backend string) Modifier {
 	}
 }
 
-// WithSelfServe applies modifiers used when Backend is "selfserve".
-func WithSelfServe(mods ...SelfServeModifier) Modifier {
+// WithSelfServeOptions applies modifiers used when Backend is "selfserve".
+func WithSelfServeOptions(mods ...SelfServeModifier) Modifier {
 	return func(opts *Options) error {
 		opts.SelfServe = append(opts.SelfServe, mods...)
 		return nil
 	}
 }
 
-// WithRemote applies modifiers used when Backend is a remote provider.
-func WithRemote(mods ...RemoteModifier) Modifier {
+// WithRemoteOptions applies modifiers used when Backend is a remote provider.
+func WithRemoteOptions(mods ...RemoteModifier) Modifier {
 	return func(opts *Options) error {
 		opts.Remote = append(opts.Remote, mods...)
 		return nil
@@ -434,10 +480,32 @@ func WithSelfServeStreamEncoder(encoder token.StreamEncoder) SelfServeModifier {
 	}
 }
 
+// WithSelfServeKeyCodec sets the physical key codec for self-served payloads.
+func WithSelfServeKeyCodec(codec config.KeyCodec) SelfServeModifier {
+	return func(opts *SelfServeOptions) error {
+		if codec == nil {
+			return fmt.Errorf("self-served blob key codec is required")
+		}
+		opts.KeyCodec = codec
+		return nil
+	}
+}
+
 // WithS3Options configures the S3 remote provider.
 func WithS3Options(mods ...blobs3.Option) RemoteModifier {
 	return func(opts *RemoteOptions) error {
 		opts.S3 = append(opts.S3, mods...)
+		return nil
+	}
+}
+
+// WithRemoteKeyCodec sets the physical key codec for remote blob stores.
+func WithRemoteKeyCodec(codec config.KeyCodec) RemoteModifier {
+	return func(opts *RemoteOptions) error {
+		if codec == nil {
+			return fmt.Errorf("remote blob key codec is required")
+		}
+		opts.KeyCodec = codec
 		return nil
 	}
 }
@@ -460,13 +528,15 @@ func NewWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...Modifier)
 
 // NewRemoteWorkspace creates a remote-provider blob workspace.
 func NewRemoteWorkspace(_ *rand.Rand, backend string, mods ...RemoteModifier) (blob.Workspace, error) {
-	opts := RemoteOptions{}
+	opts := RemoteOptions{KeyCodec: config.DefaultKeyCodec()}
 	if err := RemoteModifiers(mods).Apply(&opts); err != nil {
 		return nil, err
 	}
 	switch backend {
 	case BackendS3:
-		return NewS3Workspace(opts.S3...)
+		s3Opts := []blobs3.Option{blobs3.WithKeyCodec(opts.KeyCodec)}
+		s3Opts = append(s3Opts, opts.S3...)
+		return blobs3.NewWorkspace(s3Opts...)
 	default:
 		return nil, fmt.Errorf("unknown remote blob backend: %s", backend)
 	}
@@ -528,6 +598,7 @@ func defaultSelfServeOptions() SelfServeOptions {
 		MetadataStore: []configfactory.Modifier{configfactory.FromFlags(flags.MetadataStore)},
 		URLCodecName:  flags.URLCodec,
 		URLToken:      flags.URLToken,
+		KeyCodec:      config.DefaultKeyCodec(),
 	}
 }
 
@@ -584,7 +655,9 @@ func (opts *SelfServeOptions) resolveSelfServeOptions(rng *rand.Rand, codec blob
 func (opts *SelfServeOptions) resolvePayloadWorkspace(rng *rand.Rand) (blob.StreamWorkspace, error) {
 	stream := opts.Payload
 	if stream == nil {
-		loader, err := configfactory.NewLoader(rng, opts.PayloadStore...)
+		mods := []configfactory.Modifier{configfactory.WithKeyCodec(opts.KeyCodec)}
+		mods = append(mods, opts.PayloadStore...)
+		loader, err := configfactory.NewLoader(rng, mods...)
 		if err != nil {
 			return nil, err
 		}
@@ -601,7 +674,7 @@ func (opts *SelfServeOptions) resolvePayloadWorkspace(rng *rand.Rand) (blob.Stre
 			_ = stream.Close()
 			return nil, err
 		}
-		stream = wrapped
+		return wrapped, nil
 	}
 	return stream, nil
 }
@@ -610,7 +683,9 @@ func (opts *SelfServeOptions) resolveMetadataWorkspace(rng *rand.Rand) (config.S
 	if opts.Metadata != nil {
 		return opts.Metadata, nil
 	}
-	return configfactory.NewStore(rng, opts.MetadataStore...)
+	mods := []configfactory.Modifier{configfactory.WithKeyCodec(opts.KeyCodec)}
+	mods = append(mods, opts.MetadataStore...)
+	return configfactory.NewStore(rng, mods...)
 }
 
 func (opts *SelfServeOptions) payloadCodec() (blob.PayloadCodec, error) {

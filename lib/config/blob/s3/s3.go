@@ -8,9 +8,11 @@ package s3
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -18,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/blob"
 )
 
@@ -31,6 +34,14 @@ type Store struct {
 	bucket  string
 	prefix  string
 	expiry  time.Duration
+	codec   config.KeyCodec
+}
+
+// Workspace opens S3 stores scoped by application and namespace.
+type Workspace struct {
+	mu         sync.Mutex
+	store      *Store
+	scopeCodec config.KeyCodec
 }
 
 type options struct {
@@ -42,6 +53,7 @@ type options struct {
 	expiry     time.Duration
 	creds      aws.CredentialsProvider
 	httpClient *http.Client
+	keyCodec   config.KeyCodec
 }
 
 type Option func(*options) error
@@ -116,10 +128,22 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
+// WithKeyCodec sets the physical representation of flat logical blob keys.
+func WithKeyCodec(codec config.KeyCodec) Option {
+	return func(o *options) error {
+		if codec == nil {
+			return fmt.Errorf("S3 key codec is required")
+		}
+		o.keyCodec = codec
+		return nil
+	}
+}
+
 // New creates a new S3-backed blob store.
 func New(mods ...Option) (*Store, error) {
 	opts := options{
-		expiry: defaultExpiry,
+		expiry:   defaultExpiry,
+		keyCodec: config.DefaultKeyCodec(),
 	}
 	if err := Options(mods).Apply(&opts); err != nil {
 		return nil, err
@@ -159,6 +183,7 @@ func New(mods ...Option) (*Store, error) {
 		bucket:  opts.bucket,
 		prefix:  cleanPrefix(opts.prefix),
 		expiry:  opts.expiry,
+		codec:   opts.keyCodec,
 	}, nil
 }
 
@@ -168,7 +193,36 @@ func NewWorkspace(mods ...Option) (blob.Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	return blob.NewWorkspace(store), nil
+	return &Workspace{store: store, scopeCodec: config.DefaultKeyCodec()}, nil
+}
+
+// Open returns a lightweight S3 store scoped by application and namespace.
+func (w *Workspace) Open(name string, namespace ...string) (blob.Store, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.store == nil {
+		return nil, fs.ErrClosed
+	}
+	components, err := config.EncodeScope(w.scopeCodec, name, namespace...)
+	if err != nil {
+		return nil, err
+	}
+	prefix := w.store.prefix
+	for _, component := range components {
+		prefix += component + "/"
+	}
+
+	store := *w.store
+	store.prefix = prefix
+	return &store, nil
+}
+
+// Close releases the workspace. S3 clients do not require explicit closing.
+func (w *Workspace) Close() error {
+	w.mu.Lock()
+	w.store = nil
+	w.mu.Unlock()
+	return nil
 }
 
 func (s *Store) List() ([]blob.Descriptor, error) {
@@ -191,9 +245,13 @@ func (s *Store) List() ([]blob.Descriptor, error) {
 			if obj.Key == nil {
 				continue
 			}
-			key := strings.TrimPrefix(*obj.Key, s.prefix)
-			if key == "" {
+			physical := strings.TrimPrefix(*obj.Key, s.prefix)
+			if physical == "" {
 				continue
+			}
+			key, err := s.codec.Decode(physical)
+			if err != nil {
+				return nil, err
 			}
 			out = append(out, blob.Key(key))
 		}
@@ -224,7 +282,10 @@ func statFromHead(out *s3.HeadObjectOutput) (blob.Stat, error) {
 
 func (s *Store) Stat(desc blob.Descriptor) (blob.Stat, error) {
 	ctx := context.Background()
-	key := s.objectKey(desc.Key())
+	key, err := s.objectKey(desc.Key())
+	if err != nil {
+		return blob.Stat{}, err
+	}
 	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
 		Bucket:       aws.String(s.bucket),
 		Key:          aws.String(key),
@@ -237,7 +298,10 @@ func (s *Store) Stat(desc blob.Descriptor) (blob.Stat, error) {
 }
 
 func (s *Store) DownloadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*url.URL, error) {
-	key := s.objectKey(desc.Key())
+	key, err := s.objectKey(desc.Key())
+	if err != nil {
+		return nil, err
+	}
 	params := blob.TransferOptions(opts).Apply()
 
 	input := &s3.GetObjectInput{
@@ -261,7 +325,10 @@ func (s *Store) DownloadURL(desc blob.Descriptor, opts ...blob.TransferOption) (
 }
 
 func (s *Store) UploadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*url.URL, error) {
-	key := s.objectKey(desc.Key())
+	key, err := s.objectKey(desc.Key())
+	if err != nil {
+		return nil, err
+	}
 	params := blob.TransferOptions(opts).Apply()
 
 	input := &s3.PutObjectInput{
@@ -285,9 +352,13 @@ func (s *Store) UploadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*u
 }
 
 func (s *Store) Delete(desc blob.Descriptor) error {
-	_, err := s.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+	key, err := s.objectKey(desc.Key())
+	if err != nil {
+		return err
+	}
+	_, err = s.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{
 		Bucket: aws.String(s.bucket),
-		Key:    aws.String(s.objectKey(desc.Key())),
+		Key:    aws.String(key),
 	})
 	return err
 }
@@ -296,11 +367,15 @@ func (s *Store) Close() error {
 	return nil
 }
 
-func (s *Store) objectKey(key string) string {
-	if s.prefix == "" {
-		return key
+func (s *Store) objectKey(key string) (string, error) {
+	encoded, err := s.codec.Encode(key)
+	if err != nil {
+		return "", err
 	}
-	return s.prefix + key
+	if s.prefix == "" {
+		return encoded, nil
+	}
+	return s.prefix + encoded, nil
 }
 
 func cleanPrefix(prefix string) string {
@@ -320,3 +395,4 @@ func contentDisposition(filename string) string {
 }
 
 var _ blob.Store = (*Store)(nil)
+var _ blob.Workspace = (*Workspace)(nil)

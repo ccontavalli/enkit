@@ -22,7 +22,10 @@ func NewRaw() *Backend {
 
 // Open returns a Store for the specified namespace path.
 func (b *Backend) Open(app string, namespace ...string) (config.Store, error) {
-	key := namespaceKey(app, namespace...)
+	key, err := namespaceKey(app, namespace...)
+	if err != nil {
+		return nil, err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	store, ok := b.stores[key]
@@ -35,6 +38,9 @@ func (b *Backend) Open(app string, namespace ...string) (config.Store, error) {
 
 // Explore returns a Store that lists child namespaces under the provided path.
 func (b *Backend) Explore(app string, namespace ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespace...); err != nil {
+		return nil, err
+	}
 	return &explorator{backend: b, app: app, base: append([]string(nil), namespace...)}, nil
 }
 
@@ -61,7 +67,10 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
 
-	prefix := namespaceKey(s.app, s.base...)
+	prefix, err := namespaceKey(s.app, s.base...)
+	if err != nil {
+		return nil, err
+	}
 	if prefix != "" {
 		prefix += "/"
 	}
@@ -77,7 +86,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		if len(parts) == 0 || parts[0] == "" {
 			continue
 		}
-		childSet[parts[0]] = struct{}{}
+		childSet[config.DecodeKey(parts[0])] = struct{}{}
 	}
 	s.backend.mu.RUnlock()
 
@@ -88,7 +97,10 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 
 func (s *explorator) Delete(desc config.Descriptor) error {
 	path := config.NamespacePathFromDescriptor(s.base, desc)
-	target := namespaceKey(s.app, path...)
+	target, err := namespaceKey(s.app, path...)
+	if err != nil {
+		return err
+	}
 	prefix := target + "/"
 
 	s.backend.mu.Lock()
@@ -108,7 +120,6 @@ func (s *explorator) Delete(desc config.Descriptor) error {
 
 func (s *explorator) Close() error { return nil }
 
-func namespaceKey(app string, namespace ...string) string {
-	parts := append([]string{app}, namespace...)
-	return strings.Join(parts, "/")
+func namespaceKey(app string, namespace ...string) (string, error) {
+	return config.JoinScope(config.DefaultKeyCodec(), "/", app, namespace...)
 }

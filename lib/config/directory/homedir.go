@@ -16,10 +16,11 @@ import (
 )
 
 type DirectoryStore struct {
-	path   string
-	mu     sync.Mutex
-	closed bool
-	root   *os.Root
+	path     string
+	keyCodec config.KeyCodec
+	mu       sync.Mutex
+	closed   bool
+	root     *os.Root
 }
 
 // Returns the absolute path to a specific folder within the
@@ -27,8 +28,15 @@ type DirectoryStore struct {
 //
 // On Linux systems, this generally means ~/.config/<app>/<namespace>
 func GetConfigDir(app string, namespaces ...string) (string, error) {
-	paths := append([]string{app}, namespaces...)
-	dir := configdir.LocalConfig(paths...)
+	components, err := config.EncodeScope(config.DefaultKeyCodec(), app, namespaces...)
+	if err != nil {
+		return "", err
+	}
+	return configDirForEncodedScope(components)
+}
+
+func configDirForEncodedScope(components []string) (string, error) {
+	dir := configdir.LocalConfig(components...)
 	if !filepath.IsAbs(dir) {
 		user, err := user.Current()
 		if err != nil {
@@ -51,7 +59,7 @@ func OpenHomeDir(app string, namespaces ...string) (*DirectoryStore, error) {
 		return nil, err
 	}
 
-	return &DirectoryStore{path: dir}, nil
+	return &DirectoryStore{path: dir, keyCodec: config.DefaultKeyCodec()}, nil
 }
 
 // Refresh values cached by OpenHomeDir.
@@ -69,7 +77,7 @@ func Refresh() {
 // files in the specified directory.
 func OpenDir(base string, sub ...string) (*DirectoryStore, error) {
 	path := filepath.Join(append([]string{base}, sub...)...)
-	return &DirectoryStore{path: path}, nil
+	return &DirectoryStore{path: path, keyCodec: config.DefaultKeyCodec()}, nil
 }
 
 func (hd *DirectoryStore) List(mods ...config.ListModifier) ([]string, error) {
@@ -93,13 +101,21 @@ func (hd *DirectoryStore) List(mods ...config.ListModifier) ([]string, error) {
 		if !file.Type().IsRegular() {
 			continue
 		}
-		paths = append(paths, file.Name())
+		name, err := hd.keyCodec.Decode(file.Name())
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, name)
 	}
 	sort.Strings(paths)
 	return opts.FinalizeKeys(hd, paths, 0)
 }
 
 func (hd *DirectoryStore) Delete(name string) error {
+	name, err := hd.keyCodec.Encode(name)
+	if err != nil {
+		return err
+	}
 	root, err := hd.currentRoot(false)
 	if err != nil {
 		return err
@@ -108,6 +124,10 @@ func (hd *DirectoryStore) Delete(name string) error {
 }
 
 func (hd *DirectoryStore) Read(name string) ([]byte, error) {
+	name, err := hd.keyCodec.Encode(name)
+	if err != nil {
+		return nil, err
+	}
 	root, err := hd.currentRoot(false)
 	if err != nil {
 		return nil, err
@@ -116,6 +136,10 @@ func (hd *DirectoryStore) Read(name string) ([]byte, error) {
 }
 
 func (hd *DirectoryStore) Write(name string, data []byte) error {
+	name, err := hd.keyCodec.Encode(name)
+	if err != nil {
+		return err
+	}
 	root, err := hd.currentRoot(true)
 	if err != nil {
 		return err
@@ -155,6 +179,10 @@ func (hd *DirectoryStore) Close() error {
 }
 
 func (hd *DirectoryStore) Reader(name string) (io.ReadCloser, error) {
+	name, err := hd.keyCodec.Encode(name)
+	if err != nil {
+		return nil, err
+	}
 	root, err := hd.currentRoot(false)
 	if err != nil {
 		return nil, err
@@ -190,6 +218,10 @@ func (w *atomicFileWriter) Close() error {
 }
 
 func (hd *DirectoryStore) Writer(name string) (io.WriteCloser, error) {
+	name, err := hd.keyCodec.Encode(name)
+	if err != nil {
+		return nil, err
+	}
 	root, err := hd.currentRoot(true)
 	if err != nil {
 		return nil, err

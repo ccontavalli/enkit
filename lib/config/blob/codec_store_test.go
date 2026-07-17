@@ -22,11 +22,11 @@ func (failingCodec) Encode(string) (string, error) { return "", errors.New("enco
 func (failingCodec) Decode(string) (string, error) { return "", errors.New("decode failed") }
 
 func TestCodecStoreList(t *testing.T) {
-	store := &testBlobStore{list: []Descriptor{Key("e-one"), Key("e-two")}}
+	store := &testBlobStore{list: []Descriptor{Key("e-two"), Key("e-one")}}
 	wrapped := WrapCodecStore(store, testCodec{})
 	list, err := wrapped.List()
 	require.NoError(t, err)
-	assert.Equal(t, []Descriptor{Key("one"), Key("two")}, list)
+	assert.Equal(t, []Descriptor{Key("two"), Key("one")}, list)
 }
 
 func TestCodecStoreStat(t *testing.T) {

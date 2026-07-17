@@ -25,5 +25,10 @@ go_test(
         # may not exist on remote executors.
         "no-remote-exec",
     ],
-    deps = ["@com_github_stretchr_testify//assert"],
+    deps = [
+        "//lib/config",
+        "//lib/config/marshal",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
 )

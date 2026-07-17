@@ -1,16 +1,30 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 )
 
-// KeyCodec encodes and decodes store keys for safe storage.
+// KeyCodec transforms flat logical keys to and from a backend representation.
 type KeyCodec interface {
 	Encode(string) (string, error)
 	Decode(string) (string, error)
 }
 
 type defaultKeyCodec struct{}
+
+// IdentityKeyCodec leaves keys unchanged. Logical wrappers use it to delegate
+// physical escaping to their backend; backend options also use it to access
+// legacy keys written without escaping.
+type IdentityKeyCodec struct{}
+
+func (IdentityKeyCodec) Encode(key string) (string, error) {
+	return key, nil
+}
+
+func (IdentityKeyCodec) Decode(key string) (string, error) {
+	return key, nil
+}
 
 func (defaultKeyCodec) Encode(key string) (string, error) {
 	return EncodeKey(key), nil
@@ -24,10 +38,12 @@ type storeOptions struct {
 	keyCodec KeyCodec
 }
 
-// StoreOption configures store creation.
+// StoreOption configures logical store wrappers.
 type StoreOption func(*storeOptions)
 
-// WithKeyCodec overrides the key encoder/decoder used by stores.
+// WithKeyCodec applies an explicit key transformation in SimpleStore and
+// MultiStore. Concrete backends independently remain responsible for physical
+// escaping; ordinary callers should rely on backend defaults.
 func WithKeyCodec(codec KeyCodec) StoreOption {
 	return func(o *storeOptions) {
 		if codec == nil {
@@ -38,7 +54,7 @@ func WithKeyCodec(codec KeyCodec) StoreOption {
 }
 
 func defaultStoreOptions() storeOptions {
-	return storeOptions{keyCodec: DefaultKeyCodec()}
+	return storeOptions{keyCodec: IdentityKeyCodec{}}
 }
 
 func applyStoreOptions(opts ...StoreOption) storeOptions {
@@ -52,6 +68,50 @@ func applyStoreOptions(opts ...StoreOption) storeOptions {
 // DefaultKeyCodec returns the standard key encoder/decoder.
 func DefaultKeyCodec() KeyCodec {
 	return defaultKeyCodec{}
+}
+
+// ValidateScope verifies that an application and its namespace path contain
+// only non-empty logical components.
+func ValidateScope(app string, namespaces ...string) error {
+	if app == "" {
+		return fmt.Errorf("workspace app name cannot be empty")
+	}
+	for i, namespace := range namespaces {
+		if namespace == "" {
+			return fmt.Errorf("workspace namespace component %d cannot be empty", i)
+		}
+	}
+	return nil
+}
+
+// EncodeScope validates and encodes each logical scope component separately.
+func EncodeScope(codec KeyCodec, app string, namespaces ...string) ([]string, error) {
+	if codec == nil {
+		return nil, fmt.Errorf("scope codec cannot be nil")
+	}
+	if err := ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
+
+	components := append([]string{app}, namespaces...)
+	for i, component := range components {
+		encoded, err := codec.Encode(component)
+		if err != nil {
+			return nil, fmt.Errorf("encode scope component %d: %w", i, err)
+		}
+		components[i] = encoded
+	}
+	return components, nil
+}
+
+// JoinScope validates and independently encodes logical scope components,
+// then joins their physical representations with separator.
+func JoinScope(codec KeyCodec, separator string, app string, namespaces ...string) (string, error) {
+	components, err := EncodeScope(codec, app, namespaces...)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(components, separator), nil
 }
 
 // EncodeKey encodes only '/', '%', and NUL bytes using %XX escapes.

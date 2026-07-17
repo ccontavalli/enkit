@@ -3,102 +3,23 @@ package blob
 import (
 	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"strings"
-	"sync"
 
 	"github.com/ccontavalli/enkit/lib/config"
 )
-
-type storeWorkspace struct {
-	mu    sync.Mutex
-	store Store
-}
-
-// NewWorkspace wraps a flat blob store and exposes namespace-scoped opens by
-// prefixing keys.
-//
-// The returned workspace owns the wrapped store. Stores returned by Open are
-// lightweight scoped views whose Close method is a no-op; closing the workspace
-// closes the underlying root store.
-func NewWorkspace(store Store) Workspace {
-	return &storeWorkspace{store: store}
-}
-
-func (w *storeWorkspace) Open(name string, namespace ...string) (Store, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.store == nil {
-		return nil, fs.ErrClosed
-	}
-	prefix, err := scopePrefix(name, namespace...)
-	if err != nil {
-		return nil, err
-	}
-	return &prefixedStore{store: w.store, prefix: prefix}, nil
-}
-
-func (w *storeWorkspace) Close() error {
-	w.mu.Lock()
-	store := w.store
-	w.store = nil
-	w.mu.Unlock()
-	if store == nil {
-		return nil
-	}
-	return store.Close()
-}
-
-type streamWorkspace struct {
-	mu     sync.Mutex
-	loader StreamLoader
-}
-
-// NewStreamWorkspace wraps a flat blob stream loader and exposes
-// namespace-scoped opens by prefixing keys.
-//
-// The returned workspace owns the wrapped loader. Loaders returned by Open are
-// lightweight scoped views whose Close method is a no-op; closing the workspace
-// closes the underlying root loader.
-func NewStreamWorkspace(loader StreamLoader) StreamWorkspace {
-	return &streamWorkspace{loader: loader}
-}
-
-func (w *streamWorkspace) Open(name string, namespace ...string) (StreamLoader, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.loader == nil {
-		return nil, fs.ErrClosed
-	}
-	prefix, err := scopePrefix(name, namespace...)
-	if err != nil {
-		return nil, err
-	}
-	return &prefixedStreamLoader{loader: w.loader, prefix: prefix}, nil
-}
-
-func (w *streamWorkspace) Close() error {
-	w.mu.Lock()
-	loader := w.loader
-	w.loader = nil
-	w.mu.Unlock()
-	if loader == nil {
-		return nil
-	}
-	return loader.Close()
-}
 
 type loaderWorkspaceAdapter struct {
 	workspace config.LoaderWorkspace
 }
 
 // WrapLoaderWorkspace adapts a config loader workspace into a blob stream
-// workspace.
+// workspace while preserving the hierarchy established by Open.
 //
 // Each Open expects the resolved config loader to also implement
 // blob.StreamLoader. This is true for file-backed loaders such as directory and
-// memory, but not guaranteed for all config loader backends.
+// memory, but not guaranteed for all config loader backends. The concrete
+// loader backend owns physical key encoding.
 func WrapLoaderWorkspace(workspace config.LoaderWorkspace) StreamWorkspace {
 	return &loaderWorkspaceAdapter{workspace: workspace}
 }
@@ -107,6 +28,9 @@ func (w *loaderWorkspaceAdapter) Open(name string, namespace ...string) (StreamL
 	if w.workspace == nil {
 		return nil, fmt.Errorf("config loader workspace is required")
 	}
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	loader, err := w.workspace.Open(name, namespace...)
 	if err != nil {
 		return nil, err
@@ -114,7 +38,8 @@ func (w *loaderWorkspaceAdapter) Open(name string, namespace ...string) (StreamL
 	stream, ok := loader.(StreamLoader)
 	if !ok {
 		_ = loader.Close()
-		return nil, fmt.Errorf("loader for %s does not implement blob.StreamLoader", scopeName(name, namespace...))
+		parts := append([]string{name}, namespace...)
+		return nil, fmt.Errorf("loader for %s does not implement blob.StreamLoader", strings.Join(parts, "/"))
 	}
 	return stream, nil
 }
@@ -129,6 +54,12 @@ func (w *loaderWorkspaceAdapter) Close() error {
 type prefixedStore struct {
 	store  Store
 	prefix string
+}
+
+// PrefixStore returns a logical store view that prepends prefix to every flat
+// key. The wrapped backend remains responsible for physical key encoding.
+func PrefixStore(store Store, prefix string) Store {
+	return &prefixedStore{store: store, prefix: prefix}
 }
 
 func (s *prefixedStore) List() ([]Descriptor, error) {
@@ -168,6 +99,13 @@ func (s *prefixedStore) Close() error { return nil }
 type prefixedStreamLoader struct {
 	loader StreamLoader
 	prefix string
+}
+
+// PrefixStreamLoader returns a logical loader view that prepends prefix to
+// every flat key. The wrapped backend remains responsible for physical key
+// encoding.
+func PrefixStreamLoader(loader StreamLoader, prefix string) StreamLoader {
+	return &prefixedStreamLoader{loader: loader, prefix: prefix}
 }
 
 func (l *prefixedStreamLoader) List(mods ...config.ListModifier) ([]string, error) {
@@ -224,30 +162,6 @@ func (l *prefixedStreamLoader) Delete(name string) error {
 }
 
 func (l *prefixedStreamLoader) Close() error { return nil }
-
-func scopePrefix(name string, namespace ...string) (string, error) {
-	name = strings.Trim(name, "/")
-	if name == "" {
-		return "", fmt.Errorf("blob store name cannot be empty")
-	}
-	parts := []string{name}
-	for _, ns := range namespace {
-		ns = strings.Trim(ns, "/")
-		if ns == "" {
-			continue
-		}
-		parts = append(parts, ns)
-	}
-	return strings.Join(parts, "/") + "/", nil
-}
-
-func scopeName(name string, namespace ...string) string {
-	prefix, err := scopePrefix(name, namespace...)
-	if err != nil {
-		return name
-	}
-	return strings.TrimSuffix(prefix, "/")
-}
 
 func stripScopePrefix(prefix string, key string) (string, bool) {
 	if prefix == "" {

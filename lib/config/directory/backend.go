@@ -12,9 +12,13 @@ import (
 	"github.com/mitchellh/go-homedir"
 )
 
-// Workspace provides Open and Explore over directory-based loaders.
+// Workspace provides Open and Explore over directory-based loaders. Open maps
+// app and namespace components to directories; opened loaders treat every name
+// as one flat key and encode reserved filesystem characters into its filename.
 type Workspace struct {
-	root string
+	root       string
+	keyCodec   config.KeyCodec
+	scopeCodec config.KeyCodec
 }
 
 // Flags holds configuration options for directory stores.
@@ -50,10 +54,39 @@ func FromFlags(flags *Flags) Modifier {
 // Modifier configures the directory workspace.
 type Modifier func(*Workspace) error
 
+// WithKeyCodec sets the physical filename codec used by opened loaders.
+func WithKeyCodec(codec config.KeyCodec) Modifier {
+	return func(ws *Workspace) error {
+		if codec == nil {
+			return fmt.Errorf("directory key codec is required")
+		}
+		ws.keyCodec = codec
+		return nil
+	}
+}
+
+// WithScopeCodec sets the physical directory-name codec for application and
+// namespace components. It is independent from the codec for flat loader keys.
+// Identity encoding is intended only for legacy layouts because separators in
+// a component would otherwise create additional directories.
+func WithScopeCodec(codec config.KeyCodec) Modifier {
+	return func(ws *Workspace) error {
+		if codec == nil {
+			return fmt.Errorf("directory scope codec is required")
+		}
+		ws.scopeCodec = codec
+		return nil
+	}
+}
+
 // New returns a directory loader workspace rooted at the provided path.
 // If root is empty, the user config directory is used.
 func New(root string, mods ...Modifier) *Workspace {
-	ws := &Workspace{root: normalizeRoot(root)}
+	ws := &Workspace{
+		root:       normalizeRoot(root),
+		keyCodec:   config.DefaultKeyCodec(),
+		scopeCodec: config.DefaultKeyCodec(),
+	}
 	for _, mod := range mods {
 		if mod != nil {
 			_ = mod(ws)
@@ -68,11 +101,14 @@ func (d *Workspace) Open(app string, namespaces ...string) (config.Loader, error
 	if err != nil {
 		return nil, err
 	}
-	return OpenDir(path)
+	return &DirectoryStore{path: path, keyCodec: d.keyCodec}, nil
 }
 
 // Explore returns an explorer that lists child namespaces.
 func (d *Workspace) Explore(app string, namespaces ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	return &explorator{backend: d, app: app, base: append([]string(nil), namespaces...)}, nil
 }
 
@@ -124,7 +160,10 @@ func (d *Workspace) ParsePath(path string) (config.ParsedPath, error) {
 	if ext != "" {
 		key = strings.TrimSuffix(base, ext)
 	}
-	key = config.DecodeKey(key)
+	key, err = d.keyCodec.Decode(key)
+	if err != nil {
+		return config.ParsedPath{}, err
+	}
 
 	return config.ParsedPath{
 		StoreRoot: config.StoreRoot{
@@ -140,11 +179,24 @@ func (d *Workspace) Close() error {
 }
 
 func (d *Workspace) namespacePath(app string, namespaces ...string) (string, error) {
-	if d.root == "" {
-		return GetConfigDir(app, namespaces...)
+	components, err := config.EncodeScope(d.scopeCodecFor(app), app, namespaces...)
+	if err != nil {
+		return "", err
 	}
-	parts := append([]string{d.root, app}, namespaces...)
-	return filepath.Join(parts...), nil
+	if d.root != "" && app == "/" {
+		return filepath.Join(append([]string{d.root}, components[1:]...)...), nil
+	}
+	if d.root == "" {
+		return configDirForEncodedScope(components)
+	}
+	return filepath.Join(append([]string{d.root}, components...)...), nil
+}
+
+func (d *Workspace) scopeCodecFor(app string) config.KeyCodec {
+	if d.root != "" && app == "/" {
+		return config.IdentityKeyCodec{}
+	}
+	return d.scopeCodec
 }
 
 type explorator struct {
@@ -179,9 +231,15 @@ func (e *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		return nil, err
 	}
 	children := make([]string, 0, len(entries))
+	scopeCodec := e.backend.scopeCodecFor(e.app)
 	for _, entry := range entries {
 		if entry.IsDir() {
-			children = append(children, entry.Name())
+			name := entry.Name()
+			name, err = scopeCodec.Decode(name)
+			if err != nil {
+				return nil, err
+			}
+			children = append(children, name)
 		}
 	}
 	descs := config.SortedNamespaceDescriptors(e.base, children)
@@ -199,10 +257,19 @@ func (e *explorator) Delete(desc config.Descriptor) error {
 	}
 	defer root.Close()
 	path := config.NamespacePathFromDescriptor(e.base, desc)
-	rel := path[len(e.base):]
-	target := filepath.Join(rel...)
+	targetPath, err := e.backend.namespacePath(e.app, path...)
+	if err != nil {
+		return err
+	}
+	target, err := filepath.Rel(parent, targetPath)
+	if err != nil {
+		return err
+	}
 	if target == "" || target == "." {
 		return fmt.Errorf("refusing to delete empty namespace path")
+	}
+	if target == ".." || strings.HasPrefix(target, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("refusing to delete namespace outside explorer scope")
 	}
 	if _, err := root.Lstat(target); err != nil {
 		if os.IsNotExist(err) {

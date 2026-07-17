@@ -438,6 +438,9 @@ func NewStreamLayoutWorkspace(workspace StreamWorkspace) ObjectWorkspace {
 }
 
 func (w *streamLayoutWorkspace) Open(name string, namespace ...string) (ObjectLayout, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.workspace == nil {
@@ -479,6 +482,9 @@ func NewHeaderLayoutWorkspace(workspace StreamWorkspace, payloadCodec PayloadCod
 }
 
 func (w *headerLayoutWorkspace) Open(name string, namespace ...string) (ObjectLayout, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.workspace == nil {
@@ -523,6 +529,9 @@ func NewSidecarLayoutWorkspace(payload StreamWorkspace, metadata config.StoreWor
 }
 
 func (w *sidecarLayoutWorkspace) Open(name string, namespace ...string) (ObjectLayout, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.payload == nil || w.metadata == nil {

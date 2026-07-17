@@ -35,6 +35,9 @@ type simpleWorkspace struct {
 }
 
 func (s *simpleWorkspace) Open(name string, namespace ...string) (Store, error) {
+	if err := ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	loader, err := s.workspace.Open(name, namespace...)
 	if err != nil {
 		return nil, err
@@ -43,6 +46,9 @@ func (s *simpleWorkspace) Open(name string, namespace ...string) (Store, error) 
 }
 
 func (s *simpleWorkspace) Explore(name string, namespace ...string) (Explorer, error) {
+	if err := ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	return s.workspace.Explore(name, namespace...)
 }
 

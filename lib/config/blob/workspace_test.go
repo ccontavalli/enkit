@@ -1,10 +1,9 @@
 package blob
 
 import (
-	"bytes"
 	"errors"
+	"fmt"
 	"io"
-	"io/fs"
 	"net/url"
 	"testing"
 	"time"
@@ -15,8 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var _ Workspace = (*storeWorkspace)(nil)
-var _ StreamWorkspace = (*streamWorkspace)(nil)
 var _ StreamWorkspace = (*loaderWorkspaceAdapter)(nil)
 var _ Store = (*prefixedStore)(nil)
 var _ StreamLoader = (*prefixedStreamLoader)(nil)
@@ -122,7 +119,7 @@ func (w *scopeWorkspace) Open(name string, namespace ...string) (Store, error) {
 }
 func (w *scopeWorkspace) Close() error { return nil }
 
-func TestWorkspacePrefixesStoreKeys(t *testing.T) {
+func TestPrefixStoreTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 	root := &workspaceTestStore{
 		list: []Descriptor{
 			Key("profiles/1234/avatar"),
@@ -131,9 +128,7 @@ func TestWorkspacePrefixesStoreKeys(t *testing.T) {
 			Key("misc/root"),
 		},
 	}
-	ws := NewWorkspace(root)
-	store, err := ws.Open("profiles", "1234")
-	require.NoError(t, err)
+	store := PrefixStore(root, "profiles/1234/")
 
 	list, err := store.List()
 	require.NoError(t, err)
@@ -154,18 +149,24 @@ func TestWorkspacePrefixesStoreKeys(t *testing.T) {
 
 	assert.NoError(t, store.Close())
 	assert.Equal(t, 0, root.closeCount)
-	assert.NoError(t, ws.Close())
-	assert.Equal(t, 1, root.closeCount)
 }
 
-func TestStreamWorkspacePrefixesLoaderKeys(t *testing.T) {
+func ExamplePrefixStore() {
+	backend := &workspaceTestStore{}
+	store := PrefixStore(backend, "thumbnails/")
+	_, _ = store.UploadURL(Key("2026/trip/photo.jpg"))
+	fmt.Println(backend.lastURLKey)
+
+	// Output:
+	// thumbnails/2026/trip/photo.jpg
+}
+
+func TestPrefixStreamLoaderTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 	root := memory.Open()
 	require.NoError(t, root.Write("profiles/1234/avatar", []byte("image")))
 	require.NoError(t, root.Write("profiles/other/avatar", []byte("other")))
 
-	ws := NewStreamWorkspace(root)
-	loader, err := ws.Open("profiles", "1234")
-	require.NoError(t, err)
+	loader := PrefixStreamLoader(root, "profiles/1234/")
 
 	keys, err := loader.List()
 	require.NoError(t, err)
@@ -189,7 +190,6 @@ func TestStreamWorkspacePrefixesLoaderKeys(t *testing.T) {
 	assert.Equal(t, []byte("hello"), got)
 
 	assert.NoError(t, loader.Close())
-	assert.NoError(t, ws.Close())
 }
 
 func TestWrapLoaderWorkspaceAdaptsConfigLoaderWorkspace(t *testing.T) {
@@ -222,6 +222,29 @@ func TestWrapLoaderWorkspaceAdaptsConfigLoaderWorkspace(t *testing.T) {
 	assert.Equal(t, []byte("image"), data)
 }
 
+func TestWrapLoaderWorkspaceDelegatesFlatKeysToBackend(t *testing.T) {
+	raw := memory.NewMarshal()
+	ws := WrapLoaderWorkspace(raw)
+	loader, err := ws.Open("profiles", "1234")
+	require.NoError(t, err)
+
+	writer, err := loader.Writer("images/avatar%large")
+	require.NoError(t, err)
+	_, err = writer.Write([]byte("image"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	physical, err := raw.Open("profiles", "1234")
+	require.NoError(t, err)
+	data, err := physical.Read("images/avatar%large")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("image"), data)
+
+	keys, err := loader.List(config.WithStartFrom(config.Key("images/avatar%large")), config.WithLimit(1))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"images/avatar%large"}, keys)
+}
+
 func TestWrapLoaderWorkspaceRejectsNonStreamLoaders(t *testing.T) {
 	ws := WrapLoaderWorkspace(loaderOnlyWorkspace{})
 	_, err := ws.Open("profiles", "1234")
@@ -246,8 +269,7 @@ func TestStoreScopeRunOpensAndClosesStore(t *testing.T) {
 }
 
 func TestStreamScopeRunReturnsValue(t *testing.T) {
-	root := memory.Open()
-	ws := NewStreamWorkspace(root)
+	ws := WrapLoaderWorkspace(memory.NewMarshal())
 	scope := NewStreamScope(ws, "profiles", "1234")
 
 	value, err := UseStream(scope, func(loader StreamLoader) (string, error) {
@@ -306,32 +328,19 @@ func TestStoreScopeChildAndRoot(t *testing.T) {
 	}, child.Root())
 }
 
-func TestWorkspaceOpenRejectsEmptyName(t *testing.T) {
-	ws := NewWorkspace(&workspaceTestStore{})
-	_, err := ws.Open("", "1234")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "cannot be empty")
-}
-
-func TestWorkspaceCloseRejectsFurtherOpen(t *testing.T) {
-	ws := NewWorkspace(&workspaceTestStore{})
-	require.NoError(t, ws.Close())
-	_, err := ws.Open("profiles", "1234")
-	require.Error(t, err)
-	assert.ErrorIs(t, err, fs.ErrClosed)
-}
-
-func TestNewStreamWorkspaceRoundTripBytes(t *testing.T) {
-	root := memory.Open()
-	ws := NewStreamWorkspace(root)
+func TestWrappedLoaderWorkspaceRoundTripBytes(t *testing.T) {
+	root := memory.NewMarshal()
+	ws := WrapLoaderWorkspace(root)
 	loader, err := ws.Open("profiles", "1234")
 	require.NoError(t, err)
 	writer, err := loader.Writer("hello.txt")
 	require.NoError(t, err)
-	_, err = io.Copy(writer, bytes.NewBufferString("world"))
+	_, err = io.WriteString(writer, "world")
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
-	data, err := root.Read("profiles/1234/hello.txt")
+	raw, err := root.Open("profiles", "1234")
+	require.NoError(t, err)
+	data, err := raw.Read("hello.txt")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("world"), data)
 }

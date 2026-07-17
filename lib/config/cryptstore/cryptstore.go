@@ -35,8 +35,8 @@ type Modifiers []Modifier
 //
 // The configured codec must be deterministic and reversible. cryptstore encodes the
 // plaintext key independently for every Read, Write, Delete, and list decode step, so
-// randomized encoders cannot be used here. If omitted, cryptstore keeps plaintext keys
-// and uses config.DefaultKeyCodec() for escaping.
+// randomized encoders cannot be used here. If omitted, cryptstore passes keys through;
+// the concrete storage backend remains responsible for physical escaping.
 func WithKeyCodec(codec config.KeyCodec) Modifier {
 	return func(o *options) error {
 		if codec == nil {
@@ -71,7 +71,7 @@ func WithStreamEncoder(encoder token.StreamEncoder) Modifier {
 
 func defaultOptions() options {
 	return options{
-		keyCodec: config.DefaultKeyCodec(),
+		keyCodec: config.IdentityKeyCodec{},
 	}
 }
 

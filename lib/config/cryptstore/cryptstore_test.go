@@ -141,7 +141,7 @@ func TestFromFlagsUsesPlainKeysByDefault(t *testing.T) {
 
 	require.NoError(t, wrapped.Write("a/b", []byte("top-secret")))
 
-	stored, err := raw.Read(config.EncodeKey("a/b"))
+	stored, err := raw.Read("a/b")
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "top-secret")
 
@@ -200,7 +200,7 @@ func TestLoaderWrapEncryptsAtRest(t *testing.T) {
 	err = wrapped.Write("a/b", []byte("top-secret"))
 	require.NoError(t, err)
 
-	stored, err := raw.Read(config.EncodeKey("a/b"))
+	stored, err := raw.Read("a/b")
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "top-secret")
 

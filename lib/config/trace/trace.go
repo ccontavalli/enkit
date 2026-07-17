@@ -305,6 +305,9 @@ type tracedWorkspace struct {
 }
 
 func (t *tracedWorkspace) Open(app string, namespace ...string) (config.Store, error) {
+	if err := config.ValidateScope(app, namespace...); err != nil {
+		return nil, err
+	}
 	key := storeName(app, namespace)
 	t.logStart("WorkspaceOpen", key)
 	store, err := t.workspace.Open(app, namespace...)
@@ -317,6 +320,9 @@ func (t *tracedWorkspace) Open(app string, namespace ...string) (config.Store, e
 }
 
 func (t *tracedWorkspace) Explore(app string, namespace ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespace...); err != nil {
+		return nil, err
+	}
 	key := storeName(app, namespace)
 	t.logStart("WorkspaceExplore", key)
 	explorer, err := t.workspace.Explore(app, namespace...)

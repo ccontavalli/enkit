@@ -87,7 +87,7 @@ func TestStreamLoaderWrapEncryptsAtRest(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
 
-	stored, err := raw.Read(config.EncodeKey("a/b"))
+	stored, err := raw.Read("a/b")
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "top-secret")
 
@@ -118,7 +118,7 @@ func TestStreamLoaderWrapPreservesListWithCustomKeyCodec(t *testing.T) {
 }
 
 func TestStreamWorkspaceWrapOpensEncryptedNamespaces(t *testing.T) {
-	raw := blob.NewStreamWorkspace(memory.Open())
+	raw := blob.WrapLoaderWorkspace(memory.NewMarshal())
 	wrapped, err := NewStreamWorkspace(raw, WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
 

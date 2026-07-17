@@ -1,3 +1,114 @@
+// Package blob provides workspace-scoped storage for large byte payloads.
+// Stores transfer payloads through upload and download URLs, while StreamLoader
+// provides direct Reader and Writer access used to build locally served stores.
+//
+// # Hierarchy and flat keys
+//
+// Workspace.Open is the only operation that selects application and namespace
+// hierarchy:
+//
+//	store, err := workspace.Open("gallery", "photos", "originals")
+//
+// Every key subsequently passed to that Store is one flat, opaque logical
+// string:
+//
+//	url, err := store.UploadURL(Key("2026/trip/photo.jpg"))
+//
+// The slashes in "2026/trip/photo.jpg" are key data. They do not create more
+// namespaces or filesystem directories. To select another namespace, call
+// Workspace.Open with another namespace component.
+
+// Application and explicit namespace components must be non-empty. Workspace
+// implementations and adapters validate this logical scope consistently, but
+// only concrete storage backends encode and join its physical representation.
+// Wrappers pass the original components through and must not encode them again.
+//
+// Concrete backends own physical representation. A directory backend might map
+// the example above to:
+//
+//	<root>/gallery/photos/originals/2026%2Ftrip%2Fphoto.jpg
+//
+// An S3 backend may use a corresponding object prefix and encoded final object
+// name. Database backends can generally store the logical key unchanged. List
+// always returns the original logical key, regardless of physical layout.
+//
+// Layouts, serving, routing, tracing, encryption, and PrefixStore are logical
+// layers. They must not perform backend escaping. PrefixStore(store, "thumbs/")
+// followed by Key("2026/photo.jpg") sends the complete logical key
+// "thumbs/2026/photo.jpg" to the backend, which encodes it once.
+//
+// # Directory-backed streams
+//
+// A config directory workspace already implements application and namespace
+// hierarchy. Adapt it to direct blob streams with WrapLoaderWorkspace:
+//
+//	dirs := directory.New("/var/lib/myapp/blobs")
+//	streams := blob.WrapLoaderWorkspace(dirs)
+//	loader, err := streams.Open("gallery", "photos")
+//	if err != nil {
+//		return err
+//	}
+//	defer loader.Close()
+//	writer, err := loader.Writer("2026/trip/photo.jpg")
+//	if err != nil {
+//		return err
+//	}
+//	if _, err := writer.Write(data); err != nil {
+//		_ = writer.Close()
+//		return err
+//	}
+//	err = writer.Close()
+//
+// WrapLoaderWorkspace owns the supplied workspace. Close the StreamWorkspace
+// when the application shuts down.
+//
+// # Serving directory-backed blobs
+//
+// NewLayoutServeWorkspace turns a StreamWorkspace into a URL-oriented
+// Workspace and registers shared HTTP handlers:
+//
+//	dirs := directory.New("/var/lib/myapp/blobs")
+//	workspace, err := blob.NewLayoutServeWorkspace(
+//		mux.HandleFunc,
+//		publicBaseURL,
+//		blob.WithLayoutServePayloadWorkspace(blob.WrapLoaderWorkspace(dirs)),
+//		blob.WithLayoutServeLayout(blob.ServeLayoutHeader),
+//	)
+//
+// Header layout stores metadata and payload together. Stream layout stores only
+// payload bytes. Sidecar layout stores payload and metadata separately and also
+// requires WithLayoutServeMetadataWorkspace. See
+// ExampleNewLayoutServeWorkspace and ExampleNewLayoutServeWorkspace_sidecar for
+// complete upload and download examples.
+//
+// # S3-backed blobs
+//
+// S3 already produces transfer URLs, so it implements Workspace directly and
+// does not need the local serving stack:
+//
+//	workspace, err := s3.NewWorkspace(
+//		s3.WithBucket("my-bucket"),
+//		s3.WithPrefix("production/blobs"),
+//	)
+//	store, err := workspace.Open("gallery", "photos")
+//	upload, err := store.UploadURL(blob.Key("2026/trip/photo.jpg"))
+//
+// # Lower-level composition
+//
+// Use NewServeWorkspace when an application already has a complete
+// ObjectWorkspace assembled with NewHeaderLayoutWorkspace,
+// NewSidecarLayoutWorkspace, NewStreamLayoutWorkspace, or a custom layout. Use
+// NewLayoutServeWorkspace for the common case where the package should assemble
+// the layout from payload and metadata workspaces.
+//
+// CodecStore is only for adapting a standalone third-party physical Store that
+// does not already expose logical keys. First-party backend stores encode keys
+// themselves and must not be wrapped in CodecStore.
+//
+// URL codecs are separate from storage-key encoding. Use TokenCodec through
+// WithCodec or WithLayoutServeURLCodec when generated URLs must prevent key or
+// transfer-parameter tampering. See ExampleServeStore for the lower-level URL
+// serving primitives.
 package blob
 
 import (
@@ -8,51 +119,36 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 )
 
-// Package blob provides a small blob-storage interface with URL-based access.
-//
-// Typical server-side usage starts with NewLayoutServeWorkspace. Use it for
-// application-owned blob storage when you have a payload StreamWorkspace, maybe
-// a metadata StoreWorkspace, and want this package to assemble one of the
-// standard header, sidecar, or stream layouts and register HTTP handlers.
-//
-// Use NewServeWorkspace only when you already have a complete ObjectWorkspace,
-// for example because you assembled a custom layout stack with
-// NewHeaderLayoutWorkspace, NewSidecarLayoutWorkspace, NewStreamLayoutWorkspace,
-// a custom PayloadCodec, or your own ObjectWorkspace implementation.
-//
-// See ExampleNewLayoutServeWorkspace and ExampleNewLayoutServeWorkspace_sidecar for
-// the recommended high-level path. See ExampleServeStore for the lower-level
-// serving primitives.
-//
-// If you need to prevent tampering with keys or download parameters, use
-// URL codecs. For example, use TokenCodec with a symmetric token
-// encoder and pass it via WithCodec.
-//
-// StreamLoader uses string keys (same as config.Loader), while Store exposes
-// config.Descriptor to match the config.Store API.
 type Descriptor = config.Descriptor
+
+// Key identifies one flat logical blob key. Slashes are data; use
+// Workspace.Open to select application and namespace hierarchy.
 type Key = config.Key
 
-// Workspace opens namespace-scoped blob stores.
+// Workspace opens blob stores in application and namespace hierarchy.
 type Workspace interface {
 	Open(name string, namespace ...string) (Store, error)
 	Close() error
 }
 
-// StreamWorkspace opens namespace-scoped blob stream loaders.
+// StreamWorkspace opens blob stream loaders in application and namespace
+// hierarchy.
 type StreamWorkspace interface {
 	Open(name string, namespace ...string) (StreamLoader, error)
 	Close() error
 }
 
-// ObjectWorkspace opens namespace-scoped object layouts.
+// ObjectWorkspace opens namespace-scoped object layouts whose operations use
+// logical object keys.
 type ObjectWorkspace interface {
 	Open(name string, namespace ...string) (ObjectLayout, error)
 	Close() error
 }
 
-// Store is a URL-first interface for large blobs.
+// Store is a URL-first interface for large blobs. Its keys are flat logical
+// strings: a slash is key data, not a path or namespace separator.
 type Store interface {
+	// List returns flat logical keys in this store.
 	List() ([]Descriptor, error)
 
 	// Stat returns blob metadata without reading blob payload bytes.
@@ -88,7 +184,8 @@ type Stat struct {
 	ChecksumAlgorithm string
 }
 
-// StreamLoader provides streaming access to a backend.
+// StreamLoader provides streaming access to a backend using flat logical keys.
+// A slash in a name is data and does not select another namespace.
 type StreamLoader interface {
 	List(mods ...config.ListModifier) ([]string, error)
 

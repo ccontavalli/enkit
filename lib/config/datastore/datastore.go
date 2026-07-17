@@ -97,6 +97,9 @@ var DefaultKeyGenerator = func(root *datastore.Key) KeyGenerator {
 // DefaultKeyInitializer returns a KeyGenerator using "app=myapp,ns=namespace,ns=namespace,..."
 // as root based on Open() parameters.
 var DefaultKeyInitializer KeyInitializer = func(app string, namespaces ...string) (KeyGenerator, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	root := datastore.NameKey(KindApp, app, nil)
 	for _, ns := range namespaces {
 		root = datastore.NameKey(KindNs, ns, root)
@@ -207,6 +210,9 @@ func New(mods ...Modifier) (*Datastore, error) {
 }
 
 func (ds *Datastore) Open(app string, namespaces ...string) (config.Store, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	generator, err := ds.InitializeKey(app, namespaces...)
 	if err != nil {
 		return nil, err
@@ -217,6 +223,9 @@ func (ds *Datastore) Open(app string, namespaces ...string) (config.Store, error
 
 // Explore returns a store that lists child namespaces under the provided path.
 func (ds *Datastore) Explore(app string, namespaces ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	generator, err := ds.InitializeKey(app, namespaces...)
 	if err != nil {
 		return nil, err

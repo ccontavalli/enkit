@@ -7,7 +7,10 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 )
 
-// CodecStore wraps a Store and encodes/decodes descriptor keys.
+// CodecStore adapts a standalone physical Store to the logical Store contract
+// by encoding and decoding descriptor keys. First-party backend Store
+// implementations already perform this conversion and should not be wrapped
+// in CodecStore.
 type CodecStore struct {
 	store Store
 	codec config.KeyCodec
@@ -41,7 +44,7 @@ func WithKeyCodec(codec config.KeyCodec) CodecStoreOption {
 	}
 }
 
-// NewCodecStore wraps a Store with a key codec.
+// NewCodecStore adapts a standalone physical Store with a key codec.
 func NewCodecStore(store Store, mods ...CodecStoreOption) (Store, error) {
 	if store == nil {
 		return nil, fmt.Errorf("store is required")
@@ -56,7 +59,7 @@ func NewCodecStore(store Store, mods ...CodecStoreOption) (Store, error) {
 	return &CodecStore{store: store, codec: opts.codec}, nil
 }
 
-// WrapCodecStore wraps a Store with the provided key codec.
+// WrapCodecStore adapts a standalone physical Store with the provided key codec.
 func WrapCodecStore(store Store, codec config.KeyCodec) Store {
 	return &CodecStore{store: store, codec: codec}
 }

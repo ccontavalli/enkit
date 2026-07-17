@@ -9,10 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path"
 	"strings"
 	"time"
 
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/multierror"
@@ -240,6 +240,9 @@ func (d *DNS) GetEndpoints() ([]Endpoint, []error) {
 }
 
 func (d *DNS) Open(app string, namespaces ...string) (*Remote, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	endpoints, errs := d.GetEndpoints()
 
 	if len(endpoints) > 0 {
@@ -298,7 +301,14 @@ type Remote struct {
 }
 
 func (u *HTTP) Open(app string, namespaces ...string) (*Remote, error) {
-	return &Remote{http: u, path: path.Join(append([]string{app}, namespaces...)...)}, nil
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
+	remotePath, err := encodeRemotePath(append([]string{app}, namespaces...)...)
+	if err != nil {
+		return nil, err
+	}
+	return &Remote{http: u, path: remotePath}, nil
 }
 
 func WriteEndpoint(endpoint Endpoint, upath string, data []byte) error {
@@ -311,7 +321,8 @@ func WriteEndpoint(endpoint Endpoint, upath string, data []byte) error {
 
 	// Make a copy of the url.
 	url := *endpoint.URL
-	url.Path = path.Join(url.Path, upath)
+	url.Path = appendRemotePath(url.Path, upath)
+	url.RawPath = ""
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -347,7 +358,8 @@ func ReadEndpoint(endpoint Endpoint, upath string) ([]byte, error) {
 
 	// Make a copy of the url.
 	url := *endpoint.URL
-	url.Path = path.Join(url.Path, upath)
+	url.Path = appendRemotePath(url.Path, upath)
+	url.RawPath = ""
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -374,9 +386,14 @@ func ReadEndpoint(endpoint Endpoint, upath string) ([]byte, error) {
 }
 
 func (r *Remote) Read(name string) ([]byte, error) {
+	encodedName, err := encodeRemotePath(name)
+	if err != nil {
+		return nil, err
+	}
+	remotePath := appendRemotePath(r.path, encodedName)
 	errs := []error{}
 	for _, endpoint := range r.http.endpoints {
-		data, err := ReadEndpoint(endpoint, path.Join(r.path, name))
+		data, err := ReadEndpoint(endpoint, remotePath)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -388,9 +405,14 @@ func (r *Remote) Read(name string) ([]byte, error) {
 }
 
 func (r *Remote) Write(name string, data []byte) error {
+	encodedName, err := encodeRemotePath(name)
+	if err != nil {
+		return err
+	}
+	remotePath := appendRemotePath(r.path, encodedName)
 	errs := []error{}
 	for _, endpoint := range r.http.endpoints {
-		err := WriteEndpoint(endpoint, path.Join(r.path, name), data)
+		err := WriteEndpoint(endpoint, remotePath, data)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -405,4 +427,40 @@ func (r *Remote) Write(name string, data []byte) error {
 		return nil
 	}
 	return multierror.New(errs)
+}
+
+func encodeRemotePath(components ...string) (string, error) {
+	codec := config.DefaultKeyCodec()
+	encoded := make([]string, len(components))
+	for i, component := range components {
+		value, err := codec.Encode(component)
+		if err != nil {
+			return "", fmt.Errorf("encode remote path component %d: %w", i, err)
+		}
+		// URL path processors may normalize exact dot segments even when no
+		// logical slash was present, so keep their physical form unambiguous.
+		switch value {
+		case ".":
+			value = "%2E"
+		case "..":
+			value = "%2E%2E"
+		}
+		encoded[i] = value
+	}
+	return strings.Join(encoded, "/"), nil
+}
+
+func appendRemotePath(base string, relative string) string {
+	if relative == "" {
+		return base
+	}
+	left := strings.TrimRight(base, "/")
+	right := strings.TrimLeft(relative, "/")
+	if left == "" {
+		if strings.HasPrefix(base, "/") {
+			return "/" + right
+		}
+		return right
+	}
+	return left + "/" + right
 }

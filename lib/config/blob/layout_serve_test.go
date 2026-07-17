@@ -6,10 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config"
+	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/stretchr/testify/assert"
@@ -171,6 +174,48 @@ func ExampleNewLayoutServeWorkspace() {
 	// Output:
 	// payload: hello header
 	// content type: text/plain
+}
+
+func ExampleWrapLoaderWorkspace() {
+	root, err := os.MkdirTemp("", "blob-streams")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(root)
+
+	workspace := WrapLoaderWorkspace(directory.New(root))
+	defer workspace.Close()
+	loader, err := workspace.Open("gallery", "photos", "originals")
+	if err != nil {
+		panic(err)
+	}
+	defer loader.Close()
+	writer, err := loader.Writer("2026/trip/photo.jpg")
+	if err != nil {
+		panic(err)
+	}
+	if _, err := writer.Write([]byte("image")); err != nil {
+		_ = writer.Close()
+		panic(err)
+	}
+	if err := writer.Close(); err != nil {
+		panic(err)
+	}
+
+	keys, err := loader.List()
+	if err != nil {
+		panic(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "gallery", "photos", "originals"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("logical:", keys[0])
+	fmt.Println("physical:", entries[0].Name())
+
+	// Output:
+	// logical: 2026/trip/photo.jpg
+	// physical: 2026%2Ftrip%2Fphoto.jpg
 }
 
 func ExampleNewLayoutServeWorkspace_sidecar() {

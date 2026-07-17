@@ -100,6 +100,9 @@ type loaderWorkspaceWrap struct {
 }
 
 func (w *loaderWorkspaceWrap) Open(name string, namespace ...string) (config.Loader, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	loader, err := w.workspace.Open(name, namespace...)
 	if err != nil {
 		return nil, err
@@ -108,6 +111,9 @@ func (w *loaderWorkspaceWrap) Open(name string, namespace ...string) (config.Loa
 }
 
 func (w *loaderWorkspaceWrap) Explore(name string, namespace ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	return w.workspace.Explore(name, namespace...)
 }
 

@@ -12,7 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/blob"
+	blobs3 "github.com/ccontavalli/enkit/lib/config/blob/s3"
+	configfactory "github.com/ccontavalli/enkit/lib/config/factory"
 	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/token"
@@ -78,6 +81,7 @@ func testRng() *rand.Rand {
 func TestDefaultFlagsAndRegister(t *testing.T) {
 	flags := DefaultFlags()
 	require.Equal(t, BackendSelfServe, flags.Backend)
+	require.Equal(t, KeyCodecEscaped, flags.KeyCodec)
 	require.NotNil(t, flags.SelfServe)
 	require.NotNil(t, flags.Remote)
 	require.NotNil(t, flags.Remote.S3)
@@ -86,6 +90,7 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	flags.Register(set, "app-")
 
 	assert.Contains(t, set.strings, "app-blob-backend")
+	assert.Contains(t, set.strings, "app-blob-key-codec")
 	assert.Contains(t, set.strings, "app-blob-selfserve-base-url")
 	assert.Contains(t, set.strings, "app-blob-selfserve-prefix")
 	assert.Contains(t, set.strings, "app-blob-selfserve-layout")
@@ -96,6 +101,86 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	assert.Contains(t, set.byteFiles, "app-blob-selfserve-url-token-encryption-key")
 	assert.Contains(t, set.byteFiles, "app-blob-selfserve-encryption-keyset")
 	assert.NotContains(t, set.bools, "app-blob-selfserve-encryption")
+}
+
+func TestKeyCodecSelection(t *testing.T) {
+	escaped, err := KeyCodecByName(KeyCodecEscaped)
+	require.NoError(t, err)
+	value, err := escaped.Encode("path/image%name")
+	require.NoError(t, err)
+	assert.Equal(t, "path%2Fimage%25name", value)
+
+	raw, err := KeyCodecByName(KeyCodecRaw)
+	require.NoError(t, err)
+	value, err = raw.Encode("path/image%name")
+	require.NoError(t, err)
+	assert.Equal(t, "path/image%name", value)
+
+	_, err = KeyCodecByName("unknown")
+	require.EqualError(t, err, "unknown blob key codec: unknown")
+}
+
+func TestWithKeyCodecConfiguresBackendOptions(t *testing.T) {
+	opts := defaultOptions()
+	require.NoError(t, WithKeyCodec(config.IdentityKeyCodec{})(&opts))
+
+	selfServe := defaultSelfServeOptions()
+	require.NoError(t, SelfServeModifiers(opts.SelfServe).Apply(&selfServe))
+	encoded, err := selfServe.KeyCodec.Encode("path/image")
+	require.NoError(t, err)
+	assert.Equal(t, "path/image", encoded)
+
+	remote := RemoteOptions{KeyCodec: config.DefaultKeyCodec()}
+	require.NoError(t, RemoteModifiers(opts.Remote).Apply(&remote))
+	encoded, err = remote.KeyCodec.Encode("path/image")
+	require.NoError(t, err)
+	assert.Equal(t, "path/image", encoded)
+}
+
+func TestBackendKeyCodecCanOverrideCommonCodec(t *testing.T) {
+	opts := defaultOptions()
+	require.NoError(t, Modifiers{
+		WithKeyCodec(config.IdentityKeyCodec{}),
+		WithSelfServeOptions(WithSelfServeKeyCodec(config.DefaultKeyCodec())),
+	}.Apply(&opts))
+
+	selfServe := defaultSelfServeOptions()
+	require.NoError(t, SelfServeModifiers(opts.SelfServe).Apply(&selfServe))
+	encoded, err := selfServe.KeyCodec.Encode("path/image")
+	require.NoError(t, err)
+	assert.Equal(t, "path%2Fimage", encoded)
+
+	remote := RemoteOptions{KeyCodec: config.DefaultKeyCodec()}
+	require.NoError(t, RemoteModifiers(opts.Remote).Apply(&remote))
+	encoded, err = remote.KeyCodec.Encode("path/image")
+	require.NoError(t, err)
+	assert.Equal(t, "path/image", encoded)
+}
+
+func TestS3KeyCodecOptionOverridesRemoteDefault(t *testing.T) {
+	workspace, err := NewRemoteWorkspace(
+		testRng(),
+		BackendS3,
+		WithRemoteKeyCodec(config.DefaultKeyCodec()),
+		WithS3Options(
+			blobs3.WithBucket("bucket"),
+			blobs3.WithRegion("us-east-1"),
+			blobs3.WithEndpoint("https://s3.example.com"),
+			blobs3.WithPathStyle(true),
+			blobs3.WithCredentials("access", "secret", ""),
+			blobs3.WithKeyCodec(config.IdentityKeyCodec{}),
+		),
+	)
+	require.NoError(t, err)
+	defer workspace.Close()
+
+	store, err := workspace.Open("app")
+	require.NoError(t, err)
+	upload, err := store.UploadURL(blob.Key("path/key%"))
+	require.NoError(t, err)
+
+	assert.Contains(t, upload.EscapedPath(), "/app/path/key%25")
+	assert.NotContains(t, upload.EscapedPath(), "path%252Fkey%2525")
 }
 
 func TestEncryptionRegisterPreservesPreloadedKeyset(t *testing.T) {
@@ -149,6 +234,72 @@ func TestNewSelfServeHeaderWorkspaceUploadDownload(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "hello blob", string(body))
 	assert.Equal(t, "text/plain", resp.Header.Get("Content-Type"))
+}
+
+func TestCommonRawKeyCodecReachesSelfServeBackend(t *testing.T) {
+	tmpDir := t.TempDir()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	flags := DefaultFlags()
+	flags.KeyCodec = KeyCodecRaw
+	flags.SelfServe.BaseURL = server.URL
+	flags.SelfServe.Layout = LayoutHeader
+	flags.SelfServe.StreamStore.StoreType = "directory"
+	flags.SelfServe.StreamStore.Directory.Path = tmpDir
+
+	workspace, err := NewWorkspace(testRng(), mux.HandleFunc, FromFlags(flags))
+	require.NoError(t, err)
+	defer workspace.Close()
+	store, err := workspace.Open("app", "namespace")
+	require.NoError(t, err)
+	upload, err := store.UploadURL(blob.Key("legacy%name"))
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload")))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	_, err = os.Stat(filepath.Join(tmpDir, "app", "namespace", "legacy%name"))
+	require.NoError(t, err)
+}
+
+func TestSelfServePayloadStoreKeyCodecOverrideWins(t *testing.T) {
+	tmpDir := t.TempDir()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	flags := configfactory.DefaultFlags()
+	flags.StoreType = "directory"
+	flags.Directory.Path = tmpDir
+
+	workspace, err := NewSelfServeWorkspace(
+		testRng(),
+		mux.HandleFunc,
+		WithSelfServeBaseURL(server.URL),
+		WithSelfServePayloadStore(
+			configfactory.FromFlags(flags),
+			configfactory.WithKeyCodec(config.IdentityKeyCodec{}),
+		),
+	)
+	require.NoError(t, err)
+	defer workspace.Close()
+
+	store, err := workspace.Open("app")
+	require.NoError(t, err)
+	upload, err := store.UploadURL(blob.Key("legacy%name"))
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload")))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	_, err = os.Stat(filepath.Join(tmpDir, "app", "legacy%name"))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(tmpDir, "app", "legacy%25name"))
+	assert.True(t, os.IsNotExist(err), "payload-store codec override should keep raw filename")
 }
 
 func TestNewSelfServeWorkspaceWithoutFlags(t *testing.T) {
@@ -225,19 +376,19 @@ func TestSelfServeEncryptedHeaderStoresEncryptedPayload(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("secret.bin"), blob.WithContentType("application/octet-stream"))
+	upload, err := store.UploadURL(blob.Key("private/secret%.bin"), blob.WithContentType("application/octet-stream"))
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("secret payload")))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
 
-	raw, err := os.ReadFile(filepath.Join(tmpDir, "app", "secret.bin"))
+	raw, err := os.ReadFile(filepath.Join(tmpDir, "app", "private%2Fsecret%25.bin"))
 	require.NoError(t, err)
 	assert.Contains(t, string(raw[:16]), "ENKTBLOB")
 	assert.NotContains(t, string(raw), "secret payload")
 
-	download, err := store.DownloadURL(blob.Key("secret.bin"))
+	download, err := store.DownloadURL(blob.Key("private/secret%.bin"))
 	require.NoError(t, err)
 	resp, err = http.Get(download.String())
 	require.NoError(t, err)
@@ -245,6 +396,51 @@ func TestSelfServeEncryptedHeaderStoresEncryptedPayload(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	assert.Equal(t, "secret payload", string(body))
+}
+
+func TestSelfServeEncryptedStreamEncodesKeyOnce(t *testing.T) {
+	tmpDir := t.TempDir()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	keyset, err := token.GenerateStreamingKeyset(token.DefaultStreamKeyTemplate())
+	require.NoError(t, err)
+
+	flags := DefaultSelfServeFlags()
+	flags.BaseURL = server.URL
+	flags.Layout = LayoutStream
+	flags.StreamStore.StoreType = "directory"
+	flags.StreamStore.Directory.Path = tmpDir
+	flags.Encryption.Keyset = keyset
+
+	workspace, err := NewSelfServeWorkspace(testRng(), mux.HandleFunc, FromSelfServeFlags(flags))
+	require.NoError(t, err)
+	defer workspace.Close()
+
+	store, err := workspace.Open("app")
+	require.NoError(t, err)
+	key := blob.Key("private/stream%.bin")
+	upload, err := store.UploadURL(key)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("stream payload")))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	_, err = os.Stat(filepath.Join(tmpDir, "app", "private%2Fstream%25.bin"))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(tmpDir, "app", "private%252Fstream%2525.bin"))
+	assert.True(t, os.IsNotExist(err), "key must not be encoded twice")
+
+	download, err := store.DownloadURL(key)
+	require.NoError(t, err)
+	resp, err = http.Get(download.String())
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "stream payload", string(body))
 }
 
 func TestSelfServeSidecarLayoutUsesMetadataStore(t *testing.T) {
@@ -290,6 +486,42 @@ func TestSelfServeSidecarLayoutUsesMetadataStore(t *testing.T) {
 	require.NoError(t, err)
 	_, err = os.Stat(filepath.Join(tmpDir, "app", "sidecar.txt.json"))
 	assert.True(t, os.IsNotExist(err), "sidecar metadata should not be stored beside payloads")
+}
+
+func TestCommonRawKeyCodecReachesSidecarMetadata(t *testing.T) {
+	tmpDir := t.TempDir()
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	flags := DefaultFlags()
+	flags.KeyCodec = KeyCodecRaw
+	flags.SelfServe.BaseURL = server.URL
+	flags.SelfServe.Layout = LayoutSidecar
+	flags.SelfServe.StreamStore.StoreType = "directory"
+	flags.SelfServe.StreamStore.Directory.Path = tmpDir
+	flags.SelfServe.MetadataStore.StoreType = "directory:json"
+	flags.SelfServe.MetadataStore.Directory.Path = tmpDir
+
+	workspace, err := NewWorkspace(testRng(), mux.HandleFunc, FromFlags(flags))
+	require.NoError(t, err)
+	defer workspace.Close()
+
+	store, err := workspace.Open("app")
+	require.NoError(t, err)
+	upload, err := store.UploadURL(blob.Key("legacy%name"), blob.WithContentType("text/plain"))
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload")))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.NoError(t, resp.Body.Close())
+
+	_, err = os.Stat(filepath.Join(tmpDir, "app", "legacy%name"))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(tmpDir, "app", blob.DefaultLayoutServeSidecarMetadataNamespace, "legacy%name.json"))
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(tmpDir, "app", blob.DefaultLayoutServeSidecarMetadataNamespace, "legacy%25name.json"))
+	assert.True(t, os.IsNotExist(err), "sidecar metadata should use the configured key codec")
 }
 
 func TestSelfServeErrors(t *testing.T) {

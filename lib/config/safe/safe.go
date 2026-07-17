@@ -175,6 +175,9 @@ type workspace struct {
 }
 
 func (w *workspace) Open(app string, namespace ...string) (config.Store, error) {
+	if err := config.ValidateScope(app, namespace...); err != nil {
+		return nil, err
+	}
 	store, err := w.StoreWorkspace.Open(app, namespace...)
 	if err != nil {
 		return nil, err
@@ -185,6 +188,13 @@ func (w *workspace) Open(app string, namespace ...string) (config.Store, error) 
 		reg:   w.reg,
 		id:    id,
 	}, nil
+}
+
+func (w *workspace) Explore(app string, namespace ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespace...); err != nil {
+		return nil, err
+	}
+	return w.StoreWorkspace.Explore(app, namespace...)
 }
 
 func (w *workspace) ParsePath(path string) (config.ParsedPath, error) {

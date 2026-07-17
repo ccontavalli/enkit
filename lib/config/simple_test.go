@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -40,7 +41,7 @@ func (f failingKeyCodec) Decode(s string) (string, error) {
 	return s, nil
 }
 
-func TestSimpleStoreEncodesKeys(t *testing.T) {
+func TestDirectoryBackendEncodesSimpleStoreKeys(t *testing.T) {
 	base := t.TempDir()
 	loader, err := directory.OpenDir(base)
 	assert.NoError(t, err)
@@ -53,17 +54,17 @@ func TestSimpleStoreEncodesKeys(t *testing.T) {
 	files, err := loader.List()
 	assert.NoError(t, err)
 	assert.Len(t, files, 1)
-	assert.Equal(t, "a%2Fb%25.toml", files[0])
+	assert.Equal(t, "a/b%.toml", files[0])
 
 	var cfg simpleTestConfig
 	_, err = store.Unmarshal(config.Key(key), &cfg)
 	assert.NoError(t, err)
 	assert.Equal(t, "test", cfg.Value)
 
-	paths, err := loader.List()
+	_, err = os.Stat(filepath.Join(base, "a%2Fb%25.toml"))
 	assert.NoError(t, err)
-	assert.Len(t, paths, 1)
-	assert.Equal(t, filepath.Join(base, paths[0]), filepath.Join(base, "a%2Fb%25.toml"))
+	_, err = os.Stat(filepath.Join(base, "a", "b%.toml"))
+	assert.True(t, os.IsNotExist(err))
 }
 
 func TestDecodeKeyTolerance(t *testing.T) {

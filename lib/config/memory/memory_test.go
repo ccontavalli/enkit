@@ -10,6 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestNamespaceKeyEncodesEachHierarchyComponent(t *testing.T) {
+	key, err := namespaceKey("app/name", "namespace/name")
+	assert.NoError(t, err)
+	assert.Equal(t, "app%2Fname/namespace%2Fname", key)
+}
+
 func TestLoaderReadWriteDelete(t *testing.T) {
 	loader := Open()
 

@@ -244,7 +244,10 @@ func (s *SQLite) Close() error {
 
 // Open returns a Loader scoped to the provided app and namespaces.
 func (s *SQLite) Open(app string, namespaces ...string) (config.Loader, error) {
-	scope := storeScope(app, namespaces...)
+	scope, err := storeScope(app, namespaces...)
+	if err != nil {
+		return nil, err
+	}
 	loader, err := newLoader(s.db, scope)
 	if err != nil {
 		return nil, err
@@ -254,6 +257,9 @@ func (s *SQLite) Open(app string, namespaces ...string) (config.Loader, error) {
 
 // Explore returns a store that lists child namespaces under the provided path.
 func (s *SQLite) Explore(app string, namespaces ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	return &explorator{db: s.db, app: app, base: append([]string(nil), namespaces...)}, nil
 }
 
@@ -276,11 +282,16 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
 
-	prefix := storeScope(s.app, s.base...)
-	if prefix != "" {
-		prefix += "/"
+	scope, err := storeScope(s.app, s.base...)
+	if err != nil {
+		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT DISTINCT scope FROM configs WHERE scope LIKE ?`, prefix+"%")
+	lower, upper := descendantScopeBounds(scope)
+	rows, err := s.db.Query(
+		`SELECT DISTINCT scope FROM configs WHERE scope COLLATE BINARY >= ? AND scope COLLATE BINARY < ?`,
+		lower,
+		upper,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +303,10 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		if err := rows.Scan(&scope); err != nil {
 			return nil, err
 		}
-		rest := strings.TrimPrefix(scope, prefix)
+		if !strings.HasPrefix(scope, lower) {
+			return nil, fmt.Errorf("scope query returned %q outside prefix %q", scope, lower)
+		}
+		rest := strings.TrimPrefix(scope, lower)
 		if rest == "" {
 			continue
 		}
@@ -300,7 +314,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		if len(parts) == 0 || parts[0] == "" {
 			continue
 		}
-		childSet[parts[0]] = struct{}{}
+		childSet[config.DecodeKey(parts[0])] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -312,10 +326,18 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 
 func (s *explorator) Delete(desc config.Descriptor) error {
 	path := config.NamespacePathFromDescriptor(s.base, desc)
-	target := storeScope(s.app, path...)
-	prefix := target + "/"
+	target, err := storeScope(s.app, path...)
+	if err != nil {
+		return err
+	}
+	lower, upper := descendantScopeBounds(target)
 
-	res, err := s.db.Exec(`DELETE FROM configs WHERE scope = ? OR scope LIKE ?`, target, prefix+"%")
+	res, err := s.db.Exec(
+		`DELETE FROM configs WHERE scope = ? OR (scope COLLATE BINARY >= ? AND scope COLLATE BINARY < ?)`,
+		target,
+		lower,
+		upper,
+	)
 	if err != nil {
 		return err
 	}
@@ -330,6 +352,14 @@ func (s *explorator) Delete(desc config.Descriptor) error {
 }
 
 func (s *explorator) Close() error { return nil }
+
+func descendantScopeBounds(scope string) (string, string) {
+	// Scope components may contain UTF-8, but both bounds share those bytes.
+	// Incrementing the final ASCII '/' gives the exclusive prefix bound.
+	lower := scope + "/"
+	upper := scope + "0"
+	return lower, upper
+}
 
 type Loader struct {
 	db    *sql.DB
@@ -476,6 +506,21 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 	if opts.dsn == "" {
 		return nil, fmt.Errorf("sqlite dsn is required")
 	}
+	stringPragmas := []struct {
+		name  string
+		value *string
+	}{
+		{name: "journal_mode", value: &opts.journalMode},
+		{name: "synchronous", value: &opts.synchronous},
+		{name: "temp_store", value: &opts.tempStore},
+	}
+	for _, pragma := range stringPragmas {
+		normalized, err := normalizePragmaValue(pragma.name, *pragma.value)
+		if err != nil {
+			return nil, err
+		}
+		*pragma.value = normalized
+	}
 
 	db := sql.OpenDB(newSQLiteConnector(opts))
 	if opts.maxOpenConns > 0 {
@@ -495,6 +540,38 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func normalizePragmaValue(name string, value string) (string, error) {
+	normalized := strings.ToUpper(strings.TrimSpace(value))
+	if normalized == "" {
+		return "", nil
+	}
+
+	valid := false
+	switch name {
+	case "journal_mode":
+		switch normalized {
+		case "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "WAL", "OFF":
+			valid = true
+		}
+	case "synchronous":
+		switch normalized {
+		case "OFF", "NORMAL", "FULL", "EXTRA", "0", "1", "2", "3":
+			valid = true
+		}
+	case "temp_store":
+		switch normalized {
+		case "DEFAULT", "FILE", "MEMORY", "0", "1", "2":
+			valid = true
+		}
+	default:
+		return "", fmt.Errorf("unknown SQLite PRAGMA %q", name)
+	}
+	if !valid {
+		return "", fmt.Errorf("invalid SQLite %s value %q", name, value)
+	}
+	return normalized, nil
 }
 
 type sqliteConnector struct {
@@ -647,7 +724,6 @@ func newLoader(db *sql.DB, scope string) (*Loader, error) {
 	}, nil
 }
 
-func storeScope(app string, namespaces ...string) string {
-	parts := append([]string{app}, namespaces...)
-	return strings.Join(parts, "/")
+func storeScope(app string, namespaces ...string) (string, error) {
+	return config.JoinScope(config.DefaultKeyCodec(), "/", app, namespaces...)
 }

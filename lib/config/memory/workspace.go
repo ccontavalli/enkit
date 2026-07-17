@@ -22,7 +22,10 @@ func NewMarshal() *Workspace {
 
 // Open returns a loader for the provided namespace.
 func (m *Workspace) Open(name string, namespace ...string) (config.Loader, error) {
-	key := namespaceKey(name, namespace...)
+	key, err := namespaceKey(name, namespace...)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	loader, ok := m.paths[key]
 	if !ok {
@@ -35,6 +38,9 @@ func (m *Workspace) Open(name string, namespace ...string) (config.Loader, error
 
 // Explore returns an explorator for the provided namespace.
 func (m *Workspace) Explore(name string, namespace ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	return &simpleExplorator{explorer: m, app: name, base: append([]string(nil), namespace...)}, nil
 }
 
@@ -60,7 +66,10 @@ func (e *simpleExplorator) List(mods ...config.ListModifier) ([]config.Descripto
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
-	prefix := namespaceKey(e.app, e.base...)
+	prefix, err := namespaceKey(e.app, e.base...)
+	if err != nil {
+		return nil, err
+	}
 	if prefix != "" {
 		prefix += "/"
 	}
@@ -76,7 +85,7 @@ func (e *simpleExplorator) List(mods ...config.ListModifier) ([]config.Descripto
 		if len(parts) == 0 || parts[0] == "" {
 			continue
 		}
-		childSet[parts[0]] = struct{}{}
+		childSet[config.DecodeKey(parts[0])] = struct{}{}
 	}
 	e.explorer.mu.RUnlock()
 
@@ -86,7 +95,10 @@ func (e *simpleExplorator) List(mods ...config.ListModifier) ([]config.Descripto
 
 func (e *simpleExplorator) Delete(desc config.Descriptor) error {
 	path := config.NamespacePathFromDescriptor(e.base, desc)
-	target := namespaceKey(e.app, path...)
+	target, err := namespaceKey(e.app, path...)
+	if err != nil {
+		return err
+	}
 	prefix := target + "/"
 	deleted := false
 

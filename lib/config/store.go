@@ -26,6 +26,17 @@
 // - Open* returns a Store or Loader.
 // - Workspace.Open returns Store or Loader based on the interface.
 //
+// Workspace.Open selects application and namespace hierarchy. Application and
+// explicit namespace components must be non-empty; '/' within one component is
+// data, not another hierarchy boundary. Store and Loader keys are likewise flat
+// logical strings, so '/' inside a key does not select another namespace.
+//
+// Every workspace boundary validates logical scope components with
+// ValidateScope. Concrete storage backends then encode components independently
+// and join their physical representations when their storage model requires it.
+// Logical wrappers delegate that physical work to the wrapped backend and must
+// not encode components or flat keys again.
+//
 // The "server-config" string is ... just a string. A key by which the configuration
 // is known by. Different Store implementations will use it differently: they may
 // turn it into a file name, into the key of a database, ...
@@ -70,7 +81,8 @@ type Descriptor interface {
 	Key() string
 }
 
-// Key is a simple Descriptor implementation for string identifiers.
+// Key is a simple Descriptor implementation for flat logical identifiers.
+// Slashes are key data; workspace hierarchy is selected through Open.
 type Key string
 
 func (k Key) Key() string {
@@ -171,6 +183,8 @@ type Store interface {
 // If you have an object implementing the Loader interface, you can then use
 // OpenSimple() or OpenMulti() to turn it into a Store.
 type Loader interface {
+	// Loader names are flat logical keys. Concrete backends encode names when
+	// their physical representation reserves characters such as '/'.
 	List(mods ...ListModifier) ([]string, error)
 
 	// Read returns the raw stored bytes for a key.

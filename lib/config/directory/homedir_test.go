@@ -10,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ccontavalli/enkit/lib/config"
+	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOpenHomeDir(t *testing.T) {
@@ -21,6 +24,10 @@ func TestOpenHomeDir(t *testing.T) {
 	dir, err := OpenHomeDir("app", "identity")
 	assert.Nil(t, err)
 	assert.True(t, strings.HasPrefix(dir.path, home), "path %s", dir.path)
+
+	dir, err = OpenHomeDir("app/name", "namespace/name")
+	assert.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, ".config", "app%2Fname", "namespace%2Fname"), dir.path)
 }
 
 func TestOpenDir(t *testing.T) {
@@ -127,7 +134,7 @@ func TestDirectoryStreamIO(t *testing.T) {
 	assert.Equal(t, payload, readPayload)
 }
 
-func TestDirectoryStoreRejectsParentTraversal(t *testing.T) {
+func TestDirectoryStoreEncodesParentTraversalAsFlatKey(t *testing.T) {
 	dir, err := ioutil.TempDir("", "opendir")
 	assert.Nil(t, err)
 
@@ -135,13 +142,17 @@ func TestDirectoryStoreRejectsParentTraversal(t *testing.T) {
 	assert.Nil(t, err)
 
 	err = hd.Write("../escape", []byte("payload"))
-	assert.Error(t, err)
+	assert.NoError(t, err)
+
+	data, err := os.ReadFile(filepath.Join(dir, "..%2Fescape"))
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("payload"), data)
 
 	_, err = os.Stat(filepath.Join(filepath.Dir(dir), "escape"))
 	assert.True(t, os.IsNotExist(err))
 }
 
-func TestDirectoryStoreRejectsSymlinkEscape(t *testing.T) {
+func TestDirectoryStoreEncodesSymlinkPathAsFlatKey(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation is not reliably available on windows test hosts")
 	}
@@ -158,10 +169,100 @@ func TestDirectoryStoreRejectsSymlinkEscape(t *testing.T) {
 	assert.Nil(t, err)
 
 	err = hd.Write("escape/payload", []byte("payload"))
-	assert.Error(t, err)
+	assert.NoError(t, err)
+
+	data, err := os.ReadFile(filepath.Join(root, "escape%2Fpayload"))
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("payload"), data)
 
 	_, err = os.Stat(filepath.Join(outside, "payload"))
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestWorkspaceSeparatesScopeComponentsFromFlatKeys(t *testing.T) {
+	root := t.TempDir()
+	workspace := New(root)
+	loader, err := workspace.Open("app/name", "namespace/name")
+	require.NoError(t, err)
+	require.NoError(t, loader.Write("key/name%", []byte("payload")))
+
+	physical := filepath.Join(root, "app%2Fname", "namespace%2Fname", "key%2Fname%25")
+	data, err := os.ReadFile(physical)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("payload"), data)
+
+	keys, err := loader.List()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"key/name%"}, keys)
+
+	explorer, err := workspace.Explore("app/name")
+	require.NoError(t, err)
+	namespaces, err := explorer.List()
+	require.NoError(t, err)
+	require.Len(t, namespaces, 1)
+	assert.Equal(t, "namespace/name", namespaces[0].Key())
+}
+
+func TestWorkspaceRawCodecAccessesLegacyKeyNames(t *testing.T) {
+	root := t.TempDir()
+	workspace := New(root, WithKeyCodec(config.IdentityKeyCodec{}))
+	loader, err := workspace.Open("app", "namespace")
+	require.NoError(t, err)
+	require.NoError(t, loader.Write("legacy%name", []byte("payload")))
+
+	_, err = os.Stat(filepath.Join(root, "app", "namespace", "legacy%name"))
+	require.NoError(t, err)
+	keys, err := loader.List()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"legacy%name"}, keys)
+}
+
+func TestWorkspaceRawCodecParsePathKeepsPercentEscapes(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "etc"), 0770))
+	target := filepath.Join(root, "etc", "config%2Fprod.toml")
+	require.NoError(t, os.WriteFile(target, []byte("name = \"raw\"\n"), 0660))
+
+	workspace := New(root, WithKeyCodec(config.IdentityKeyCodec{}))
+	storeWorkspace := config.NewMulti(workspace, marshal.Toml)
+	parsed, err := storeWorkspace.ParsePath(target)
+	require.NoError(t, err)
+	assert.Equal(t, "/", parsed.AppName)
+	assert.Equal(t, []string{"etc"}, parsed.Namespaces)
+	assert.Equal(t, "config%2Fprod", parsed.Descriptor.Key())
+
+	store, err := parsed.OpenStore(storeWorkspace)
+	require.NoError(t, err)
+	defer store.Close()
+	var got struct {
+		Name string `toml:"name"`
+	}
+	_, err = store.Unmarshal(parsed.Descriptor, &got)
+	require.NoError(t, err)
+	assert.Equal(t, "raw", got.Name)
+}
+
+func TestWorkspaceScopeCodecAccessesLegacyDirectoryNames(t *testing.T) {
+	root := t.TempDir()
+	workspace := New(root, WithScopeCodec(config.IdentityKeyCodec{}))
+	loader, err := workspace.Open("app%name", "namespace%name")
+	require.NoError(t, err)
+	require.NoError(t, loader.Write("key", []byte("payload")))
+
+	_, err = os.Stat(filepath.Join(root, "app%name", "namespace%name", "key"))
+	require.NoError(t, err)
+	explorer, err := workspace.Explore("app%name")
+	require.NoError(t, err)
+	namespaces, err := explorer.List()
+	require.NoError(t, err)
+	require.Len(t, namespaces, 1)
+	assert.Equal(t, "namespace%name", namespaces[0].Key())
+}
+
+func TestWorkspaceCodecModifiersRejectNil(t *testing.T) {
+	workspace := &Workspace{}
+	require.EqualError(t, WithKeyCodec(nil)(workspace), "directory key codec is required")
+	require.EqualError(t, WithScopeCodec(nil)(workspace), "directory scope codec is required")
 }
 
 func TestDirectoryStoreCloseMakesFutureOperationsFail(t *testing.T) {

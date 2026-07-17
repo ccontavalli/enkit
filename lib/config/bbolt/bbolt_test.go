@@ -49,6 +49,12 @@ func TestBoltStoreRoundTrip(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 }
 
+func TestStoreScopeEncodesEachHierarchyComponent(t *testing.T) {
+	scope, err := storeScope("app/name", "namespace/name")
+	assert.NoError(t, err)
+	assert.Equal(t, "app%2Fname/namespace%2Fname", scope)
+}
+
 func TestBoltStoreJSON(t *testing.T) {
 	tmp, err := os.CreateTemp("", "config-bbolt-json-*.db")
 	assert.NoError(t, err)
@@ -71,7 +77,9 @@ func TestBoltStoreJSON(t *testing.T) {
 	err = store.Marshal(config.Key("config"), TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 
-	loader2, err := newLoader(db.db, storeScope("myapp", "json"))
+	scope, err := storeScope("myapp", "json")
+	assert.NoError(t, err)
+	loader2, err := newLoader(db.db, scope)
 	assert.NoError(t, err)
 
 	data, err := loader2.Read("config." + marshal.Json.Extension())

@@ -25,6 +25,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type storeOnlyMetadata struct {
@@ -172,6 +173,26 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	resp = fetch(t, overrideURL.String(), nil)
 	assert.Equal(t, "application/octet-stream", resp.headers.Get("Content-Type"), "unexpected override content-type")
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "override.bin", "unexpected override content-disposition")
+}
+
+func TestScopedStorePrefixKeepsHierarchyComponentsOpaque(t *testing.T) {
+	prefix, err := scopedStorePrefix("/blobs/", "app/name", "namespace/name")
+	require.NoError(t, err)
+	assert.Equal(t, "/blobs/app%2Fname/namespace%2Fname/", prefix)
+
+	name, namespace, key, err := parseScopedKey(prefix+"key%2Fname", "/blobs/")
+	require.NoError(t, err)
+	assert.Equal(t, "app/name", name)
+	assert.Equal(t, []string{"namespace/name"}, namespace)
+	assert.Equal(t, "key/name", key)
+}
+
+func TestScopedStorePrefixRejectsEmptyHierarchyComponents(t *testing.T) {
+	_, err := scopedStorePrefix("/blobs/", "", "namespace")
+	require.EqualError(t, err, "workspace app name cannot be empty")
+
+	_, err = scopedStorePrefix("/blobs/", "app", "namespace", "")
+	require.EqualError(t, err, "workspace namespace component 1 cannot be empty")
 }
 
 func TestServeStoreStreamLayoutPayloadOnlyUploadDownload(t *testing.T) {

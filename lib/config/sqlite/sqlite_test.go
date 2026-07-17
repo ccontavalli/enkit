@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config"
@@ -52,6 +53,66 @@ func TestSQLiteStoreRoundTrip(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 }
 
+func TestStoreScopeEncodesEachHierarchyComponent(t *testing.T) {
+	scope, err := storeScope("app/name", "namespace/name")
+	assert.NoError(t, err)
+	assert.Equal(t, "app%2Fname/namespace%2Fname", scope)
+}
+
+func TestExplorerKeepsSimilarScopesIsolated(t *testing.T) {
+	tests := []struct {
+		name         string
+		targetApp    string
+		collisionApp string
+	}{
+		{name: "encoded slash", targetApp: "a/b", collisionApp: "ax2Fb"},
+		{name: "encoded percent", targetApp: "a%b", collisionApp: "ax25b"},
+		{name: "like underscore", targetApp: "a_b", collisionApp: "axb"},
+		{name: "ascii case", targetApp: "Case", collisionApp: "case"},
+		{name: "UTF-8 before encoded slash", targetApp: "日/本", collisionApp: "日x2F本"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")))
+			require.NoError(t, err)
+			defer db.Close()
+
+			target, err := db.Open(tc.targetApp, "wanted")
+			require.NoError(t, err)
+			defer target.Close()
+			require.NoError(t, target.Write("target", []byte("target")))
+
+			targetDescendant, err := db.Open(tc.targetApp, "wanted", "nested")
+			require.NoError(t, err)
+			defer targetDescendant.Close()
+			require.NoError(t, targetDescendant.Write("target", []byte("target descendant")))
+
+			collision, err := db.Open(tc.collisionApp, "wanted", "nested")
+			require.NoError(t, err)
+			defer collision.Close()
+			require.NoError(t, collision.Write("collision", []byte("collision")))
+
+			explorer, err := db.Explore(tc.targetApp)
+			require.NoError(t, err)
+			defer explorer.Close()
+			descriptors, err := explorer.List()
+			require.NoError(t, err)
+			require.Len(t, descriptors, 1)
+			assert.Equal(t, "wanted", descriptors[0].Key())
+
+			require.NoError(t, explorer.Delete(config.NewNamespaceDescriptor([]string{"wanted"})))
+			_, err = target.Read("target")
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			_, err = targetDescendant.Read("target")
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			data, err := collision.Read("collision")
+			require.NoError(t, err)
+			assert.Equal(t, []byte("collision"), data)
+		})
+	}
+}
+
 func TestSQLiteStoreJSON(t *testing.T) {
 	tmp, err := os.CreateTemp("", "config-sqlite-json-*.db")
 	assert.NoError(t, err)
@@ -74,7 +135,9 @@ func TestSQLiteStoreJSON(t *testing.T) {
 	err = store.Marshal(config.Key("config"), TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 
-	loader2, err := newLoader(db.db, storeScope("myapp", "json"))
+	scope, err := storeScope("myapp", "json")
+	assert.NoError(t, err)
+	loader2, err := newLoader(db.db, scope)
 	assert.NoError(t, err)
 
 	data, err := loader2.Read("config." + marshal.Json.Extension())
@@ -123,10 +186,10 @@ func TestConnectionPragmasApplyToNewConnections(t *testing.T) {
 		WithPath(path),
 		WithJournalMode(""),
 		WithBusyTimeout(12345),
-		WithSynchronous("OFF"),
+		WithSynchronous(" off "),
 		WithCacheSize(-1234),
 		WithMmapSize(1048576),
-		WithTempStore("MEMORY"),
+		WithTempStore(" memory "),
 		WithMaxOpenConns(2),
 		WithMaxIdleConns(2),
 	)
@@ -143,6 +206,64 @@ func TestConnectionPragmasApplyToNewConnections(t *testing.T) {
 
 	assertConnectionPragmas(t, ctx, conn1)
 	assertConnectionPragmas(t, ctx, conn2)
+}
+
+func TestStringPragmaValidationRejectsSQLFragments(t *testing.T) {
+	tests := []struct {
+		name    string
+		mod     Modifier
+		wantErr string
+	}{
+		{
+			name:    "journal mode",
+			mod:     WithJournalMode("WAL; DROP TABLE configs;--"),
+			wantErr: `invalid SQLite journal_mode value "WAL; DROP TABLE configs;--"`,
+		},
+		{
+			name:    "synchronous",
+			mod:     WithSynchronous("FULL; SELECT 1;--"),
+			wantErr: `invalid SQLite synchronous value "FULL; SELECT 1;--"`,
+		},
+		{
+			name:    "temp store",
+			mod:     WithTempStore("MEMORY; SELECT 1;--"),
+			wantErr: `invalid SQLite temp_store value "MEMORY; SELECT 1;--"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.db")
+			db, err := New(WithPath(path), tc.mod)
+			if db != nil {
+				_ = db.Close()
+			}
+			require.EqualError(t, err, tc.wantErr)
+			assert.NoFileExists(t, path)
+		})
+	}
+}
+
+func TestNormalizePragmaValue(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "journal_mode", value: " wal ", want: "WAL"},
+		{name: "synchronous", value: "extra", want: "EXTRA"},
+		{name: "synchronous", value: "0", want: "0"},
+		{name: "temp_store", value: " file ", want: "FILE"},
+		{name: "temp_store", value: "2", want: "2"},
+		{name: "journal_mode", value: "  ", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name+"/"+tc.value, func(t *testing.T) {
+			got, err := normalizePragmaValue(tc.name, tc.value)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func assertConnectionPragmas(t *testing.T, ctx context.Context, conn *sql.Conn) {

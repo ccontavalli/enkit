@@ -8,8 +8,9 @@
 //
 // Key codec constraints:
 //
-//   - The default behavior, when no key codec is configured, is to keep
-//     plaintext keys and apply config.DefaultKeyCodec() escaping.
+//   - The default behavior, when no key codec is configured, is to pass
+//     plaintext logical keys through. The concrete backend performs physical
+//     escaping.
 //   - Custom key codecs must be deterministic, reversible, and stable across
 //     process restarts. cryptstore re-encodes the plaintext key for every
 //     Read, Write, and Delete operation.

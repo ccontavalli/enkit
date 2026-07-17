@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	// KeyModePlain keeps plaintext keys and applies the default escaping codec.
+	// KeyModePlain keeps plaintext keys and delegates escaping to the backend.
 	KeyModePlain = "plain"
 	// KeyModeDeterministicToken encrypts keys with a deterministic token codec.
 	KeyModeDeterministicToken = "deterministic-token"
@@ -72,7 +72,7 @@ func FromFlags(flags *Flags, rng *rand.Rand) Modifier {
 
 		switch flags.KeyMode {
 		case "", KeyModePlain:
-			return WithKeyCodec(config.DefaultKeyCodec())(o)
+			return WithKeyCodec(config.IdentityKeyCodec{})(o)
 		case KeyModeDeterministicToken:
 			keyCodec, err := NewDeterministicTokenKeyCodec(flags.KeyEncryptionKey, flags.KeyEncryptionNonce)
 			if err != nil {

@@ -36,6 +36,9 @@ type multiWorkspace struct {
 }
 
 func (m *multiWorkspace) Open(name string, namespace ...string) (Store, error) {
+	if err := ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	loader, err := m.workspace.Open(name, namespace...)
 	if err != nil {
 		return nil, err
@@ -44,6 +47,9 @@ func (m *multiWorkspace) Open(name string, namespace ...string) (Store, error) {
 }
 
 func (m *multiWorkspace) Explore(name string, namespace ...string) (Explorer, error) {
+	if err := ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	return m.workspace.Explore(name, namespace...)
 }
 

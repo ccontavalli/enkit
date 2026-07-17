@@ -1,10 +1,124 @@
 package remote
 
 import (
-	"github.com/stretchr/testify/assert"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+type capturedRemoteRequest struct {
+	method string
+	path   string
+	body   string
+}
+
+func TestRemotePathsPreserveLogicalComponents(t *testing.T) {
+	requests := make(chan capturedRemoteRequest, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		requests <- capturedRemoteRequest{method: r.Method, path: r.URL.Path, body: string(body)}
+		_, err = w.Write([]byte("response"))
+		if err != nil {
+			t.Errorf("write response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	endpointURL, err := url.Parse(server.URL + "/base/")
+	require.NoError(t, err)
+	client, err := NewHTTP([]Endpoint{{URL: endpointURL}})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		app        string
+		namespace  []string
+		key        string
+		wantPath   string
+		writeValue string
+	}{
+		{
+			name:      "slash remains in one component",
+			app:       "app/name",
+			key:       "key/name",
+			wantPath:  "/base/app%2Fname/key%2Fname",
+			namespace: nil,
+		},
+		{
+			name:      "slash separates explicit components",
+			app:       "app",
+			namespace: []string{"name"},
+			key:       "key/name",
+			wantPath:  "/base/app/name/key%2Fname",
+		},
+		{
+			name:     "percent remains literal",
+			app:      "app%name",
+			key:      "key%name",
+			wantPath: "/base/app%25name/key%25name",
+		},
+		{
+			name:       "dot segments remain literal",
+			app:        ".",
+			namespace:  []string{".."},
+			key:        "..",
+			wantPath:   "/base/%2E/%2E%2E/%2E%2E",
+			writeValue: "payload",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			remote, err := client.Open(tc.app, tc.namespace...)
+			require.NoError(t, err)
+			if tc.writeValue == "" {
+				data, err := remote.Read(tc.key)
+				require.NoError(t, err)
+				assert.Equal(t, []byte("response"), data)
+			} else {
+				require.NoError(t, remote.Write(tc.key, []byte(tc.writeValue)))
+			}
+			request := <-requests
+			assert.Equal(t, tc.wantPath, request.path)
+			if tc.writeValue == "" {
+				assert.Equal(t, http.MethodGet, request.method)
+			} else {
+				assert.Equal(t, http.MethodPut, request.method)
+				assert.Equal(t, tc.writeValue, request.body)
+			}
+		})
+	}
+}
+
+func TestRemoteEndpointBasePathWithoutTrailingSlash(t *testing.T) {
+	requests := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.URL.Path
+		_, _ = w.Write([]byte("response"))
+	}))
+	defer server.Close()
+
+	endpointURL, err := url.Parse(server.URL + "/base")
+	require.NoError(t, err)
+	client, err := NewHTTP([]Endpoint{{URL: endpointURL}})
+	require.NoError(t, err)
+	remote, err := client.Open("app")
+	require.NoError(t, err)
+	_, err = remote.Read("key")
+	require.NoError(t, err)
+	assert.Equal(t, "/base/app/key", <-requests)
+}
 
 func TestParseOptions(t *testing.T) {
 	o, err := ParseDNSOptions("")

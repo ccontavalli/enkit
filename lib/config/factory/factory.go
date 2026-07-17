@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/rand"
 
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/bbolt"
 	"github.com/ccontavalli/enkit/lib/config/cryptstore"
 	"github.com/ccontavalli/enkit/lib/config/datastore"
@@ -125,8 +126,9 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 
 // Options holds the internal configuration for the factory.
 type Options struct {
-	Flags *Flags
-	Rng   *rand.Rand
+	Flags    *Flags
+	Rng      *rand.Rand
+	KeyCodec config.KeyCodec
 }
 
 // Modifier is a function that modifies the factory Options.
@@ -136,6 +138,17 @@ type Modifier func(*Options)
 func FromFlags(flags *Flags) Modifier {
 	return func(o *Options) {
 		o.Flags = flags
+	}
+}
+
+// WithKeyCodec sets the physical key codec used by loader backends that need
+// to map flat logical keys onto a restricted representation.
+func WithKeyCodec(codec config.KeyCodec) Modifier {
+	return func(o *Options) {
+		if codec == nil {
+			panic("nil KeyCodec")
+		}
+		o.KeyCodec = codec
 	}
 }
 

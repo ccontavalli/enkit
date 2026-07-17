@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/khttp"
 )
 
@@ -508,10 +509,14 @@ func (s *ServeWorkspace) openLayout(name string, namespace ...string) (ObjectLay
 }
 
 func scopedStorePrefix(basePrefix string, name string, namespace ...string) (string, error) {
-	scope, err := scopePrefix(name, namespace...)
-	if err != nil {
+	if err := config.ValidateScope(name, namespace...); err != nil {
 		return "", err
 	}
+	parts := []string{url.PathEscape(name)}
+	for _, component := range namespace {
+		parts = append(parts, url.PathEscape(component))
+	}
+	scope := strings.Join(parts, "/") + "/"
 	return khttp.JoinPreserve(basePrefix, scope), nil
 }
 

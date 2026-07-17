@@ -25,3 +25,19 @@ func TestStoreImplementations(t *testing.T) {
 		config.OpenMulti(hd, marshal.Toml, marshal.Json),
 	}
 }
+
+func TestScopeEncoding(t *testing.T) {
+	components, err := config.EncodeScope(config.DefaultKeyCodec(), "app/name", "namespace/name")
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"app%2Fname", "namespace%2Fname"}, components)
+
+	joined, err := config.JoinScope(config.DefaultKeyCodec(), "/", "app/name", "namespace/name")
+	assert.NoError(t, err)
+	assert.Equal(t, "app%2Fname/namespace%2Fname", joined)
+}
+
+func TestScopeValidation(t *testing.T) {
+	assert.EqualError(t, config.ValidateScope(""), "workspace app name cannot be empty")
+	assert.EqualError(t, config.ValidateScope("app", "namespace", ""), "workspace namespace component 1 cannot be empty")
+	assert.NoError(t, config.ValidateScope("app", "namespace"))
+}

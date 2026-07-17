@@ -109,7 +109,10 @@ func (b *Bolt) Close() error {
 
 // Open returns a Loader scoped to the provided app and namespaces.
 func (b *Bolt) Open(app string, namespaces ...string) (config.Loader, error) {
-	scope := storeScope(app, namespaces...)
+	scope, err := storeScope(app, namespaces...)
+	if err != nil {
+		return nil, err
+	}
 	loader, err := newLoader(b.db, scope)
 	if err != nil {
 		return nil, err
@@ -119,6 +122,9 @@ func (b *Bolt) Open(app string, namespaces ...string) (config.Loader, error) {
 
 // Explore returns a store that lists child namespaces under the provided path.
 func (b *Bolt) Explore(app string, namespaces ...string) (config.Explorer, error) {
+	if err := config.ValidateScope(app, namespaces...); err != nil {
+		return nil, err
+	}
 	return &explorator{db: b.db, app: app, base: append([]string(nil), namespaces...)}, nil
 }
 
@@ -141,12 +147,15 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
 
-	prefix := storeScope(s.app, s.base...)
+	prefix, err := storeScope(s.app, s.base...)
+	if err != nil {
+		return nil, err
+	}
 	if prefix != "" {
 		prefix += "/"
 	}
 	childSet := map[string]struct{}{}
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err = s.db.View(func(tx *bolt.Tx) error {
 		return tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
 			bucket := string(name)
 			if !strings.HasPrefix(bucket, prefix) {
@@ -160,7 +169,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 			if len(parts) == 0 || parts[0] == "" {
 				return nil
 			}
-			childSet[parts[0]] = struct{}{}
+			childSet[config.DecodeKey(parts[0])] = struct{}{}
 			return nil
 		})
 	})
@@ -174,11 +183,14 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 
 func (s *explorator) Delete(desc config.Descriptor) error {
 	path := config.NamespacePathFromDescriptor(s.base, desc)
-	target := storeScope(s.app, path...)
+	target, err := storeScope(s.app, path...)
+	if err != nil {
+		return err
+	}
 	prefix := target + "/"
 	var buckets [][]byte
 
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err = s.db.Update(func(tx *bolt.Tx) error {
 		if err := tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
 			bucket := string(name)
 			if bucket == target || strings.HasPrefix(bucket, prefix) {
@@ -331,7 +343,6 @@ func newLoader(db *bolt.DB, scope string) (*Loader, error) {
 	return &Loader{db: db, scope: scopeBytes}, nil
 }
 
-func storeScope(app string, namespaces ...string) string {
-	parts := append([]string{app}, namespaces...)
-	return strings.Join(parts, "/")
+func storeScope(app string, namespaces ...string) (string, error) {
+	return config.JoinScope(config.DefaultKeyCodec(), "/", app, namespaces...)
 }

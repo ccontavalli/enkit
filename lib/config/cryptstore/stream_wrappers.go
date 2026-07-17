@@ -129,6 +129,9 @@ type streamWorkspaceWrap struct {
 }
 
 func (w *streamWorkspaceWrap) Open(name string, namespace ...string) (blob.StreamLoader, error) {
+	if err := config.ValidateScope(name, namespace...); err != nil {
+		return nil, err
+	}
 	loader, err := w.workspace.Open(name, namespace...)
 	if err != nil {
 		return nil, err

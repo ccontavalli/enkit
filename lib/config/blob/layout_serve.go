@@ -279,11 +279,19 @@ type namespacedStoreWorkspace struct {
 }
 
 func (w *namespacedStoreWorkspace) Open(name string, namespace ...string) (config.Store, error) {
-	return w.inner.Open(name, appendNamespace(w.namespace, namespace)...)
+	scoped := appendNamespace(w.namespace, namespace)
+	if err := config.ValidateScope(name, scoped...); err != nil {
+		return nil, err
+	}
+	return w.inner.Open(name, scoped...)
 }
 
 func (w *namespacedStoreWorkspace) Explore(name string, namespace ...string) (config.Explorer, error) {
-	return w.inner.Explore(name, appendNamespace(w.namespace, namespace)...)
+	scoped := appendNamespace(w.namespace, namespace)
+	if err := config.ValidateScope(name, scoped...); err != nil {
+		return nil, err
+	}
+	return w.inner.Explore(name, scoped...)
 }
 
 func (w *namespacedStoreWorkspace) ParsePath(path string) (config.ParsedPath, error) {

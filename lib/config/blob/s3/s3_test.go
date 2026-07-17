@@ -5,8 +5,10 @@ import (
 	"time"
 
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/blob"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCleanPrefix(t *testing.T) {
@@ -16,9 +18,38 @@ func TestCleanPrefix(t *testing.T) {
 }
 
 func TestObjectKey(t *testing.T) {
-	s := &Store{prefix: "base/"}
-	assert.Equal(t, "base/key", s.objectKey("key"))
-	assert.Equal(t, "base/path/key", s.objectKey("path/key"))
+	s := &Store{prefix: "base/", codec: config.DefaultKeyCodec()}
+	key, err := s.objectKey("key")
+	require.NoError(t, err)
+	assert.Equal(t, "base/key", key)
+	key, err = s.objectKey("path/key%")
+	require.NoError(t, err)
+	assert.Equal(t, "base/path%2Fkey%25", key)
+}
+
+func TestWorkspaceSeparatesHierarchyFromFlatKey(t *testing.T) {
+	workspace := &Workspace{
+		store:      &Store{prefix: "base/", codec: config.DefaultKeyCodec()},
+		scopeCodec: config.DefaultKeyCodec(),
+	}
+	opened, err := workspace.Open("app/name", "users/all")
+	require.NoError(t, err)
+	store := opened.(*Store)
+	assert.Equal(t, "base/app%2Fname/users%2Fall/", store.prefix)
+	key, err := store.objectKey("avatars/alice.jpg")
+	require.NoError(t, err)
+	assert.Equal(t, "base/app%2Fname/users%2Fall/avatars%2Falice.jpg", key)
+}
+
+func TestWorkspaceRejectsEmptyScopeComponents(t *testing.T) {
+	workspace := &Workspace{
+		store:      &Store{codec: config.DefaultKeyCodec()},
+		scopeCodec: config.DefaultKeyCodec(),
+	}
+	_, err := workspace.Open("")
+	require.EqualError(t, err, "workspace app name cannot be empty")
+	_, err = workspace.Open("app", "namespace", "")
+	require.EqualError(t, err, "workspace namespace component 1 cannot be empty")
 }
 
 func TestContentDisposition(t *testing.T) {

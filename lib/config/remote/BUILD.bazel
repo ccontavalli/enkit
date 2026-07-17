@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/ccontavalli/enkit/lib/config/remote",
     visibility = ["//visibility:public"],
     deps = [
+        "//lib/config",
         "//lib/kflags",
         "//lib/logger",
         "//lib/multierror",
@@ -18,5 +19,8 @@ go_test(
     name = "remote_test",
     srcs = ["remote_test.go"],
     embed = [":remote"],
-    deps = ["@com_github_stretchr_testify//assert"],
+    deps = [
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
 )

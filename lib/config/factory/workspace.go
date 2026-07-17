@@ -18,8 +18,9 @@ import (
 // NewStore creates and returns a new config.StoreWorkspace based on the provided modifiers.
 func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 	opts := &Options{
-		Flags: DefaultFlags(),
-		Rng:   rng,
+		Flags:    DefaultFlags(),
+		Rng:      rng,
+		KeyCodec: config.DefaultKeyCodec(),
 	}
 	for _, m := range mods {
 		m(opts)
@@ -83,8 +84,9 @@ func storeFromLoaderWorkspace(workspace config.LoaderWorkspace, format string) (
 // NewLoader creates and returns a new config.LoaderWorkspace based on the provided modifiers.
 func NewLoader(rng *rand.Rand, mods ...Modifier) (config.LoaderWorkspace, error) {
 	opts := &Options{
-		Flags: DefaultFlags(),
-		Rng:   rng,
+		Flags:    DefaultFlags(),
+		Rng:      rng,
+		KeyCodec: config.DefaultKeyCodec(),
 	}
 	for _, m := range mods {
 		m(opts)
@@ -106,7 +108,7 @@ func NewLoader(rng *rand.Rand, mods ...Modifier) (config.LoaderWorkspace, error)
 func newLoaderWorkspace(opts *Options, backend string) (config.LoaderWorkspace, error) {
 	switch backend {
 	case "directory":
-		return directory.New("", directory.FromFlags(opts.Flags.Directory)), nil
+		return directory.New("", directory.FromFlags(opts.Flags.Directory), directory.WithKeyCodec(opts.KeyCodec)), nil
 	case "memory":
 		return memory.NewMarshal(), nil
 	case "bbolt":
