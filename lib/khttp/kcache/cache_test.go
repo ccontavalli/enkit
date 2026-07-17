@@ -1,14 +1,15 @@
 package kcache
 
 import (
-	"github.com/ccontavalli/enkit/lib/cache"
-	"github.com/ccontavalli/enkit/lib/khttp/ktest"
-	"github.com/ccontavalli/enkit/lib/khttp/protocol"
-	"github.com/stretchr/testify/assert"
-	"io/ioutil"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/cache"
+	"github.com/ccontavalli/enkit/lib/khttp/ktest"
+	"github.com/ccontavalli/enkit/lib/khttp/protocol"
+	"github.com/ccontavalli/enkit/lib/testutil"
+	"github.com/stretchr/testify/assert"
 )
 
 // Do the same Get twice. On the second run, the file should be in cache.
@@ -18,10 +19,7 @@ func TestFileIsCached(t *testing.T) {
 	_, url, err := ktest.StartServer(recorder.Handle)
 	assert.Nil(t, err)
 
-	td, err := ioutil.TempDir("", "cache")
-	assert.Nil(t, err)
-
-	local := &cache.Local{Root: td}
+	local := &cache.Local{Root: testutil.TempDir(t)}
 
 	data := ""
 	err = protocol.Get(url, protocol.Read(protocol.String(&data)), WithCache(local))
@@ -47,7 +45,7 @@ func TestLastModified(t *testing.T) {
 	_, url, err := ktest.StartServer(recorder.Handle)
 	assert.Nil(t, err)
 
-	local := &cache.Local{Root: "."}
+	local := &cache.Local{Root: testutil.TempDir(t)}
 
 	for i := 0; i < 3; i++ {
 		data := ""

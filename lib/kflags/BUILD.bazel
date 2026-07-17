@@ -31,5 +31,9 @@ go_test(
         # not be possible on remote executors.
         "no-remote-exec",
     ],
-    deps = ["@com_github_stretchr_testify//assert"],
+    deps = [
+        "//lib/testutil",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
 )

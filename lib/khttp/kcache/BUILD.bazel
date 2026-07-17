@@ -20,6 +20,7 @@ go_test(
         "//lib/cache",
         "//lib/khttp/ktest",
         "//lib/khttp/protocol",
+        "//lib/testutil",
         "@com_github_stretchr_testify//assert",
     ],
 )

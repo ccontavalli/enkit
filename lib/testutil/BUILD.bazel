@@ -14,6 +14,7 @@ go_library(
     deps = [
         "@com_github_google_go_cmp//cmp",
         "@com_github_psanford_memfs//:memfs",
+        "@com_github_stretchr_testify//require",
         "@org_golang_google_protobuf//testing/protocmp",
         "@rules_go//go/tools/bazel",
     ],
@@ -21,7 +22,10 @@ go_library(
 
 go_test(
     name = "testutil_test",
-    srcs = ["fd_test.go"],
+    srcs = [
+        "fd_test.go",
+        "helpers_test.go",
+    ],
     embed = [":testutil"],
     deps = [
         "@com_github_stretchr_testify//assert",

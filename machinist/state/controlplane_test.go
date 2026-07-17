@@ -1,14 +1,17 @@
 package state_test
 
 import (
-	"github.com/ccontavalli/enkit/lib/srand"
-	"github.com/ccontavalli/enkit/machinist/state"
-	"github.com/stretchr/testify/assert"
-	"io/ioutil"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/ccontavalli/enkit/lib/srand"
+	"github.com/ccontavalli/enkit/lib/testutil"
+	"github.com/ccontavalli/enkit/machinist/state"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadInController(t *testing.T) {
@@ -17,7 +20,7 @@ func TestReadInController(t *testing.T) {
 		return strconv.Itoa(rng.Int())
 	}
 	t.Run("Test consecutive read ins", func(t *testing.T) {
-		rname := rngName() + ".json"
+		rname := filepath.Join(testutil.TempDir(t), "state.json")
 		for i := 0; i < 10; i++ {
 			_, err := state.ReadInController(rname)
 			assert.Nil(t, err)
@@ -25,7 +28,7 @@ func TestReadInController(t *testing.T) {
 	})
 
 	t.Run("Test Consecutive writes", func(t *testing.T) {
-		rname := rngName() + ".json"
+		rname := filepath.Join(testutil.TempDir(t), "state.json")
 		for i := 0; i < 10; i++ {
 			m := &state.MachineController{Machines: []*state.Machine{}}
 			err := state.WriteController(m, rname)
@@ -35,7 +38,7 @@ func TestReadInController(t *testing.T) {
 	})
 
 	t.Run("Consecutive Read Writes", func(t *testing.T) {
-		rname := rngName() + ".json"
+		rname := filepath.Join(testutil.TempDir(t), "state.json")
 		m := &state.MachineController{Machines: []*state.Machine{}}
 		var err error
 		for i := 0; i < 10; i++ {
@@ -49,10 +52,9 @@ func TestReadInController(t *testing.T) {
 	})
 
 	t.Run("Invalid Marshal", func(t *testing.T) {
-		f, err := ioutil.TempFile(os.TempDir(), "state.*.json")
-		assert.Nil(t, err)
-		defer assert.Nil(t, f.Close())
-		_, err = state.ReadInController(f.Name())
+		path := filepath.Join(testutil.TempDir(t), "state.json")
+		require.NoError(t, os.WriteFile(path, []byte("not json"), 0600))
+		_, err := state.ReadInController(path)
 		assert.NotNil(t, err)
 	})
 }
