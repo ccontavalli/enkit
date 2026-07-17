@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -138,7 +139,13 @@ func main() {
 			slog.Error("You must specify a count of lines")
 			return
 		}
-		rows, err := db.Query(ctx, "select license_id, node, ts, previous_state, current_state, reason, metadata from license_state_log order by ts desc limit "+flag.Arg(0))
+		const maximumLogRows = 10000
+		limit, err := strconv.Atoi(flag.Arg(0))
+		if err != nil || limit <= 0 || limit > maximumLogRows {
+			slog.Error("Log line count must be an integer between 1 and 10000", "value", flag.Arg(0))
+			return
+		}
+		rows, err := db.Query(ctx, "select license_id, node, ts, previous_state, current_state, reason, metadata from license_state_log order by ts desc limit $1", limit)
 		if err != nil {
 			slog.Error("Error querying licenses:", "error", err)
 			return
