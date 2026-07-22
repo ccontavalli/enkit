@@ -20,7 +20,10 @@ go_library(
 
 go_test(
     name = "kcobra_test",
-    srcs = ["defaults_test.go"],
+    srcs = [
+        "cobra_test.go",
+        "defaults_test.go",
+    ],
     embed = [":kcobra"],
     deps = [
         "//lib/kflags",

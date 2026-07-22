@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"sync"
@@ -42,6 +43,10 @@ func (p *Proxy) Replace(newl Logger) {
 	p.Logger = newl
 }
 
+func (p *Proxy) Shutdown(ctx context.Context) error {
+	return p.Logger.Shutdown(ctx)
+}
+
 // Accumulator is a thread safe object implementing the Logger interface that
 // accumulates all messages being logged.
 //
@@ -52,21 +57,10 @@ type Accumulator struct {
 	event []Event
 }
 
-func PrintEvent(ev *Event, log Logger) {
-	switch ev.Priority {
-	case InfoPriority:
-		log.Infof("%s", ev.Message)
-	case WarnPriority:
-		log.Warnf("%s", ev.Message)
-	case DebugPriority:
-		log.Debugf("%s", ev.Message)
-	case ErrorPriority:
-		log.Errorf("%s", ev.Message)
-	}
-}
-
 func (dl *Accumulator) Forward(log Logger) {
-	dl.ForwardWithPrinter(log, PrintEvent)
+	dl.ForwardWithPrinter(log, func(event *Event, destination Logger) {
+		destination.LogEvent(*event)
+	})
 }
 
 func (dl *Accumulator) ForwardWithPrinter(log Logger, printer func(*Event, Logger)) {
@@ -85,15 +79,17 @@ func (dl *Accumulator) Retrieve() []Event {
 }
 
 func (dl *Accumulator) Add(prio Priority, format string, args ...interface{}) {
-	dl.lock.Lock()
-	defer dl.lock.Unlock()
-
-	message := fmt.Sprintf(format, args...)
-	dl.event = append(dl.event, Event{
+	dl.LogEvent(Event{
 		Priority: prio,
-		Message:  message,
+		Message:  fmt.Sprintf(format, args...),
 		Time:     time.Now(),
 	})
+}
+
+func (dl *Accumulator) LogEvent(event Event) {
+	dl.lock.Lock()
+	defer dl.lock.Unlock()
+	dl.event = append(dl.event, event)
 }
 func (dl *Accumulator) Debugf(format string, args ...interface{}) {
 	dl.Add(DebugPriority, format, args...)
@@ -108,6 +104,9 @@ func (dl *Accumulator) Warnf(format string, args ...interface{}) {
 	dl.Add(WarnPriority, format, args...)
 }
 func (dl *Accumulator) SetOutput(writer io.Writer) {
+}
+func (dl *Accumulator) Shutdown(context.Context) error {
+	return nil
 }
 
 func NewAccumulator() *Accumulator {

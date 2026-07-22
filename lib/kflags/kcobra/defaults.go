@@ -17,7 +17,16 @@ func (pf *PFlag) Name() string {
 }
 
 func (pf *PFlag) Set(value string) error {
-	err := pf.Flag.Value.Set(value)
+	var err error
+	if pf.Flag.Value.Type() == "stringArray" {
+		if slice, ok := pf.Flag.Value.(pflag.SliceValue); ok {
+			err = slice.Replace([]string{value})
+		} else {
+			err = pf.Flag.Value.Set(value)
+		}
+	} else {
+		err = pf.Flag.Value.Set(value)
+	}
 	if err != nil {
 		return err
 	}

@@ -26,7 +26,7 @@ func NewAgentCommand(bf *client.BaseFlags) *cobra.Command {
 		Base:  bf,
 		Agent: kcerts.SSHAgentDefaultFlags(),
 	}
-	flags.Agent.Register(&kcobra.FlagSet{c.PersistentFlags()}, "")
+	flags.Agent.Register(&kcobra.FlagSet{FlagSet: c.PersistentFlags()}, "")
 
 	// Note the following is intended to be user friendly, identities here are cert principals
 	c.AddCommand(NewRunAgentCommand(c, flags))

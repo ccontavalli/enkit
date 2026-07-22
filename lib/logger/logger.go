@@ -10,9 +10,9 @@ import (
 
 // Logger is the interface used by the enkit libraries to log messages.
 //
-// The logrus library can be used out of the box without additional
-// glue. The golang log library is used by default, through DefaultLogger.
-// DefaultLogger can be used to pass an arbitrary log function as well.
+// Implementations that do not own resources should implement Shutdown as a
+// no-op. The golang log library is used by default through DefaultLogger,
+// which can also adapt an arbitrary Printf-like function.
 type Logger interface {
 	// Use for messages that are pretty much only useful when debugging
 	// specific behaviors. Should be used rarely.
@@ -28,7 +28,16 @@ type Logger interface {
 	// Use for messages that are either not actionable, or require no action by the operator.
 	Infof(format string, args ...interface{})
 
+	LogEvent(Event)
 	SetOutput(writer io.Writer)
+
+	// Callers must stop log-producing goroutines before calling Shutdown and must
+	// not use the logger after shutdown begins. A nil result means accepted events
+	// were handed to their downstream sinks and resources were closed. A context
+	// error only stops the caller from waiting; cleanup may continue, and pending
+	// events are not guaranteed if the process exits. The context must not be nil;
+	// use context.Background for an unbounded wait.
+	Shutdown(context.Context) error
 }
 
 // Forwardable is the interface implemented by any logger capable
@@ -83,6 +92,26 @@ func (dl DefaultLogger) SetOutput(output io.Writer) {
 	}
 }
 
+// LogEvent preserves event priority and message. Printer cannot supply an
+// event timestamp, so event.Time is intentionally lost and any timestamp added
+// by the downstream logger reflects output time.
+func (dl DefaultLogger) LogEvent(event Event) {
+	switch event.Priority {
+	case InfoPriority:
+		dl.Infof("%s", event.Message)
+	case WarnPriority:
+		dl.Warnf("%s", event.Message)
+	case DebugPriority:
+		dl.Debugf("%s", event.Message)
+	case ErrorPriority:
+		dl.Errorf("%s", event.Message)
+	}
+}
+
+func (dl DefaultLogger) Shutdown(context.Context) error {
+	return nil
+}
+
 // Nil is a pre-defined logger that will discard all the output.
 //
 // Replacing the Nil global with something else can allow seeing
@@ -108,6 +137,11 @@ func (dl NilLogger) Errorf(format string, args ...interface{}) {
 func (dl NilLogger) Warnf(format string, args ...interface{}) {
 }
 func (dl NilLogger) SetOutput(output io.Writer) {
+}
+func (dl NilLogger) LogEvent(Event) {
+}
+func (dl NilLogger) Shutdown(context.Context) error {
+	return nil
 }
 
 // IndentedError reformats the error to have indented new lines.

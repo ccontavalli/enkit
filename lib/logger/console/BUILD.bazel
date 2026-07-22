@@ -1,0 +1,29 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "console",
+    srcs = [
+        "console.go",
+        "flags.go",
+    ],
+    importpath = "github.com/ccontavalli/enkit/lib/logger/console",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/kflags",
+        "//lib/logger",
+        "//lib/logger/level",
+        "@org_uber_go_zap//:zap",
+        "@org_uber_go_zap//zapcore",
+    ],
+)
+
+go_test(
+    name = "console_test",
+    srcs = ["console_test.go"],
+    embed = [":console"],
+    deps = [
+        "//lib/kflags",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

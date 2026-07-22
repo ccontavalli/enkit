@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"github.com/ccontavalli/enkit/lib/cache"
 	"github.com/ccontavalli/enkit/lib/client/ccontext"
@@ -11,10 +12,12 @@ import (
 	"github.com/ccontavalli/enkit/lib/kflags/provider"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/logger/klog"
+	loglifecycle "github.com/ccontavalli/enkit/lib/logger/lifecycle"
 	"github.com/ccontavalli/enkit/lib/oauth/cookie"
 	"github.com/ccontavalli/enkit/lib/progress"
 	"log"
 	"net/http"
+	"time"
 )
 
 type AuthFlags struct {
@@ -40,6 +43,7 @@ func (af *AuthFlags) Register(flags kflags.FlagSet, prefix string) *AuthFlags {
 
 type BaseFlags struct {
 	*klog.Flags
+	LogLifecycle *loglifecycle.Flags
 	*AuthFlags
 	*cache.Local
 	*provider.ProviderFlags
@@ -70,6 +74,9 @@ type BaseFlags struct {
 
 	// Logger object. Guaranteed to never be nil, and always be usable.
 	Log *logger.Proxy
+
+	logInitialized     bool
+	logShutdownTimeout time.Duration
 }
 
 func DefaultBaseFlags(commandName, configName string) *BaseFlags {
@@ -79,6 +86,7 @@ func DefaultBaseFlags(commandName, configName string) *BaseFlags {
 		CommandName:  commandName,
 
 		Flags:         klog.DefaultFlags(),
+		LogLifecycle:  loglifecycle.DefaultFlags(),
 		AuthFlags:     DefaultAuthFlags(),
 		Local:         cache.NewLocal(configName),
 		ProviderFlags: provider.DefaultProviderFlags(),
@@ -158,6 +166,10 @@ func (bf *BaseFlags) IdentityToken() (string, string, error) {
 
 func (bf *BaseFlags) Register(set kflags.FlagSet, prefix string) *BaseFlags {
 	bf.Flags.Register(set, prefix)
+	if bf.LogLifecycle == nil {
+		bf.LogLifecycle = loglifecycle.DefaultFlags()
+	}
+	bf.LogLifecycle.Register(set, prefix+"log-")
 	bf.AuthFlags.Register(set, prefix)
 	bf.Local.Register(set, prefix)
 	bf.ProviderFlags.Register(set, prefix)
@@ -175,6 +187,28 @@ func (bf *BaseFlags) LoadFlagAssets(populator kflags.Populator, assets map[strin
 }
 
 func (bf *BaseFlags) Run(set kflags.FlagSet, populator kflags.Populator, run kflags.Runner) {
+	shutdown := func() error {
+		timeout := bf.logShutdownTimeout
+		if timeout <= 0 {
+			timeout = loglifecycle.DefaultFlags().ShutdownTimeout
+			if bf.LogLifecycle != nil && bf.LogLifecycle.ShutdownTimeout > 0 {
+				timeout = bf.LogLifecycle.ShutdownTimeout
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		return bf.Log.Shutdown(ctx)
+	}
+	if finalizers, ok := set.(interface{ AddFinalizer(func() error) }); ok {
+		finalizers.AddFinalizer(shutdown)
+	} else {
+		defer func() {
+			if err := shutdown(); err != nil {
+				log.Printf("could not shut down logger - %s", err)
+			}
+		}()
+	}
+
 	bf.Register(set, "")
 	// At this point, all flags have the default value set from the .go files.
 	// Change the defaults based on environment variables.
@@ -194,15 +228,22 @@ func (bf *BaseFlags) Run(set kflags.FlagSet, populator kflags.Populator, run kfl
 	run(set, bf.Log.Infof, bf.Init)
 }
 
-// Initializes a BaseFlags object after all flags have been parsed.
+// Init initializes logging after all flags have been parsed.
 //
-// Invoked automatically by Run once defaults are loaded.
-// Must be invoked every time base flags change value, to refresh the corresponding objects.
+// Run invokes Init automatically. Logging configuration remains fixed for the
+// lifetime of the command, and calling Init more than once is an error.
 func (bf *BaseFlags) Init() error {
-	// The newly loaded flags may change how logging needs to be performed.
-	// Let's recreate the logging objects.
+	if bf.logInitialized {
+		return errors.New("logging is already initialized")
+	}
+	bf.logInitialized = true
+	if err := bf.LogLifecycle.Validate(); err != nil {
+		return err
+	}
+	bf.logShutdownTimeout = bf.LogLifecycle.ShutdownTimeout
+
 	var newlog logger.Logger
-	newlog, err := klog.New(bf.CommandName, klog.FromFlags(*bf.Flags))
+	newlog, err := klog.New(bf.CommandName, klog.FromFlags(bf.Flags))
 	if err != nil {
 		bf.Log.Infof("could not initialize logger - %s", err)
 		newlog = &logger.DefaultLogger{Printer: log.Printf}
@@ -212,8 +253,8 @@ func (bf *BaseFlags) Init() error {
 	return err
 }
 
-// UpdateFlagDefaults updates the default value of flags by fetching the
-// configuration from an https/astore server.
+// UpdateFlagDefaults updates flag defaults from an https/astore server. It does
+// not reconfigure logging after Init has selected the command's logger.
 func (bf *BaseFlags) UpdateFlagDefaults(populator kflags.Populator, domain string) error {
 	// Try to load an authentication cookie before even trying.
 	// This may just work based on env variables, or previously loaded defaults, but
@@ -236,11 +277,11 @@ func (bf *BaseFlags) UpdateFlagDefaults(populator kflags.Populator, domain strin
 		Domain:      domain,
 	}
 
-	// Load the new flags, and re-initialize the internal objects.
+	// Load the new flag defaults. Objects initialized from parsed command-line
+	// flags retain their configuration for the lifetime of the command.
 	if err := provider.SetFlagDefaults(populator, bf.ProviderFlags, options); err != nil {
 		bf.Log.Infof("could not retrieve remote defaults - continuing without (error: %s)", err)
 	}
-	bf.Init()
 	return nil
 }
 

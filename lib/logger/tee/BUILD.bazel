@@ -1,0 +1,19 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "tee",
+    srcs = ["tee.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/logger/tee",
+    visibility = ["//visibility:public"],
+    deps = ["//lib/logger"],
+)
+
+go_test(
+    name = "tee_test",
+    srcs = ["tee_test.go"],
+    embed = [":tee"],
+    deps = [
+        "//lib/logger",
+        "@com_github_stretchr_testify//require",
+    ],
+)

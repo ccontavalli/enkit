@@ -39,3 +39,16 @@ func TestArrayFlagsNilDefault(t *testing.T) {
 	assert.Nil(t, fs.Parse([]string{"-array", "test1", "-array", "test2", "-array=test3", "--array=test4"}))
 	assert.Equal(t, []string{"test1", "test2", "test3", "test4"}, array)
 }
+
+func TestAugmentedArrayDefaultIsReplacedByCLI(t *testing.T) {
+	fs := flag.NewFlagSet("fake-test-flags", flag.ContinueOnError)
+	gfs := &GoFlagSet{fs}
+
+	var array []string
+	gfs.StringArrayVar(&array, "array", []string{"compiled"}, "test value")
+	populate := GoPopulator(fs)
+	assert.NoError(t, populate(NewMapAugmenter(map[string]string{"array": "augmented"})))
+
+	assert.NoError(t, fs.Parse([]string{"--array=cli", "--array=second"}))
+	assert.Equal(t, []string{"cli", "second"}, array)
+}

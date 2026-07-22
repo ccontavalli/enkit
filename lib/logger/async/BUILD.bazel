@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "async",
+    srcs = [
+        "async.go",
+        "flags.go",
+    ],
+    importpath = "github.com/ccontavalli/enkit/lib/logger/async",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/kflags",
+        "//lib/logger",
+    ],
+)
+
+go_test(
+    name = "async_test",
+    srcs = ["async_test.go"],
+    embed = [":async"],
+    deps = [
+        "//lib/kflags",
+        "//lib/logger",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

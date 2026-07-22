@@ -236,6 +236,18 @@ func TestPopulateFlags(t *testing.T) {
 	}, fr.lfs)
 }
 
+func TestAugmentedStringArrayDefaultIsReplacedByCLI(t *testing.T) {
+	root := &cobra.Command{Use: "test"}
+	var values []string
+	root.Flags().StringArrayVar(&values, "array", []string{"compiled"}, "test value")
+
+	err := PopulateDefaults(root, []string{"test"}, kflags.NewMapAugmenter(map[string]string{"array": "augmented"}))
+	assert.NoError(t, err)
+	root.SetArgs([]string{"--array=cli", "--array=second"})
+	assert.NoError(t, root.Execute())
+	assert.Equal(t, []string{"cli", "second"}, values)
+}
+
 // This won't build if something is wrong in the KCommand definition.
 func TestInterface(t *testing.T) {
 	var commander kflags.Commander

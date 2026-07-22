@@ -54,7 +54,7 @@ func TestStartSSHAgent(t *testing.T) {
 	localCache := &cache.Local{
 		Root: tmpDir,
 	}
-	l, err := klog.New("test", klog.FromFlags(*klog.DefaultFlags()))
+	l, err := klog.New("test", klog.FromFlags(klog.DefaultFlags()))
 	assert.NoError(t, err)
 
 	agent, err := PrepareSSHAgent(localCache, WithLogging(l))
@@ -106,7 +106,7 @@ func TestSSHAgent_Principals(t *testing.T) {
 	localCache := &cache.Local{
 		Root: tmpDir,
 	}
-	l, err := klog.New("test", klog.FromFlags(*klog.DefaultFlags()))
+	l, err := klog.New("test", klog.FromFlags(klog.DefaultFlags()))
 	assert.NoError(t, err)
 	a, err := PrepareSSHAgent(localCache, WithLogging(l))
 	assert.NoError(t, err)

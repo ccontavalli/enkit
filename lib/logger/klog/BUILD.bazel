@@ -1,112 +1,33 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "klog",
-    srcs = [
-        "factory.go",
-        "factory_windows.go",
-        "tee.go",
-    ],
+    srcs = ["factory.go"],
     importpath = "github.com/ccontavalli/enkit/lib/logger/klog",
     visibility = ["//visibility:public"],
     deps = [
+        "//lib/kflags",
         "//lib/logger",
-    ] + select({
-        "@rules_go//go/platform:aix": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:android": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:darwin": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:dragonfly": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:freebsd": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:illumos": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:ios": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:js": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:linux": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:netbsd": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:openbsd": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:osx": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:plan9": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:qnx": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:solaris": [
-            "//lib/kflags",
-            "@com_github_tchap_zapext//zapsyslog",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "@rules_go//go/platform:windows": [
-            "//lib/kflags",
-            "@org_uber_go_zap//:zap",
-            "@org_uber_go_zap//zapcore",
-        ],
-        "//conditions:default": [],
-    }),
+        "//lib/logger/async",
+        "//lib/logger/console",
+        "//lib/logger/file",
+        "//lib/logger/level",
+        "//lib/logger/syslog",
+        "//lib/logger/tee",
+    ],
+)
+
+go_test(
+    name = "klog_test",
+    srcs = ["factory_test.go"],
+    embed = [":klog"],
+    deps = [
+        "//lib/kflags",
+        "//lib/logger",
+        "//lib/logger/async",
+        "//lib/logger/file",
+        "//lib/logger/syslog",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
 )

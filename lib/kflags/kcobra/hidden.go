@@ -12,6 +12,14 @@ type HiddenFlagSet struct {
 	showHidden bool
 }
 
+func (hfs *HiddenFlagSet) AddFinalizer(finalizer func() error) {
+	hfs.inner.AddFinalizer(finalizer)
+}
+
+func (hfs *HiddenFlagSet) Finalizers() []func() error {
+	return hfs.inner.Finalizers()
+}
+
 func (hfs *HiddenFlagSet) Hide(name string) {
 	hfs.inner.MarkHidden(name)
 	hfs.flags = append(hfs.flags, name)

@@ -55,6 +55,12 @@ func (v *stringArrayFlag) Set(value string) error {
 	return nil
 }
 
+func (v *stringArrayFlag) SetDefault(value string) error {
+	*v.dest = []string{value}
+	v.defaults = true
+	return nil
+}
+
 func (fs *GoFlagSet) StringArrayVar(p *[]string, name string, value []string, usage string) {
 	if len(value) > 0 {
 		*p = value[:]
@@ -73,7 +79,12 @@ func (gf *GoFlag) Name() string {
 }
 
 func (gf *GoFlag) Set(value string) error {
-	err := gf.Flag.Value.Set(value)
+	var err error
+	if setter, ok := gf.Flag.Value.(interface{ SetDefault(string) error }); ok {
+		err = setter.SetDefault(value)
+	} else {
+		err = gf.Flag.Value.Set(value)
+	}
 	if err != nil {
 		return err
 	}

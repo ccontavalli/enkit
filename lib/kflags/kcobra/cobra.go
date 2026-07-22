@@ -13,10 +13,19 @@ import (
 
 type FlagSet struct {
 	*pflag.FlagSet
+	finalizers []func() error
 }
 
 func (fs *FlagSet) ByteFileVar(p *[]byte, name string, defaultFile string, usage string, mods ...kflags.ByteFileModifier) {
 	fs.Var(kflags.NewByteFileFlag(p, defaultFile, mods...), name, usage)
+}
+
+func (fs *FlagSet) AddFinalizer(finalizer func() error) {
+	fs.finalizers = append(fs.finalizers, finalizer)
+}
+
+func (fs *FlagSet) Finalizers() []func() error {
+	return fs.finalizers
 }
 
 type Command interface {
@@ -47,7 +56,9 @@ type options struct {
 	printer   kflags.Printer
 	argv      []string
 	runner    []func() error
+	finalizer []func() error
 	helper    func(*cobra.Command, []string) bool
+	exit      func(int)
 }
 
 type Modifier func(*cobra.Command, *options) error
@@ -98,6 +109,22 @@ func WithRunner(runner func() error) Modifier {
 	}
 }
 
+// WithFinalizer adds a function that runs after command execution and before
+// Run exits the process on an error.
+func WithFinalizer(finalizer ...func() error) Modifier {
+	return func(c *cobra.Command, o *options) error {
+		o.finalizer = append(o.finalizer, finalizer...)
+		return nil
+	}
+}
+
+func withExitProcess(exit func(int)) Modifier {
+	return func(c *cobra.Command, o *options) error {
+		o.exit = exit
+		return nil
+	}
+}
+
 func WithHelper(helper func(c *cobra.Command, args []string) bool) Modifier {
 	return func(c *cobra.Command, o *options) error {
 		o.helper = helper
@@ -106,7 +133,10 @@ func WithHelper(helper func(c *cobra.Command, args []string) bool) Modifier {
 }
 
 func Run(root *cobra.Command, mods ...Modifier) {
-	o := options{argv: os.Args}
+	o := options{
+		argv: os.Args,
+		exit: os.Exit,
+	}
 
 	err := Modifiers(mods).Apply(root, &o)
 	if o.printer != nil {
@@ -147,6 +177,9 @@ func Run(root *cobra.Command, mods ...Modifier) {
 	if err == nil {
 		err = root.Execute()
 	}
+	for index := len(o.finalizer) - 1; index >= 0; index-- {
+		err = errors.Join(err, o.finalizer[index]())
+	}
 	if err != nil {
 		cmd, _, nerr := root.Find(o.argv)
 		if nerr != nil {
@@ -168,7 +201,7 @@ func Run(root *cobra.Command, mods ...Modifier) {
 		}
 
 		root.Printf("ERROR: %s\n", err)
-		os.Exit(exit)
+		o.exit(exit)
 	}
 }
 
@@ -197,6 +230,9 @@ func Runner(root *cobra.Command, argv []string, eh ...kflags.ErrorHandler) (*Fla
 		helping, ok := fs.(Helper)
 		if ok {
 			mods = append(mods, WithHelper(helping.Help))
+		}
+		if finalizers, ok := fs.(interface{ Finalizers() []func() error }); ok {
+			mods = append(mods, WithFinalizer(finalizers.Finalizers()...))
 		}
 		Run(root, mods...)
 	}

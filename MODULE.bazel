@@ -224,6 +224,7 @@ use_repo(
     "com_google_cloud_go_pubsub",
     "com_google_cloud_go_storage",
     "in_gopkg_gomail_v2",
+    "in_gopkg_natefinch_lumberjack_v2",
     "in_gopkg_yaml_v2",
     "io_etcd_go_bbolt",
     "org_golang_google_api",
