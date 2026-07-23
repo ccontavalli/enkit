@@ -213,6 +213,9 @@ func (e *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
+	if opts.Data != nil {
+		return nil, fmt.Errorf("namespace list does not support data callbacks")
+	}
 
 	path, err := e.backend.namespacePath(e.app, e.base...)
 	if err != nil {
@@ -243,7 +246,7 @@ func (e *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 		}
 	}
 	descs := config.SortedNamespaceDescriptors(e.base, children)
-	return opts.Apply(descs, 0), nil
+	return opts.Finalize(nil, descs, 0)
 }
 
 func (e *explorator) Delete(desc config.Descriptor) error {

@@ -326,6 +326,30 @@ func TestLoaderWrapNonOptimizingCodecPreservesPlaintextListSemantics(t *testing.
 	assert.Equal(t, []string{"c", "d"}, keys)
 }
 
+func TestLoaderWrapKeyCallbackPreservesPlaintextListSemantics(t *testing.T) {
+	raw := memory.Open()
+	wrapped, err := NewLoader(raw, WithKeyCodec(reverseKeyCodec{}), WithValueEncoder(mustValueEncoder(t)))
+	require.NoError(t, err)
+
+	for _, key := range []string{"a", "b", "c", "d"} {
+		require.NoError(t, wrapped.Write(key, []byte("payload-"+key)))
+	}
+
+	var seen []string
+	keys, err := wrapped.List(
+		config.WithStartFrom(config.Key("b")),
+		config.WithOffset(1),
+		config.WithLimit(2),
+		config.WithKey(func(desc config.Descriptor, _ []byte) error {
+			seen = append(seen, desc.Key())
+			return nil
+		}),
+	)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+	assert.Equal(t, []string{"c", "d"}, seen)
+}
+
 func TestLoaderWrapComposesWithSimpleStore(t *testing.T) {
 	raw := memory.Open()
 	loader, err := NewLoader(raw, WithValueEncoder(mustValueEncoder(t)))

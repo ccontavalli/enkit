@@ -66,6 +66,9 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
+	if opts.Data != nil {
+		return nil, fmt.Errorf("namespace list does not support data callbacks")
+	}
 
 	prefix, err := namespaceKey(s.app, s.base...)
 	if err != nil {
@@ -92,7 +95,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 
 	descs := config.SortedNamespaceDescriptors(s.base, config.KeysFromSet(childSet))
 
-	return opts.Apply(descs, 0), nil
+	return opts.Finalize(nil, descs, 0)
 }
 
 func (s *explorator) Delete(desc config.Descriptor) error {

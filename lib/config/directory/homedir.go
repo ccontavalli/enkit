@@ -2,6 +2,7 @@
 package directory
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -85,12 +86,42 @@ func (hd *DirectoryStore) List(mods ...config.ListModifier) ([]string, error) {
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
+	callback, needsData := opts.SelectedCallback()
 	root, err := hd.currentRoot(false)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if callback != nil && !needsData && opts.StartFrom == "" && opts.Offset == 0 && opts.Limit == 0 {
+		dir, err := root.Open(".")
+		if err != nil {
+			return nil, err
+		}
+		defer dir.Close()
+		for {
+			files, readErr := dir.ReadDir(256)
+			for _, file := range files {
+				if !file.Type().IsRegular() {
+					continue
+				}
+				name, err := hd.keyCodec.Decode(file.Name())
+				if err != nil {
+					return nil, err
+				}
+				if err := callback(config.Key(name), nil); err != nil {
+					return nil, err
+				}
+			}
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+		}
+		return opts.FinalizeKeys(hd, nil, 0)
 	}
 	files, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {

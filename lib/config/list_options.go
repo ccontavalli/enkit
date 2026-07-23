@@ -1,13 +1,21 @@
 package config
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+)
+
+// ListCallback receives each listed descriptor and, when requested, its raw
+// stored data. Key-only callbacks receive nil data.
+type ListCallback func(Descriptor, []byte) error
 
 type ListOptions struct {
 	Limit     int
 	Offset    int
 	StartFrom string
 	Unmarshal UnmarshalSpec
-	Data      func(Descriptor, []byte) error
+	Data      ListCallback
+	Key       ListCallback
 }
 
 type UnmarshalSpec interface {
@@ -81,7 +89,36 @@ func (mods ListModifiers) Apply(opts *ListOptions) error {
 			return err
 		}
 	}
+	return opts.validateCallbacks()
+}
+
+func (opts *ListOptions) validateCallbacks() error {
+	count := 0
+	if opts.Key != nil {
+		count++
+	}
+	if opts.Data != nil {
+		count++
+	}
+	if opts.Unmarshal != nil {
+		count++
+	}
+	if count > 1 {
+		return fmt.Errorf("list result callbacks are mutually exclusive: choose one of WithKey, WithData, or Unmarshal")
+	}
 	return nil
+}
+
+// SelectedCallback returns the configured raw listing callback and whether it
+// requires object data.
+func (opts *ListOptions) SelectedCallback() (ListCallback, bool) {
+	if opts.Key != nil {
+		return opts.Key, false
+	}
+	if opts.Data != nil {
+		return opts.Data, true
+	}
+	return nil, false
 }
 
 func WithListOptions(opts ListOptions) ListModifier {
@@ -94,6 +131,9 @@ func WithListOptions(opts ListOptions) ListModifier {
 		}
 		if opts.Data != nil {
 			target.Data = opts.Data
+		}
+		if opts.Key != nil {
+			target.Key = opts.Key
 		}
 		return nil
 	}
@@ -131,9 +171,22 @@ func Unmarshal[T any](target *T, fn func(Descriptor, *T) error) ListModifier {
 }
 
 // WithData configures a callback to receive key and raw data during listing.
-func WithData(fn func(Descriptor, []byte) error) ListModifier {
+// It is mutually exclusive with WithKey and Unmarshal.
+func WithData(fn ListCallback) ListModifier {
 	return func(opts *ListOptions) error {
 		opts.Data = fn
+		return nil
+	}
+}
+
+// WithKey configures a callback to receive descriptors during listing.
+//
+// Backends may invoke the callback while enumerating and return no accumulated
+// descriptors. Other backends apply it after listing. Data is always nil.
+// It is mutually exclusive with WithData and Unmarshal.
+func WithKey(fn ListCallback) ListModifier {
+	return func(opts *ListOptions) error {
+		opts.Key = fn
 		return nil
 	}
 }
@@ -209,24 +262,38 @@ func (opts *ListOptions) ApplyKeys(keys []string, optimized ListOptimized) []str
 // FinalizeKeys applies list options and data callbacks for loaders.
 func (opts *ListOptions) FinalizeKeys(loader Loader, keys []string, optimized ListOptimized) ([]string, error) {
 	keys = opts.ApplyKeys(keys, optimized)
-	if opts.Data != nil && optimized&OptimizedData == 0 {
-		for _, key := range keys {
-			data, err := loader.Read(key)
+	callback, needsData := opts.SelectedCallback()
+	if callback == nil || needsData && optimized&OptimizedData != 0 {
+		return keys, nil
+	}
+	for _, key := range keys {
+		var data []byte
+		if needsData {
+			var err error
+			data, err = loader.Read(key)
 			if err != nil {
 				return nil, err
 			}
-			if err := opts.Data(Key(key), data); err != nil {
-				return nil, err
-			}
 		}
-		return []string{}, nil
+		if err := callback(Key(key), data); err != nil {
+			return nil, err
+		}
 	}
-	return keys, nil
+	return []string{}, nil
 }
 
 // Finalize applies list options and performs unmarshal fallbacks.
 func (opts *ListOptions) Finalize(store Store, descs []Descriptor, optimized ListOptimized) ([]Descriptor, error) {
 	descs = opts.Apply(descs, optimized)
+
+	if opts.Key != nil {
+		for _, desc := range descs {
+			if err := opts.Key(desc, nil); err != nil {
+				return nil, err
+			}
+		}
+		return []Descriptor{}, nil
+	}
 
 	if opts.Unmarshal != nil && optimized&OptimizedUnmarshal == 0 {
 		for _, desc := range descs {

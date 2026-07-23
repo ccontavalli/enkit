@@ -281,6 +281,9 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
+	if opts.Data != nil {
+		return nil, fmt.Errorf("namespace list does not support data callbacks")
+	}
 
 	scope, err := storeScope(s.app, s.base...)
 	if err != nil {
@@ -321,7 +324,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	}
 
 	descs := config.SortedNamespaceDescriptors(s.base, config.KeysFromSet(childSet))
-	return opts.Apply(descs, 0), nil
+	return opts.Finalize(nil, descs, 0)
 }
 
 func (s *explorator) Delete(desc config.Descriptor) error {
@@ -379,6 +382,7 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
+	callback, needsData := opts.SelectedCallback()
 	limit := -1
 	if opts.Limit > 0 {
 		limit = opts.Limit
@@ -389,7 +393,7 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 		stmt = l.listStmtStartLimit
 		args = []interface{}{l.scope, opts.StartFrom, limit, opts.Offset}
 	}
-	if opts.Data != nil {
+	if callback != nil && needsData {
 		stmt = l.listDataStmtLimit
 		args = []interface{}{l.scope, limit, opts.Offset}
 		if opts.StartFrom != "" {
@@ -407,15 +411,18 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 			if err := rows.Scan(&name, &data); err != nil {
 				return nil, err
 			}
-			if err := opts.Data(config.Key(name), data); err != nil {
+			if err := callback(config.Key(name), data); err != nil {
 				return nil, err
 			}
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		optimized := config.OptimizedStartFrom | config.OptimizedOffsetLimit | config.OptimizedData
-		return opts.FinalizeKeys(l, nil, optimized)
+		return opts.FinalizeKeys(
+			l,
+			nil,
+			config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedData,
+		)
 	}
 
 	rows, err := stmt.Query(args...)
@@ -430,13 +437,18 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
-		names = append(names, name)
+		if callback != nil {
+			if err := callback(config.Key(name), nil); err != nil {
+				return nil, err
+			}
+		} else {
+			names = append(names, name)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	optimized := config.OptimizedStartFrom | config.OptimizedOffsetLimit
-	return opts.FinalizeKeys(l, names, optimized)
+	return opts.FinalizeKeys(l, names, config.OptimizedStartFrom|config.OptimizedOffsetLimit)
 }
 
 func (l *Loader) Read(name string) ([]byte, error) {

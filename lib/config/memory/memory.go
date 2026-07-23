@@ -39,8 +39,17 @@ func (m *Loader) List(mods ...config.ListModifier) ([]string, error) {
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
+	callback, needsData := opts.SelectedCallback()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if callback != nil && !needsData && opts.StartFrom == "" && opts.Offset == 0 && opts.Limit == 0 {
+		for key := range m.data {
+			if err := callback(config.Key(key), nil); err != nil {
+				return nil, err
+			}
+		}
+		return opts.FinalizeKeys(m, nil, 0)
+	}
 	keys := make([]string, 0, len(m.data))
 	for key := range m.data {
 		keys = append(keys, key)

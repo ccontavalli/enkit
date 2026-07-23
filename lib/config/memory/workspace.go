@@ -66,6 +66,9 @@ func (e *simpleExplorator) List(mods ...config.ListModifier) ([]config.Descripto
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
+	if opts.Data != nil {
+		return nil, fmt.Errorf("namespace list does not support data callbacks")
+	}
 	prefix, err := namespaceKey(e.app, e.base...)
 	if err != nil {
 		return nil, err
@@ -90,7 +93,7 @@ func (e *simpleExplorator) List(mods ...config.ListModifier) ([]config.Descripto
 	e.explorer.mu.RUnlock()
 
 	descs := config.SortedNamespaceDescriptors(e.base, config.KeysFromSet(childSet))
-	return opts.Apply(descs, 0), nil
+	return opts.Finalize(nil, descs, 0)
 }
 
 func (e *simpleExplorator) Delete(desc config.Descriptor) error {

@@ -80,6 +80,8 @@ func (ss *SimpleStore) List(mods ...ListModifier) ([]Descriptor, error) {
 	}
 	loaderOpts := *opts
 	loaderOpts.Unmarshal = nil
+	loaderOpts.Data = nil
+	loaderOpts.Key = nil
 	if opts.StartFrom != "" {
 		encoded, err := ss.encodeKey(opts.StartFrom)
 		if err != nil {
@@ -107,12 +109,22 @@ func (ss *SimpleStore) List(mods ...ListModifier) ([]Descriptor, error) {
 			}
 			return opts.Data(Key(key), data)
 		}
+	} else if opts.Key != nil {
+		loaderOpts.Key = func(desc Descriptor, _ []byte) error {
+			name := desc.Key()
+			key := strings.TrimSuffix(name, "."+ss.marshaller.Extension())
+			key, err := ss.decodeKey(key)
+			if err != nil {
+				return err
+			}
+			return opts.Key(Key(key), nil)
+		}
 	}
 	list, err := ss.loader.List(WithListOptions(loaderOpts))
 	if err != nil {
 		return nil, err
 	}
-	if loaderOpts.Data != nil && len(list) == 0 {
+	if (loaderOpts.Data != nil || loaderOpts.Key != nil) && len(list) == 0 {
 		return []Descriptor{}, nil
 	}
 	descs := make([]Descriptor, len(list))

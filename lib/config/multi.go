@@ -102,6 +102,8 @@ func (ss *MultiFormat) List(mods ...ListModifier) ([]Descriptor, error) {
 	}
 	loaderOpts := *opts
 	loaderOpts.Unmarshal = nil
+	loaderOpts.Data = nil
+	loaderOpts.Key = nil
 	if opts.StartFrom != "" {
 		encoded, err := ss.encodeKey(opts.StartFrom)
 		if err != nil {
@@ -127,12 +129,20 @@ func (ss *MultiFormat) List(mods ...ListModifier) ([]Descriptor, error) {
 			}
 			return opts.Data(d, data)
 		}
+	} else if opts.Key != nil {
+		loaderOpts.Key = func(desc Descriptor, _ []byte) error {
+			d, err := newMultiDescriptorFromPath(desc.Key(), ss.marshaller, ss.keyCodec)
+			if err != nil {
+				return err
+			}
+			return opts.Key(d, nil)
+		}
 	}
 	list, err := ss.loader.List(WithListOptions(loaderOpts))
 	if err != nil {
 		return nil, err
 	}
-	if loaderOpts.Data != nil && len(list) == 0 {
+	if (loaderOpts.Data != nil || loaderOpts.Key != nil) && len(list) == 0 {
 		return []Descriptor{}, nil
 	}
 	descs := make([]Descriptor, len(list))

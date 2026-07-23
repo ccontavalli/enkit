@@ -55,6 +55,7 @@ import (
 	"fmt"
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/kflags"
+	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 	"os"
 	"reflect"
@@ -259,6 +260,9 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
+	if opts.Data != nil {
+		return nil, fmt.Errorf("namespace list does not support data callbacks")
+	}
 
 	baseKey, err := s.GenerateKey("")
 	if err != nil {
@@ -282,7 +286,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	}
 
 	descs := config.SortedNamespaceDescriptors(s.base, config.KeysFromSet(childSet))
-	return opts.Apply(descs, 0), nil
+	return opts.Finalize(nil, descs, 0)
 }
 
 func (s *explorator) Delete(desc config.Descriptor) error {
@@ -397,6 +401,23 @@ func (s *Storer) List(mods ...config.ListModifier) ([]config.Descriptor, error) 
 			}
 		}
 		return opts.Finalize(s, []config.Descriptor{}, config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedUnmarshal)
+	}
+	callback, needsData := opts.SelectedCallback()
+	if callback != nil && !needsData {
+		iter := s.Parent.Client.Run(s.GenerateContext(), q.KeysOnly())
+		for {
+			key, err := iter.Next(nil)
+			if err == iterator.Done {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if err := callback(config.Key(key.Name), nil); err != nil {
+				return nil, err
+			}
+		}
+		return opts.Finalize(s, nil, config.OptimizedStartFrom|config.OptimizedOffsetLimit)
 	}
 
 	keys, err := s.Parent.Client.GetAll(s.GenerateContext(), q.KeysOnly(), nil)

@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -30,6 +31,11 @@ type scopeValidationWorkspace struct {
 	name    string
 	open    func(string, ...string) error
 	explore func(string, ...string) error
+}
+
+type explorerFactory struct {
+	name string
+	open func(*testing.T) (config.Explorer, func())
 }
 
 func TestWorkspaceScopeValidation(t *testing.T) {
@@ -98,6 +104,116 @@ func TestWorkspaceScopeValidation(t *testing.T) {
 			assert.EqualError(t, workspace.explore("app", "namespace", ""), "workspace namespace component 1 cannot be empty")
 		})
 	}
+}
+
+func TestExplorerWithKeyConformance(t *testing.T) {
+	factories := []explorerFactory{
+		{
+			name: "directory",
+			open: func(t *testing.T) (config.Explorer, func()) {
+				return openLoaderExplorer(t, directory.New(t.TempDir()))
+			},
+		},
+		{
+			name: "memory-loader",
+			open: func(t *testing.T) (config.Explorer, func()) {
+				return openLoaderExplorer(t, memory.NewMarshal())
+			},
+		},
+		{
+			name: "memory-store",
+			open: func(t *testing.T) (config.Explorer, func()) {
+				return openStoreExplorer(t, memory.NewRaw())
+			},
+		},
+		{
+			name: "bbolt",
+			open: func(t *testing.T) (config.Explorer, func()) {
+				workspace, err := bbolt.New(bbolt.WithPath(filepath.Join(t.TempDir(), "config.bbolt")))
+				if err != nil {
+					t.Fatalf("open bbolt: %v", err)
+				}
+				return openLoaderExplorer(t, workspace)
+			},
+		},
+		{
+			name: "sqlite",
+			open: func(t *testing.T) (config.Explorer, func()) {
+				workspace, err := sqlite.New(sqlite.WithPath(filepath.Join(t.TempDir(), "config.db")))
+				if err != nil {
+					t.Fatalf("open sqlite: %v", err)
+				}
+				return openLoaderExplorer(t, workspace)
+			},
+		},
+	}
+
+	for _, factory := range factories {
+		t.Run(factory.name, func(t *testing.T) {
+			explorer, cleanup := factory.open(t)
+			defer cleanup()
+			defer explorer.Close()
+
+			var seen []string
+			descs, err := explorer.List(
+				config.WithStartFrom(config.Key("beta")),
+				config.WithLimit(1),
+				config.WithKey(func(desc config.Descriptor, _ []byte) error {
+					seen = append(seen, desc.Key())
+					return nil
+				}),
+			)
+			assert.NoError(t, err)
+			assert.Empty(t, descs)
+			assert.Equal(t, []string{"beta"}, seen)
+		})
+	}
+}
+
+func openLoaderExplorer(t *testing.T, workspace config.LoaderWorkspace) (config.Explorer, func()) {
+	t.Helper()
+	for _, child := range []string{"alpha", "beta", "gamma"} {
+		loader, err := workspace.Open("app", child)
+		if err != nil {
+			t.Fatalf("open child %q: %v", child, err)
+		}
+		if err := loader.Write("seed", []byte(child)); err != nil {
+			_ = loader.Close()
+			t.Fatalf("seed child %q: %v", child, err)
+		}
+		if err := loader.Close(); err != nil {
+			t.Fatalf("close child %q: %v", child, err)
+		}
+	}
+	explorer, err := workspace.Explore("app")
+	if err != nil {
+		_ = workspace.Close()
+		t.Fatalf("explore app: %v", err)
+	}
+	return explorer, func() { _ = workspace.Close() }
+}
+
+func openStoreExplorer(t *testing.T, workspace config.StoreWorkspace) (config.Explorer, func()) {
+	t.Helper()
+	for _, child := range []string{"alpha", "beta", "gamma"} {
+		store, err := workspace.Open("app", child)
+		if err != nil {
+			t.Fatalf("open child %q: %v", child, err)
+		}
+		if err := store.Marshal(config.Key("seed"), conformanceConfig{Value: child}); err != nil {
+			_ = store.Close()
+			t.Fatalf("seed child %q: %v", child, err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatalf("close child %q: %v", child, err)
+		}
+	}
+	explorer, err := workspace.Explore("app")
+	if err != nil {
+		_ = workspace.Close()
+		t.Fatalf("explore app: %v", err)
+	}
+	return explorer, func() { _ = workspace.Close() }
 }
 
 func TestStoreConformance(t *testing.T) {
@@ -280,6 +396,9 @@ func TestStoreConformance(t *testing.T) {
 
 			assertStartFromUnmarshal(t, store, remaining, remaining[200], 3, 7)
 			assertStartFromUnmarshal(t, store, remaining, remaining[len(remaining)-1], 0, 5)
+			assertWithKey(t, store, remaining)
+			assertStartFromWithKey(t, store, remaining, remaining[200], 3, 7)
+			assertWithKeyError(t, store)
 		})
 	}
 }
@@ -343,6 +462,49 @@ func assertStartFromUnmarshal(t *testing.T, store config.Store, all []string, st
 	assert.Len(t, list, 0)
 	want := sliceOffsetLimit(sliceStartFrom(all, start), offset, limit)
 	assert.Equal(t, want, append([]string{}, seen...))
+}
+
+func assertWithKey(t *testing.T, store config.Store, all []string) {
+	t.Helper()
+	var seen []string
+	list, err := store.List(config.WithKey(func(desc config.Descriptor, _ []byte) error {
+		seen = append(seen, desc.Key())
+		return nil
+	}))
+	assert.NoError(t, err)
+	assert.Empty(t, list)
+	sort.Strings(seen)
+	assert.Equal(t, all, seen)
+}
+
+func assertStartFromWithKey(t *testing.T, store config.Store, all []string, start string, offset int, limit int) {
+	t.Helper()
+	var seen []string
+	list, err := store.List(
+		config.WithStartFrom(config.Key(start)),
+		config.WithOffset(offset),
+		config.WithLimit(limit),
+		config.WithKey(func(desc config.Descriptor, _ []byte) error {
+			seen = append(seen, desc.Key())
+			return nil
+		}),
+	)
+	assert.NoError(t, err)
+	assert.Empty(t, list)
+	want := sliceOffsetLimit(sliceStartFrom(all, start), offset, limit)
+	assert.Equal(t, want, seen)
+}
+
+func assertWithKeyError(t *testing.T, store config.Store) {
+	t.Helper()
+	sentinel := errors.New("stop listing")
+	calls := 0
+	_, err := store.List(config.WithKey(func(config.Descriptor, []byte) error {
+		calls++
+		return sentinel
+	}))
+	assert.ErrorIs(t, err, sentinel)
+	assert.Equal(t, 1, calls)
 }
 
 func sliceOffsetLimit(all []string, offset int, limit int) []string {

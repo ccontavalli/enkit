@@ -146,6 +146,9 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	if opts.Unmarshal != nil {
 		return nil, fmt.Errorf("namespace list does not support unmarshal")
 	}
+	if opts.Data != nil {
+		return nil, fmt.Errorf("namespace list does not support data callbacks")
+	}
 
 	prefix, err := storeScope(s.app, s.base...)
 	if err != nil {
@@ -178,7 +181,7 @@ func (s *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	}
 
 	descs := config.SortedNamespaceDescriptors(s.base, config.KeysFromSet(childSet))
-	return opts.Apply(descs, 0), nil
+	return opts.Finalize(nil, descs, 0)
 }
 
 func (s *explorator) Delete(desc config.Descriptor) error {
@@ -220,6 +223,7 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
+	callback, needsData := opts.SelectedCallback()
 	var names []string
 	index := 0
 	seen := 0
@@ -247,8 +251,12 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 				break
 			}
 			name := string(key)
-			if opts.Data != nil {
-				if err := opts.Data(config.Key(name), value); err != nil {
+			if callback != nil {
+				var data []byte
+				if needsData {
+					data = value
+				}
+				if err := callback(config.Key(name), data); err != nil {
 					return err
 				}
 			} else {
@@ -262,8 +270,11 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	optimized := config.OptimizedStartFrom | config.OptimizedOffsetLimit | config.OptimizedData
-	return opts.FinalizeKeys(l, names, optimized)
+	return opts.FinalizeKeys(
+		l,
+		names,
+		config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedData,
+	)
 }
 
 func (l *Loader) Read(name string) ([]byte, error) {

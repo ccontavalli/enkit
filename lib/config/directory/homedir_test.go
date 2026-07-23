@@ -6,7 +6,9 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 
@@ -66,6 +68,34 @@ func TestOpenDir(t *testing.T) {
 	confs, err = hd.List()
 	assert.Nil(t, err)
 	assert.Equal(t, []string{}, confs)
+}
+
+func TestOpenDirStreamsKeysWithCallback(t *testing.T) {
+	hd, err := OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hd.Write("one", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := hd.Write("two", []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	keys, err := hd.List(config.WithKey(func(desc config.Descriptor, _ []byte) error {
+		seen = append(seen, desc.Key())
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("expected no accumulated keys, got %v", keys)
+	}
+	sort.Strings(seen)
+	if !reflect.DeepEqual(seen, []string{"one", "two"}) {
+		t.Fatalf("unexpected callback keys %v", seen)
+	}
 }
 
 func TestOpenDirDoesNotCreateDirectory(t *testing.T) {
