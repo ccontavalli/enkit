@@ -115,7 +115,7 @@ func (m *Loader) Reader(name string) (io.ReadCloser, error) {
 }
 
 // Writer returns a write-closer that stores the written data on close.
-func (m *Loader) Writer(name string) (io.WriteCloser, error) {
+func (m *Loader) Writer(name string) (config.StreamWriter, error) {
 	return &memoryWriter{loader: m, key: name}, nil
 }
 
@@ -190,11 +190,17 @@ func (w *memoryWriter) Seek(offset int64, whence int) (int64, error) {
 	return next, nil
 }
 
-func (w *memoryWriter) Close() error {
+func (w *memoryWriter) Commit() error {
 	if w.loader == nil {
 		return nil
 	}
 	w.loader.Write(w.key, w.data)
+	w.loader = nil
+	w.data = nil
+	return nil
+}
+
+func (w *memoryWriter) Abort() error {
 	w.loader = nil
 	w.data = nil
 	return nil

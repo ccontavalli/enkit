@@ -195,10 +195,10 @@ func ExampleWrapLoaderWorkspace() {
 		panic(err)
 	}
 	if _, err := writer.Write([]byte("image")); err != nil {
-		_ = writer.Close()
+		_ = writer.Abort()
 		panic(err)
 	}
-	if err := writer.Close(); err != nil {
+	if err := writer.Commit(); err != nil {
 		panic(err)
 	}
 

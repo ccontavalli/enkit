@@ -1,6 +1,7 @@
 package cryptstore
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -52,6 +53,34 @@ type streamLoaderWrap struct {
 	options
 }
 
+type nonCommittingWriteCloser struct {
+	io.Writer
+}
+
+func (nonCommittingWriteCloser) Close() error {
+	return nil
+}
+
+type encryptedStreamWriter struct {
+	payload    io.WriteCloser
+	underlying config.StreamWriter
+}
+
+func (w *encryptedStreamWriter) Write(data []byte) (int, error) {
+	return w.payload.Write(data)
+}
+
+func (w *encryptedStreamWriter) Commit() error {
+	if err := w.payload.Close(); err != nil {
+		return errors.Join(err, w.underlying.Abort())
+	}
+	return w.underlying.Commit()
+}
+
+func (w *encryptedStreamWriter) Abort() error {
+	return errors.Join(w.payload.Close(), w.underlying.Abort())
+}
+
 func (w *streamLoaderWrap) List(mods ...config.ListModifier) ([]string, error) {
 	return listDecodedKeys(w, w.loader.List, w.keyCodec, mods...)
 }
@@ -88,13 +117,12 @@ func (w *streamLoaderWrap) Write(name string, data []byte) error {
 		return err
 	}
 	if _, err := writer.Write(data); err != nil {
-		_ = writer.Close()
-		return err
+		return errors.Join(err, writer.Abort())
 	}
-	return writer.Close()
+	return writer.Commit()
 }
 
-func (w *streamLoaderWrap) Writer(name string) (io.WriteCloser, error) {
+func (w *streamLoaderWrap) Writer(name string) (config.StreamWriter, error) {
 	encoded, err := w.keyCodec.Encode(name)
 	if err != nil {
 		return nil, err
@@ -103,12 +131,14 @@ func (w *streamLoaderWrap) Writer(name string) (io.WriteCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	wrapped, err := w.streamEncoder.WrapWriter(writer, []byte(encoded))
+	wrapped, err := w.streamEncoder.WrapWriter(
+		nonCommittingWriteCloser{Writer: writer},
+		[]byte(encoded),
+	)
 	if err != nil {
-		_ = writer.Close()
-		return nil, err
+		return nil, errors.Join(err, writer.Abort())
 	}
-	return wrapped, nil
+	return &encryptedStreamWriter{payload: wrapped, underlying: writer}, nil
 }
 
 func (w *streamLoaderWrap) Delete(name string) error {

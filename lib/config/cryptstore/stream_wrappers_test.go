@@ -85,7 +85,7 @@ func TestStreamLoaderWrapEncryptsAtRest(t *testing.T) {
 	require.NoError(t, err)
 	_, err = writer.Write([]byte("top-secret"))
 	require.NoError(t, err)
-	require.NoError(t, writer.Close())
+	require.NoError(t, writer.Commit())
 
 	stored, err := raw.Read("a/b")
 	require.NoError(t, err)
@@ -99,6 +99,33 @@ func TestStreamLoaderWrapEncryptsAtRest(t *testing.T) {
 	assert.Equal(t, "top-secret", string(plain))
 }
 
+func TestEncryptedStreamLayoutAbortPreservesExistingObject(t *testing.T) {
+	raw := memory.Open()
+	encrypted, err := NewStreamLoader(raw, WithStreamEncoder(mustStreamEncoder(t)))
+	require.NoError(t, err)
+	layout, err := blob.NewStreamLayout(encrypted)
+	require.NoError(t, err)
+
+	initial, err := layout.Writer("item")
+	require.NoError(t, err)
+	_, err = initial.Payload().Write([]byte("original"))
+	require.NoError(t, err)
+	require.NoError(t, initial.Commit())
+
+	replacement, err := layout.Writer("item")
+	require.NoError(t, err)
+	_, err = replacement.Payload().Write([]byte("replacement"))
+	require.NoError(t, err)
+	require.NoError(t, replacement.Abort())
+
+	reader, err := layout.Reader("item")
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader.Payload())
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, "original", string(data))
+}
+
 func TestStreamLoaderWrapPreservesListWithCustomKeyCodec(t *testing.T) {
 	raw := memory.Open()
 	wrapped, err := NewStreamLoader(raw, WithKeyCodec(reverseKeyCodec{}), WithStreamEncoder(mustStreamEncoder(t)))
@@ -109,7 +136,7 @@ func TestStreamLoaderWrapPreservesListWithCustomKeyCodec(t *testing.T) {
 		require.NoError(t, err)
 		_, err = writer.Write([]byte("payload-" + key))
 		require.NoError(t, err)
-		require.NoError(t, writer.Close())
+		require.NoError(t, writer.Commit())
 	}
 
 	keys, err := wrapped.List(config.WithStartFrom(config.Key("b")), config.WithLimit(1))
@@ -129,7 +156,7 @@ func TestStreamWorkspaceWrapOpensEncryptedNamespaces(t *testing.T) {
 	require.NoError(t, err)
 	_, err = writer.Write([]byte("profile-bytes"))
 	require.NoError(t, err)
-	require.NoError(t, writer.Close())
+	require.NoError(t, writer.Commit())
 
 	reader, err := loader.Reader("avatar")
 	require.NoError(t, err)

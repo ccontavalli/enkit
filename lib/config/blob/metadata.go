@@ -59,10 +59,9 @@ type readSeekCloser interface {
 	io.Closer
 }
 
-type writeSeekCloser interface {
-	io.Writer
+type writeSeekWriter interface {
+	StreamWriter
 	io.Seeker
-	io.Closer
 }
 
 type offsetReadSeeker struct {

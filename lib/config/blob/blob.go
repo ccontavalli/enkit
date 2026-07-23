@@ -54,10 +54,10 @@
 //		return err
 //	}
 //	if _, err := writer.Write(data); err != nil {
-//		_ = writer.Close()
+//		_ = writer.Abort()
 //		return err
 //	}
-//	err = writer.Close()
+//	err = writer.Commit()
 //
 // WrapLoaderWorkspace owns the supplied workspace. Close the StreamWorkspace
 // when the application shuts down.
@@ -124,6 +124,10 @@ type Descriptor = config.Descriptor
 // Key identifies one flat logical blob key. Slashes are data; use
 // Workspace.Open to select application and namespace hierarchy.
 type Key = config.Key
+
+// StreamWriter is a pending stream write with explicit publication and
+// rollback.
+type StreamWriter = config.StreamWriter
 
 // ListCallback receives each listed descriptor. Blob listings are key-only,
 // so data is always nil.
@@ -255,13 +259,12 @@ type StreamLoader interface {
 	// If the object does not exist, os.IsNotExist(error) will return true.
 	Reader(name string) (io.ReadCloser, error)
 
-	// Writer returns a stream writer for a blob key.
+	// Writer returns a pending stream writer for a blob key.
 	//
 	// Newly written data must not become visible through Reader, List, or any
-	// backend-specific stat/file-info path until the returned writer has been
-	// closed successfully. After Close succeeds, the new object should become
-	// atomically visible.
-	Writer(name string) (io.WriteCloser, error)
+	// backend-specific stat/file-info path until Commit succeeds. Abort and a
+	// failed Commit must preserve any previously committed object.
+	Writer(name string) (StreamWriter, error)
 
 	// Delete removes a blob.
 	//

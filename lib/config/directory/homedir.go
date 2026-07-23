@@ -236,7 +236,7 @@ func (w *atomicFileWriter) Seek(offset int64, whence int) (int64, error) {
 	return w.file.Seek(offset, whence)
 }
 
-func (w *atomicFileWriter) Close() error {
+func (w *atomicFileWriter) Commit() error {
 	if err := w.file.Close(); err != nil {
 		w.root.Remove(w.tmpName)
 		return err
@@ -248,7 +248,16 @@ func (w *atomicFileWriter) Close() error {
 	return nil
 }
 
-func (hd *DirectoryStore) Writer(name string) (io.WriteCloser, error) {
+func (w *atomicFileWriter) Abort() error {
+	closeErr := w.file.Close()
+	removeErr := w.root.Remove(w.tmpName)
+	if os.IsNotExist(removeErr) {
+		removeErr = nil
+	}
+	return errors.Join(closeErr, removeErr)
+}
+
+func (hd *DirectoryStore) Writer(name string) (config.StreamWriter, error) {
 	name, err := hd.keyCodec.Encode(name)
 	if err != nil {
 		return nil, err

@@ -232,13 +232,32 @@ func TestPrefixStreamLoaderTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 	require.NoError(t, err)
 	_, err = writer.Write([]byte("hello"))
 	require.NoError(t, err)
-	require.NoError(t, writer.Close())
+	require.NoError(t, writer.Commit())
 
 	got, err := root.Read("profiles/1234/notes")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("hello"), got)
 
 	assert.NoError(t, loader.Close())
+}
+
+func TestPrefixStreamLoaderAbortPreservesExistingValue(t *testing.T) {
+	root := memory.Open()
+	require.NoError(t, root.Write("profiles/1234/avatar", []byte("original")))
+	loader := PrefixStreamLoader(root, "profiles/1234/")
+
+	writer, err := loader.Writer("avatar")
+	require.NoError(t, err)
+	_, err = writer.Write([]byte("replacement"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Abort())
+
+	reader, err := loader.Reader("avatar")
+	require.NoError(t, err)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, []byte("original"), data)
 }
 
 func TestPrefixStreamLoaderAppliesRangesInLogicalKeySpace(t *testing.T) {
@@ -350,7 +369,7 @@ func TestWrapLoaderWorkspaceAdaptsConfigLoaderWorkspace(t *testing.T) {
 		if _, err := writer.Write([]byte("image")); err != nil {
 			return err
 		}
-		return writer.Close()
+		return writer.Commit()
 	})
 	require.NoError(t, err)
 
@@ -377,7 +396,7 @@ func TestWrapLoaderWorkspaceDelegatesFlatKeysToBackend(t *testing.T) {
 	require.NoError(t, err)
 	_, err = writer.Write([]byte("image"))
 	require.NoError(t, err)
-	require.NoError(t, writer.Close())
+	require.NoError(t, writer.Commit())
 
 	physical, err := raw.Open("profiles", "1234")
 	require.NoError(t, err)
@@ -425,7 +444,7 @@ func TestStreamScopeRunReturnsValue(t *testing.T) {
 		if _, err := writer.Write([]byte("hello")); err != nil {
 			return "", err
 		}
-		if err := writer.Close(); err != nil {
+		if err := writer.Commit(); err != nil {
 			return "", err
 		}
 		reader, err := loader.Reader("doc")
@@ -482,7 +501,7 @@ func TestWrappedLoaderWorkspaceRoundTripBytes(t *testing.T) {
 	require.NoError(t, err)
 	_, err = io.WriteString(writer, "world")
 	require.NoError(t, err)
-	require.NoError(t, writer.Close())
+	require.NoError(t, writer.Commit())
 	raw, err := root.Open("profiles", "1234")
 	require.NoError(t, err)
 	data, err := raw.Read("hello.txt")

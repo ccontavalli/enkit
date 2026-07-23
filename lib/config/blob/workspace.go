@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -199,7 +200,7 @@ func (l *prefixedStreamLoader) Read(name string) ([]byte, error) {
 	return io.ReadAll(reader)
 }
 
-func (l *prefixedStreamLoader) Writer(name string) (io.WriteCloser, error) {
+func (l *prefixedStreamLoader) Writer(name string) (config.StreamWriter, error) {
 	return l.loader.Writer(l.prefix + name)
 }
 
@@ -209,10 +210,9 @@ func (l *prefixedStreamLoader) Write(name string, data []byte) error {
 		return err
 	}
 	if _, err := writer.Write(data); err != nil {
-		_ = writer.Close()
-		return err
+		return errors.Join(err, writer.Abort())
 	}
-	return writer.Close()
+	return writer.Commit()
 }
 
 func (l *prefixedStreamLoader) Delete(name string) error {

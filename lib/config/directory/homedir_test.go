@@ -150,7 +150,7 @@ func TestDirectoryStreamIO(t *testing.T) {
 	payload := []byte("streamed payload")
 	_, err = writer.Write(payload)
 	assert.Nil(t, err)
-	assert.Nil(t, writer.Close())
+	assert.Nil(t, writer.Commit())
 
 	reader, err := hd.Reader("streamed")
 	assert.Nil(t, err)
@@ -162,6 +162,26 @@ func TestDirectoryStreamIO(t *testing.T) {
 	readPayload, err := io.ReadAll(reader)
 	assert.Nil(t, err)
 	assert.Equal(t, payload, readPayload)
+}
+
+func TestDirectoryStreamAbortPreservesExistingValue(t *testing.T) {
+	hd, err := OpenDir(t.TempDir())
+	assert.NoError(t, err)
+	assert.NoError(t, hd.Write("streamed", []byte("original")))
+
+	writer, err := hd.Writer("streamed")
+	assert.NoError(t, err)
+	_, err = writer.Write([]byte("replacement"))
+	assert.NoError(t, err)
+
+	data, err := hd.Read("streamed")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("original"), data)
+
+	assert.NoError(t, writer.Abort())
+	data, err = hd.Read("streamed")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("original"), data)
 }
 
 func TestDirectoryStoreEncodesParentTraversalAsFlatKey(t *testing.T) {

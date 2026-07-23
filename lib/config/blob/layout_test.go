@@ -274,17 +274,17 @@ func TestHeaderLayoutPayloadCodecPreservesPayloadRelativeSeeks(t *testing.T) {
 	assert.Equal(t, "load", string(data))
 }
 
-func TestHeaderLayoutRejectsNonSeekableWriter(t *testing.T) {
+func TestHeaderLayoutRejectsAndAbortsNonSeekableWriter(t *testing.T) {
 	loader := &nonSeekableStreamLoader{}
 	layout, err := NewHeaderLayout(loader, nil)
 	require.NoError(t, err)
 	writer, err := layout.Writer("item")
 	assert.Nil(t, writer)
 	assert.EqualError(t, err, "header layout requires a seekable writer")
-	assert.False(t, loader.writer.closed)
+	assert.True(t, loader.writer.closed)
 }
 
-func TestHeaderLayoutDoesNotCloseWriterWhenSeekFails(t *testing.T) {
+func TestHeaderLayoutAbortsWriterWhenSeekFails(t *testing.T) {
 	seekErr := errors.New("seek failed")
 	loader := &seekFailingStreamLoader{err: seekErr}
 	layout, err := NewHeaderLayout(loader, nil)
@@ -292,7 +292,37 @@ func TestHeaderLayoutDoesNotCloseWriterWhenSeekFails(t *testing.T) {
 	writer, err := layout.Writer("item")
 	assert.Nil(t, writer)
 	assert.ErrorIs(t, err, seekErr)
-	assert.False(t, loader.writer.closed)
+	assert.True(t, loader.writer.closed)
+}
+
+func TestHeaderLayoutAbortPreservesExistingObject(t *testing.T) {
+	raw := memory.Open()
+	layout, err := NewHeaderLayout(raw, nil)
+	require.NoError(t, err)
+
+	initial, err := layout.Writer("item")
+	require.NoError(t, err)
+	_, err = initial.Payload().Write([]byte("original"))
+	require.NoError(t, err)
+	require.NoError(t, initial.Metadata(&layoutTestMetadata{Name: "original"}))
+	require.NoError(t, initial.Commit())
+
+	replacement, err := layout.Writer("item")
+	require.NoError(t, err)
+	_, err = replacement.Payload().Write([]byte("replacement"))
+	require.NoError(t, err)
+	require.NoError(t, replacement.Metadata(&layoutTestMetadata{Name: "replacement"}))
+	require.NoError(t, replacement.Abort())
+
+	reader, err := layout.Reader("item")
+	require.NoError(t, err)
+	var metadata layoutTestMetadata
+	require.NoError(t, reader.Metadata(&metadata))
+	data, err := io.ReadAll(reader.Payload())
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, "original", string(data))
+	assert.Equal(t, layoutTestMetadata{Name: "original"}, metadata)
 }
 
 func TestSidecarLayoutRoundTripsArbitraryMetadata(t *testing.T) {
@@ -323,6 +353,37 @@ func TestSidecarLayoutRoundTripsArbitraryMetadata(t *testing.T) {
 	require.NoError(t, layout.Delete("item"))
 	_, err = payload.Read("item")
 	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestSidecarLayoutAbortPreservesExistingObject(t *testing.T) {
+	payload := memory.Open()
+	metadataStore := config.OpenSimple(memory.Open(), marshal.Json)
+	layout, err := NewSidecarLayout(payload, metadataStore)
+	require.NoError(t, err)
+
+	initial, err := layout.Writer("item")
+	require.NoError(t, err)
+	_, err = initial.Payload().Write([]byte("original"))
+	require.NoError(t, err)
+	require.NoError(t, initial.Metadata(&layoutTestMetadata{Name: "original"}))
+	require.NoError(t, initial.Commit())
+
+	replacement, err := layout.Writer("item")
+	require.NoError(t, err)
+	_, err = replacement.Payload().Write([]byte("replacement"))
+	require.NoError(t, err)
+	require.NoError(t, replacement.Metadata(&layoutTestMetadata{Name: "replacement"}))
+	require.NoError(t, replacement.Abort())
+
+	reader, err := layout.Reader("item")
+	require.NoError(t, err)
+	var metadata layoutTestMetadata
+	require.NoError(t, reader.Metadata(&metadata))
+	data, err := io.ReadAll(reader.Payload())
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+	assert.Equal(t, "original", string(data))
+	assert.Equal(t, layoutTestMetadata{Name: "original"}, metadata)
 }
 
 func TestSidecarLayoutMissingMetadataReturnsNotExist(t *testing.T) {
@@ -374,7 +435,7 @@ func TestSidecarLayoutCommitRollsBackPayloadWhenMetadataFails(t *testing.T) {
 
 func TestSidecarLayoutCommitDoesNotPublishMetadataWhenPayloadFails(t *testing.T) {
 	payloadErr := errors.New("payload failed")
-	payload := &closeFailingStreamLoader{err: payloadErr}
+	payload := &commitFailingStreamLoader{err: payloadErr}
 	metadata := &recordingMarshalStore{Store: config.OpenSimple(memory.Open(), marshal.Json)}
 	layout, err := NewSidecarLayout(payload, metadata)
 	require.NoError(t, err)
@@ -390,7 +451,7 @@ func TestSidecarLayoutCommitDoesNotPublishMetadataWhenPayloadFails(t *testing.T)
 	var got layoutTestMetadata
 	_, err = metadata.Unmarshal(Key("item"), &got)
 	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.Equal(t, []string{"item"}, payload.deleted)
+	assert.Empty(t, payload.deleted)
 	assert.Equal(t, 0, metadata.marshalCalls)
 }
 
@@ -412,7 +473,7 @@ func (*nonSeekableStreamLoader) List(...config.ListModifier) ([]string, error) {
 func (*nonSeekableStreamLoader) Reader(string) (io.ReadCloser, error) {
 	return io.NopCloser(nil), os.ErrNotExist
 }
-func (l *nonSeekableStreamLoader) Writer(string) (io.WriteCloser, error) {
+func (l *nonSeekableStreamLoader) Writer(string) (config.StreamWriter, error) {
 	l.writer = &discardWriteCloser{}
 	return l.writer, nil
 }
@@ -428,7 +489,7 @@ func (*seekFailingStreamLoader) List(...config.ListModifier) ([]string, error) {
 func (*seekFailingStreamLoader) Reader(string) (io.ReadCloser, error) {
 	return io.NopCloser(nil), os.ErrNotExist
 }
-func (l *seekFailingStreamLoader) Writer(string) (io.WriteCloser, error) {
+func (l *seekFailingStreamLoader) Writer(string) (config.StreamWriter, error) {
 	l.writer = &failingSeekWriteCloser{err: l.err}
 	return l.writer, nil
 }
@@ -440,7 +501,11 @@ type discardWriteCloser struct {
 }
 
 func (*discardWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
-func (w *discardWriteCloser) Close() error {
+func (w *discardWriteCloser) Commit() error {
+	w.closed = true
+	return nil
+}
+func (w *discardWriteCloser) Abort() error {
 	w.closed = true
 	return nil
 }
@@ -473,27 +538,28 @@ func (s *recordingMarshalStore) Marshal(desc config.Descriptor, value interface{
 	return s.Store.Marshal(desc, value)
 }
 
-type closeFailingStreamLoader struct {
+type commitFailingStreamLoader struct {
 	err     error
 	deleted []string
 }
 
-func (*closeFailingStreamLoader) List(...config.ListModifier) ([]string, error) { return nil, nil }
-func (*closeFailingStreamLoader) Reader(string) (io.ReadCloser, error) {
+func (*commitFailingStreamLoader) List(...config.ListModifier) ([]string, error) { return nil, nil }
+func (*commitFailingStreamLoader) Reader(string) (io.ReadCloser, error) {
 	return nil, os.ErrNotExist
 }
-func (l *closeFailingStreamLoader) Writer(string) (io.WriteCloser, error) {
-	return closeFailingWriter{err: l.err}, nil
+func (l *commitFailingStreamLoader) Writer(string) (config.StreamWriter, error) {
+	return commitFailingWriter{err: l.err}, nil
 }
-func (l *closeFailingStreamLoader) Delete(key string) error {
+func (l *commitFailingStreamLoader) Delete(key string) error {
 	l.deleted = append(l.deleted, key)
 	return nil
 }
-func (*closeFailingStreamLoader) Close() error { return nil }
+func (*commitFailingStreamLoader) Close() error { return nil }
 
-type closeFailingWriter struct {
+type commitFailingWriter struct {
 	err error
 }
 
-func (w closeFailingWriter) Write(p []byte) (int, error) { return len(p), nil }
-func (w closeFailingWriter) Close() error                { return w.err }
+func (w commitFailingWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w commitFailingWriter) Commit() error               { return w.err }
+func (commitFailingWriter) Abort() error                  { return nil }

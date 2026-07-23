@@ -59,7 +59,7 @@ func TestLoaderStreamIO(t *testing.T) {
 	}
 	_, err = writer.Write([]byte("streamed"))
 	assert.NoError(t, err)
-	assert.NoError(t, writer.Close())
+	assert.NoError(t, writer.Commit())
 
 	reader, err := loader.Reader("stream")
 	assert.NoError(t, err)
@@ -80,4 +80,23 @@ func TestLoaderStreamIO(t *testing.T) {
 		assert.Equal(t, int64(len("streamed")), info.Size())
 		assert.False(t, info.ModTime().IsZero())
 	}
+}
+
+func TestLoaderStreamAbortPreservesExistingValue(t *testing.T) {
+	loader := Open()
+	assert.NoError(t, loader.Write("stream", []byte("original")))
+
+	writer, err := loader.Writer("stream")
+	assert.NoError(t, err)
+	_, err = writer.Write([]byte("replacement"))
+	assert.NoError(t, err)
+
+	data, err := loader.Read("stream")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("original"), data)
+
+	assert.NoError(t, writer.Abort())
+	data, err = loader.Read("stream")
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("original"), data)
 }

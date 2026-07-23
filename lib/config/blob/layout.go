@@ -90,7 +90,7 @@ func (l *streamLayout) Writer(key string) (ObjectWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &streamObjectWriter{layout: l, key: key, payload: raw}, nil
+	return &streamObjectWriter{payload: raw}, nil
 }
 
 func (l *streamLayout) Stat(string) (Stat, error) {
@@ -118,9 +118,7 @@ func (r *streamObjectReader) Close() error {
 }
 
 type streamObjectWriter struct {
-	layout  *streamLayout
-	key     string
-	payload io.WriteCloser
+	payload StreamWriter
 }
 
 func (w *streamObjectWriter) Payload() io.Writer {
@@ -130,11 +128,11 @@ func (w *streamObjectWriter) Payload() io.Writer {
 func (*streamObjectWriter) Metadata(any) error { return ErrMetadataUnsupported }
 
 func (w *streamObjectWriter) Commit() error {
-	return w.payload.Close()
+	return w.payload.Commit()
 }
 
 func (w *streamObjectWriter) Abort() error {
-	return errors.Join(w.payload.Close(), ignoreNotExist(w.layout.loader.Delete(w.key)))
+	return w.payload.Abort()
 }
 
 type headerLayout struct {
@@ -200,12 +198,15 @@ func (l *headerLayout) Writer(key string) (ObjectWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	wsc, ok := raw.(writeSeekCloser)
+	wsc, ok := raw.(writeSeekWriter)
 	if !ok {
-		return nil, fmt.Errorf("header layout requires a seekable writer")
+		return nil, errors.Join(
+			fmt.Errorf("header layout requires a seekable writer"),
+			raw.Abort(),
+		)
 	}
 	if _, err := wsc.Seek(headerSize, io.SeekStart); err != nil {
-		return nil, err
+		return nil, errors.Join(err, raw.Abort())
 	}
 	// Payload writes go to the same physical object as raw, but payload.Close
 	// must not close raw. Commit first closes payload to flush any payload codec,
@@ -214,11 +215,11 @@ func (l *headerLayout) Writer(key string) (ObjectWriter, error) {
 	if l.payloadCodec != nil {
 		wrapped, err := l.payloadCodec.WrapWriter(key, payload)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(err, raw.Abort())
 		}
 		payload = wrapped
 	}
-	return &headerObjectWriter{loader: l.loader, key: key, raw: wsc, payload: payload}, nil
+	return &headerObjectWriter{raw: wsc, payload: payload}, nil
 }
 
 func (l *headerLayout) Stat(key string) (Stat, error) {
@@ -260,9 +261,7 @@ func (r *headerObjectReader) Close() error {
 }
 
 type headerObjectWriter struct {
-	loader  StreamLoader
-	key     string
-	raw     writeSeekCloser
+	raw     writeSeekWriter
 	payload io.WriteCloser
 	// encodedHeader snapshots Metadata input at call time. nil means Metadata
 	// was not called, so Commit writes an empty metadata header.
@@ -292,15 +291,15 @@ func (w *headerObjectWriter) Commit() error {
 		}
 	}
 	if err := w.payload.Close(); err != nil {
-		return err
+		return errors.Join(err, w.raw.Abort())
 	}
 	if _, err := w.raw.Seek(0, io.SeekStart); err != nil {
-		return err
+		return errors.Join(err, w.raw.Abort())
 	}
 	if _, err := w.raw.Write(header); err != nil {
-		return err
+		return errors.Join(err, w.raw.Abort())
 	}
-	if err := w.raw.Close(); err != nil {
+	if err := w.raw.Commit(); err != nil {
 		return err
 	}
 	return nil
@@ -309,8 +308,7 @@ func (w *headerObjectWriter) Commit() error {
 func (w *headerObjectWriter) Abort() error {
 	return errors.Join(
 		w.payload.Close(),
-		w.raw.Close(),
-		ignoreNotExist(w.loader.Delete(w.key)),
+		w.raw.Abort(),
 	)
 }
 
@@ -404,7 +402,7 @@ type sidecarObjectWriter struct {
 	payloadStore  StreamLoader
 	metadataStore config.Store
 	key           string
-	payload       io.WriteCloser
+	payload       StreamWriter
 	metadata      any
 }
 
@@ -418,8 +416,8 @@ func (w *sidecarObjectWriter) Metadata(metadata any) error {
 }
 
 func (w *sidecarObjectWriter) Commit() error {
-	if err := w.payload.Close(); err != nil {
-		return errors.Join(err, ignoreNotExist(w.payloadStore.Delete(w.key)))
+	if err := w.payload.Commit(); err != nil {
+		return err
 	}
 	if w.metadata != nil {
 		// Sidecar writes span two stores. There is no cross-store transaction, so
@@ -437,11 +435,7 @@ func (w *sidecarObjectWriter) Commit() error {
 }
 
 func (w *sidecarObjectWriter) Abort() error {
-	return errors.Join(
-		w.payload.Close(),
-		ignoreNotExist(w.payloadStore.Delete(w.key)),
-		ignoreNotExist(w.metadataStore.Delete(Key(w.key))),
-	)
+	return w.payload.Abort()
 }
 
 type streamLayoutWorkspace struct {

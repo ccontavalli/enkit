@@ -411,7 +411,7 @@ func TestServeStoreSidecarDownloadIgnoresMissingMetadata(t *testing.T) {
 	}
 	_, err = io.WriteString(writer, "payload")
 	assert.NoError(t, err)
-	assert.NoError(t, writer.Close())
+	assert.NoError(t, writer.Commit())
 
 	mux := http.NewServeMux()
 	baseURL, err := ktest.StartURL(mux)

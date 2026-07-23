@@ -58,6 +58,8 @@
 // of the standard encoders/decoders provided by go.
 package config
 
+import "io"
+
 // Represents an entry in a store.
 //
 // The Key() method returns the original string that was used to Marshal
@@ -176,6 +178,20 @@ type Store interface {
 
 	// Close releases any resources owned by the store.
 	Close() error
+}
+
+// StreamWriter holds a pending raw write.
+//
+// Written data must remain invisible until Commit succeeds. Commit publishes
+// the complete value atomically; if it returns an error, the previous value
+// must remain unchanged. Abort discards the pending value without changing any
+// previously committed value.
+//
+// After Commit or Abort is called, the writer must not be used again.
+type StreamWriter interface {
+	io.Writer
+	Commit() error
+	Abort() error
 }
 
 // Implement the Loader interface to prvoide mechanisms to read and write configuration files.
