@@ -62,8 +62,22 @@ func PrefixStore(store Store, prefix string) Store {
 	return &prefixedStore{store: store, prefix: prefix}
 }
 
-func (s *prefixedStore) List() ([]Descriptor, error) {
-	descs, err := s.store.List()
+func (s *prefixedStore) List(mods ...ListModifier) ([]Descriptor, error) {
+	opts := &ListOptions{}
+	if err := ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	innerMods := []ListModifier{}
+	if opts.Key != nil {
+		innerMods = append(innerMods, WithKey(func(desc Descriptor, _ []byte) error {
+			rel, ok := stripScopePrefix(s.prefix, desc.Key())
+			if !ok || rel == "" {
+				return nil
+			}
+			return opts.Key(Key(rel), nil)
+		}))
+	}
+	descs, err := s.store.List(innerMods...)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +89,7 @@ func (s *prefixedStore) List() ([]Descriptor, error) {
 		}
 		out = append(out, Key(rel))
 	}
-	return out, nil
+	return opts.Finalize(out)
 }
 
 func (s *prefixedStore) Stat(desc Descriptor) (Stat, error) {
@@ -113,10 +127,48 @@ func (l *prefixedStreamLoader) List(mods ...config.ListModifier) ([]string, erro
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
-	keys, err := l.loader.List()
+	callback, needsData := opts.SelectedCallback()
+	// Adding one constant prefix preserves key ordering, and all matching keys
+	// form one contiguous range. Translate the relative lower bound and let the
+	// wrapped loader apply pagination before it invokes a callback or returns
+	// accumulated keys.
+	//
+	// Do not manufacture this lower bound for an unbounded listing. Some
+	// loaders stream key callbacks only when all range options remain zero;
+	// adding StartFrom would make them collect and sort the full key set.
+	hasRange := opts.StartFrom != "" || opts.Offset != 0 || opts.Limit != 0
+	innerMods := []config.ListModifier{}
+	if hasRange {
+		start := l.prefix
+		if opts.StartFrom != "" {
+			start = l.prefix + opts.StartFrom
+		}
+		innerMods = append(innerMods,
+			config.WithStartFrom(config.Key(start)),
+			config.WithOffset(opts.Offset),
+			config.WithLimit(opts.Limit),
+		)
+	}
+	if callback != nil {
+		translated := func(desc config.Descriptor, data []byte) error {
+			rel, ok := stripScopePrefix(l.prefix, desc.Key())
+			if !ok || rel == "" {
+				return nil
+			}
+			return callback(config.Key(rel), data)
+		}
+		if needsData {
+			innerMods = append(innerMods, config.WithData(translated))
+		} else {
+			innerMods = append(innerMods, config.WithKey(translated))
+		}
+	}
+	keys, err := l.loader.List(innerMods...)
 	if err != nil {
 		return nil, err
 	}
+	// Callback backends normally return no keys. For ordinary listings, convert
+	// the wrapped loader's prefixed keys back into this view's relative keys.
 	filtered := make([]string, 0, len(keys))
 	for _, key := range keys {
 		rel, ok := stripScopePrefix(l.prefix, key)
@@ -125,7 +177,13 @@ func (l *prefixedStreamLoader) List(mods ...config.ListModifier) ([]string, erro
 		}
 		filtered = append(filtered, rel)
 	}
-	return opts.FinalizeKeys(l, filtered, 0)
+	// Requested ranges and data callbacks were delegated to the wrapped loader.
+	// Flags for options the caller did not select are ignored by FinalizeKeys.
+	return opts.FinalizeKeys(
+		l,
+		filtered,
+		config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedData,
+	)
 }
 
 func (l *prefixedStreamLoader) Reader(name string) (io.ReadCloser, error) {

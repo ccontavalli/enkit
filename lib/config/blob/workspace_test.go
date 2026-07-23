@@ -28,7 +28,13 @@ type workspaceTestStore struct {
 	closeCount  int
 }
 
-func (t *workspaceTestStore) List() ([]Descriptor, error) { return t.list, nil }
+func (t *workspaceTestStore) List(mods ...ListModifier) ([]Descriptor, error) {
+	opts := &ListOptions{}
+	if err := ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	return opts.Finalize(t.list)
+}
 
 func (t *workspaceTestStore) Stat(desc Descriptor) (Stat, error) {
 	t.lastStatKey = desc.Key()
@@ -63,6 +69,19 @@ func (loaderOnly) Write(name string, data []byte) error               { return n
 func (loaderOnly) Delete(name string) error                           { return nil }
 func (loaderOnly) Close() error                                       { return nil }
 
+type recordingStreamLoader struct {
+	StreamLoader
+	opts config.ListOptions
+}
+
+func (l *recordingStreamLoader) List(mods ...config.ListModifier) ([]string, error) {
+	l.opts = config.ListOptions{}
+	if err := config.ListModifiers(mods).Apply(&l.opts); err != nil {
+		return nil, err
+	}
+	return l.StreamLoader.List(mods...)
+}
+
 type loaderOnlyWorkspace struct{}
 
 func (loaderOnlyWorkspace) Open(name string, namespace ...string) (config.Loader, error) {
@@ -83,7 +102,7 @@ type scopeOpenStore struct {
 	lastStatKey string
 }
 
-func (s *scopeOpenStore) List() ([]Descriptor, error) { return nil, nil }
+func (s *scopeOpenStore) List(...ListModifier) ([]Descriptor, error) { return nil, nil }
 func (s *scopeOpenStore) Stat(desc Descriptor) (Stat, error) {
 	s.lastStatKey = desc.Key()
 	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
@@ -134,6 +153,16 @@ func TestPrefixStoreTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []Descriptor{Key("avatar"), Key("docs/resume")}, list)
 
+	var callbackKeys []string
+	list, err = store.List(WithKey(func(desc Descriptor, _ []byte) error {
+		callbackKeys = append(callbackKeys, desc.Key())
+		return nil
+	}))
+	require.NoError(t, err)
+	assert.NotNil(t, list)
+	assert.Empty(t, list)
+	assert.Equal(t, []string{"avatar", "docs/resume"}, callbackKeys)
+
 	_, err = store.DownloadURL(Key("avatar"))
 	require.NoError(t, err)
 	assert.Equal(t, "profiles/1234/avatar", root.lastURLKey)
@@ -149,6 +178,26 @@ func TestPrefixStoreTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 
 	assert.NoError(t, store.Close())
 	assert.Equal(t, 0, root.closeCount)
+}
+
+func TestNestedListWrappersInvokeCallbackOnce(t *testing.T) {
+	physical := &testBlobStore{
+		list:         []Descriptor{Key("profiles%2Favatar")},
+		optimizeList: true,
+	}
+	decoded := WrapCodecStore(physical, config.DefaultKeyCodec())
+	store := PrefixStore(decoded, "profiles/")
+	var keys []string
+
+	descs, err := store.List(WithKey(func(desc Descriptor, _ []byte) error {
+		keys = append(keys, desc.Key())
+		return nil
+	}))
+
+	require.NoError(t, err)
+	assert.NotNil(t, descs)
+	assert.Empty(t, descs)
+	assert.Equal(t, []string{"avatar"}, keys)
 }
 
 func ExamplePrefixStore() {
@@ -190,6 +239,102 @@ func TestPrefixStreamLoaderTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 	assert.Equal(t, []byte("hello"), got)
 
 	assert.NoError(t, loader.Close())
+}
+
+func TestPrefixStreamLoaderAppliesRangesInLogicalKeySpace(t *testing.T) {
+	root := memory.Open()
+	for _, key := range []string{
+		"profiles/1234/a",
+		"profiles/1234/b",
+		"profiles/1234/c",
+		"profiles/other/a",
+	} {
+		require.NoError(t, root.Write(key, []byte(key)))
+	}
+	recording := &recordingStreamLoader{StreamLoader: root}
+	loader := PrefixStreamLoader(recording, "profiles/1234/")
+
+	var seen []string
+	keys, err := loader.List(
+		config.WithStartFrom(config.Key("b")),
+		config.WithOffset(1),
+		config.WithLimit(1),
+		config.WithKey(func(desc config.Descriptor, _ []byte) error {
+			seen = append(seen, desc.Key())
+			return nil
+		}),
+	)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+	assert.Equal(t, []string{"c"}, seen)
+	assert.Equal(t, "profiles/1234/b", recording.opts.StartFrom)
+	assert.Equal(t, 1, recording.opts.Offset)
+	assert.Equal(t, 1, recording.opts.Limit)
+	assert.NotNil(t, recording.opts.Key)
+}
+
+func TestPrefixStreamLoaderAnchorsLimitAtPrefix(t *testing.T) {
+	root := memory.Open()
+	require.NoError(t, root.Write("accounts/a", []byte("outside")))
+	require.NoError(t, root.Write("profiles/1234/a", []byte("a")))
+	require.NoError(t, root.Write("profiles/1234/b", []byte("b")))
+	recording := &recordingStreamLoader{StreamLoader: root}
+	loader := PrefixStreamLoader(recording, "profiles/1234/")
+
+	keys, err := loader.List(config.WithLimit(1))
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, keys)
+	assert.Equal(t, "profiles/1234/", recording.opts.StartFrom)
+	assert.Equal(t, 1, recording.opts.Limit)
+}
+
+func TestPrefixStreamLoaderStreamsRelativeKeysAndData(t *testing.T) {
+	root := memory.Open()
+	require.NoError(t, root.Write("profiles/1234/avatar", []byte("image")))
+	require.NoError(t, root.Write("profiles/other/avatar", []byte("other")))
+	loader := PrefixStreamLoader(root, "profiles/1234/")
+	seen := map[string]string{}
+
+	keys, err := loader.List(config.WithData(func(desc config.Descriptor, data []byte) error {
+		seen[desc.Key()] = string(data)
+		return nil
+	}))
+
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+	assert.Equal(t, map[string]string{"avatar": "image"}, seen)
+}
+
+func TestPrefixStreamLoaderAppliesRangesBeforeDataCallback(t *testing.T) {
+	root := memory.Open()
+	for _, key := range []string{
+		"profiles/1234/a",
+		"profiles/1234/b",
+		"profiles/1234/c",
+		"profiles/other/b",
+	} {
+		require.NoError(t, root.Write(key, []byte("data:"+key)))
+	}
+	recording := &recordingStreamLoader{StreamLoader: root}
+	loader := PrefixStreamLoader(recording, "profiles/1234/")
+	var seen []string
+
+	keys, err := loader.List(
+		config.WithStartFrom(config.Key("b")),
+		config.WithLimit(1),
+		config.WithData(func(desc config.Descriptor, data []byte) error {
+			seen = append(seen, desc.Key()+"="+string(data))
+			return nil
+		}),
+	)
+
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+	assert.Equal(t, []string{"b=data:profiles/1234/b"}, seen)
+	assert.Equal(t, "profiles/1234/b", recording.opts.StartFrom)
+	assert.Equal(t, 1, recording.opts.Limit)
+	assert.NotNil(t, recording.opts.Data)
 }
 
 func TestWrapLoaderWorkspaceAdaptsConfigLoaderWorkspace(t *testing.T) {

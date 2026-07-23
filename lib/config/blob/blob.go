@@ -125,6 +125,67 @@ type Descriptor = config.Descriptor
 // Workspace.Open to select application and namespace hierarchy.
 type Key = config.Key
 
+// ListCallback receives each listed descriptor. Blob listings are key-only,
+// so data is always nil.
+type ListCallback func(Descriptor, []byte) error
+
+// ListOptions controls blob enumeration.
+type ListOptions struct {
+	Key ListCallback
+}
+
+// ListModifier configures blob enumeration.
+type ListModifier func(*ListOptions) error
+
+// ListModifiers is an ordered collection of blob list modifiers.
+type ListModifiers []ListModifier
+
+// Apply applies each modifier to opts.
+func (mods ListModifiers) Apply(opts *ListOptions) error {
+	for _, mod := range mods {
+		if mod == nil {
+			continue
+		}
+		if err := mod(opts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WithKey streams descriptors to fn instead of accumulating them in the
+// returned slice. Backends may invoke fn while enumerating; fallback backends
+// can use Finalize or FinalizeKeys after collecting their results. Data is
+// always nil.
+func WithKey(fn ListCallback) ListModifier {
+	return func(opts *ListOptions) error {
+		opts.Key = fn
+		return nil
+	}
+}
+
+func finalizeList[T any](items []T, callback ListCallback, descriptor func(T) Descriptor) ([]T, error) {
+	if callback == nil {
+		return items, nil
+	}
+	for _, item := range items {
+		if err := callback(descriptor(item), nil); err != nil {
+			return nil, err
+		}
+	}
+	return []T{}, nil
+}
+
+// Finalize delivers fallback descriptor results to the selected key callback.
+func (opts *ListOptions) Finalize(descs []Descriptor) ([]Descriptor, error) {
+	return finalizeList(descs, opts.Key, func(desc Descriptor) Descriptor { return desc })
+}
+
+// FinalizeKeys delivers fallback layout keys to the selected key callback.
+func (opts *ListOptions) FinalizeKeys(keys []string) ([]string, error) {
+	return finalizeList(keys, opts.Key, func(key string) Descriptor { return Key(key) })
+}
+
 // Workspace opens blob stores in application and namespace hierarchy.
 type Workspace interface {
 	Open(name string, namespace ...string) (Store, error)
@@ -149,7 +210,7 @@ type ObjectWorkspace interface {
 // strings: a slash is key data, not a path or namespace separator.
 type Store interface {
 	// List returns flat logical keys in this store.
-	List() ([]Descriptor, error)
+	List(mods ...ListModifier) ([]Descriptor, error)
 
 	// Stat returns blob metadata without reading blob payload bytes.
 	//
@@ -213,7 +274,7 @@ type StreamLoader interface {
 
 // ObjectLayout describes how a logical blob object is represented.
 type ObjectLayout interface {
-	List() ([]string, error)
+	List(mods ...ListModifier) ([]string, error)
 
 	// Reader opens a fully initialized object reader.
 	//

@@ -29,6 +29,39 @@ func TestCodecStoreList(t *testing.T) {
 	assert.Equal(t, []Descriptor{Key("two"), Key("one")}, list)
 }
 
+func TestCodecStoreListCallbackDecodesWithoutAccumulating(t *testing.T) {
+	store := &testBlobStore{
+		list:         []Descriptor{Key("path%2Fitem"), Key("plain")},
+		optimizeList: true,
+	}
+	logical := WrapCodecStore(store, config.DefaultKeyCodec())
+	var keys []string
+	descs, err := logical.List(WithKey(func(desc Descriptor, _ []byte) error {
+		keys = append(keys, desc.Key())
+		return nil
+	}))
+	require.NoError(t, err)
+	assert.NotNil(t, descs)
+	assert.Empty(t, descs)
+	assert.Equal(t, []string{"path/item", "plain"}, keys)
+}
+
+func TestCodecStoreListCallbackFinalizesFallbackResults(t *testing.T) {
+	store := &testBlobStore{list: []Descriptor{Key("path%2Fitem"), Key("plain")}}
+	logical := WrapCodecStore(store, config.DefaultKeyCodec())
+	var keys []string
+
+	descs, err := logical.List(WithKey(func(desc Descriptor, _ []byte) error {
+		keys = append(keys, desc.Key())
+		return nil
+	}))
+
+	require.NoError(t, err)
+	assert.NotNil(t, descs)
+	assert.Empty(t, descs)
+	assert.Equal(t, []string{"path/item", "plain"}, keys)
+}
+
 func TestCodecStoreStat(t *testing.T) {
 	store := &testBlobStore{}
 	wrapped := WrapCodecStore(store, testCodec{})
@@ -63,11 +96,21 @@ func TestCodecStorePropagatesCodecErrors(t *testing.T) {
 }
 
 type testBlobStore struct {
-	list    []Descriptor
-	lastKey string
+	list         []Descriptor
+	lastKey      string
+	optimizeList bool
 }
 
-func (t *testBlobStore) List() ([]Descriptor, error) { return t.list, nil }
+func (t *testBlobStore) List(mods ...ListModifier) ([]Descriptor, error) {
+	opts := &ListOptions{}
+	if err := ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	if !t.optimizeList {
+		return t.list, nil
+	}
+	return opts.Finalize(t.list)
+}
 
 func (t *testBlobStore) Stat(desc Descriptor) (Stat, error) {
 	t.lastKey = desc.Key()

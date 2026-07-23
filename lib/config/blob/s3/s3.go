@@ -225,7 +225,11 @@ func (w *Workspace) Close() error {
 	return nil
 }
 
-func (s *Store) List() ([]blob.Descriptor, error) {
+func (s *Store) List(mods ...blob.ListModifier) ([]blob.Descriptor, error) {
+	opts := &blob.ListOptions{}
+	if err := blob.ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
 	ctx := context.Background()
 	input := &s3.ListObjectsV2Input{
 		Bucket: aws.String(s.bucket),
@@ -253,10 +257,17 @@ func (s *Store) List() ([]blob.Descriptor, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, blob.Key(key))
+			desc := blob.Key(key)
+			if opts.Key != nil {
+				if err := opts.Key(desc, nil); err != nil {
+					return nil, err
+				}
+			} else {
+				out = append(out, desc)
+			}
 		}
 	}
-	return out, nil
+	return opts.Finalize(out)
 }
 
 func statFromHead(out *s3.HeadObjectOutput) (blob.Stat, error) {

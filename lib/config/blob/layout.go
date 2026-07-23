@@ -55,8 +55,26 @@ func NewStreamLayout(loader StreamLoader) (ObjectLayout, error) {
 	return &streamLayout{loader: loader}, nil
 }
 
-func (l *streamLayout) List() ([]string, error) {
-	return l.loader.List()
+func listLayout(loader StreamLoader, mods ...ListModifier) ([]string, error) {
+	opts := &ListOptions{}
+	if err := ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	configMods := []config.ListModifier{}
+	if opts.Key != nil {
+		configMods = append(configMods, config.WithKey(func(desc config.Descriptor, _ []byte) error {
+			return opts.Key(desc, nil)
+		}))
+	}
+	keys, err := loader.List(configMods...)
+	if err != nil {
+		return nil, err
+	}
+	return opts.FinalizeKeys(keys)
+}
+
+func (l *streamLayout) List(mods ...ListModifier) ([]string, error) {
+	return listLayout(l.loader, mods...)
 }
 
 func (l *streamLayout) Reader(key string) (ObjectReader, error) {
@@ -145,8 +163,8 @@ func NewHeaderLayout(loader StreamLoader, payloadCodec PayloadCodec) (ObjectLayo
 	return &headerLayout{loader: loader, payloadCodec: payloadCodec}, nil
 }
 
-func (l *headerLayout) List() ([]string, error) {
-	return l.loader.List()
+func (l *headerLayout) List(mods ...ListModifier) ([]string, error) {
+	return listLayout(l.loader, mods...)
 }
 
 func (l *headerLayout) Reader(key string) (ObjectReader, error) {
@@ -325,8 +343,8 @@ func NewSidecarLayout(payload StreamLoader, metadata config.Store) (ObjectLayout
 	return &sidecarLayout{payload: payload, metadata: metadata}, nil
 }
 
-func (l *sidecarLayout) List() ([]string, error) {
-	return l.payload.List()
+func (l *sidecarLayout) List(mods ...ListModifier) ([]string, error) {
+	return listLayout(l.payload, mods...)
 }
 
 func (l *sidecarLayout) Reader(key string) (ObjectReader, error) {

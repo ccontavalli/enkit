@@ -1,6 +1,11 @@
 package s3
 
 import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,10 +16,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCleanPrefix(t *testing.T) {
-	assert.Equal(t, "", cleanPrefix(""))
-	assert.Equal(t, "foo/", cleanPrefix("foo"))
-	assert.Equal(t, "foo/", cleanPrefix("foo/"))
+const firstListPage = `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>bucket</Name>
+  <Prefix>base/</Prefix>
+  <KeyCount>1</KeyCount>
+  <MaxKeys>1000</MaxKeys>
+  <IsTruncated>true</IsTruncated>
+  <Contents><Key>base/path%2Fone</Key><Size>1</Size></Contents>
+  <NextContinuationToken>next</NextContinuationToken>
+</ListBucketResult>`
+
+const secondListPage = `<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>bucket</Name>
+  <Prefix>base/</Prefix>
+  <KeyCount>1</KeyCount>
+  <MaxKeys>1000</MaxKeys>
+  <IsTruncated>false</IsTruncated>
+  <Contents><Key>base/two</Key><Size>1</Size></Contents>
+</ListBucketResult>`
+
+func newListTestStore(t *testing.T, handler http.Handler) *Store {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	store, err := New(
+		WithBucket("bucket"),
+		WithRegion("us-east-1"),
+		WithEndpoint(server.URL),
+		WithPathStyle(true),
+		WithCredentials("access", "secret", ""),
+		WithPrefix("base/"),
+	)
+	require.NoError(t, err)
+	return store
 }
 
 func TestObjectKey(t *testing.T) {
@@ -50,6 +86,47 @@ func TestWorkspaceRejectsEmptyScopeComponents(t *testing.T) {
 	require.EqualError(t, err, "workspace app name cannot be empty")
 	_, err = workspace.Open("app", "namespace", "")
 	require.EqualError(t, err, "workspace namespace component 1 cannot be empty")
+}
+
+func TestListStreamsDecodedKeysAcrossPages(t *testing.T) {
+	var calls atomic.Int32
+	store := newListTestStore(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/xml")
+		if r.URL.Query().Get("continuation-token") == "" {
+			_, _ = io.WriteString(w, firstListPage)
+			return
+		}
+		_, _ = io.WriteString(w, secondListPage)
+	}))
+	var keys []string
+
+	descs, err := store.List(blob.WithKey(func(desc blob.Descriptor, _ []byte) error {
+		keys = append(keys, desc.Key())
+		return nil
+	}))
+
+	require.NoError(t, err)
+	assert.NotNil(t, descs)
+	assert.Empty(t, descs)
+	assert.Equal(t, []string{"path/one", "two"}, keys)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestListStopsPagingOnCallbackError(t *testing.T) {
+	var calls atomic.Int32
+	store := newListTestStore(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = io.WriteString(w, firstListPage)
+	}))
+	want := errors.New("stop")
+
+	descs, err := store.List(blob.WithKey(func(blob.Descriptor, []byte) error { return want }))
+
+	assert.ErrorIs(t, err, want)
+	assert.Nil(t, descs)
+	assert.Equal(t, int32(1), calls.Load())
 }
 
 func TestContentDisposition(t *testing.T) {

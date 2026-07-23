@@ -234,8 +234,18 @@ func normalizePrefix(prefix string) string {
 	return khttp.CleanPreserve(normalized)
 }
 
-func (s *ServeStore) List() ([]Descriptor, error) {
-	names, err := s.layout.List()
+func (s *ServeStore) List(mods ...ListModifier) ([]Descriptor, error) {
+	opts := &ListOptions{}
+	if err := ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	layoutMods := []ListModifier{}
+	if opts.Key != nil {
+		layoutMods = append(layoutMods, WithKey(func(desc Descriptor, _ []byte) error {
+			return opts.Key(desc, nil)
+		}))
+	}
+	names, err := s.layout.List(layoutMods...)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +253,7 @@ func (s *ServeStore) List() ([]Descriptor, error) {
 	for idx, name := range names {
 		descs[idx] = Key(name)
 	}
-	return descs, nil
+	return opts.Finalize(descs)
 }
 
 func (s *ServeStore) Stat(desc Descriptor) (Stat, error) {

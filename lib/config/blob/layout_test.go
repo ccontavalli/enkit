@@ -19,6 +19,25 @@ type layoutTestMetadata struct {
 	Rank int    `json:"rank,omitempty"`
 }
 
+func TestStreamLayoutListWithKey(t *testing.T) {
+	loader := memory.Open()
+	require.NoError(t, loader.Write("one", []byte("first")))
+	require.NoError(t, loader.Write("two", []byte("second")))
+	layout, err := NewStreamLayout(loader)
+	require.NoError(t, err)
+	var keys []string
+
+	listed, err := layout.List(WithKey(func(desc Descriptor, _ []byte) error {
+		keys = append(keys, desc.Key())
+		return nil
+	}))
+
+	require.NoError(t, err)
+	assert.NotNil(t, listed)
+	assert.Empty(t, listed)
+	assert.ElementsMatch(t, []string{"one", "two"}, keys)
+}
+
 func ExampleNewStreamLayout() {
 	raw := memory.Open()
 	layout, err := NewStreamLayout(raw)

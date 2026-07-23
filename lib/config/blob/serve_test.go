@@ -102,7 +102,7 @@ type writerSetupFailureLayout struct {
 	err error
 }
 
-func (l *writerSetupFailureLayout) List() ([]string, error) { return nil, nil }
+func (l *writerSetupFailureLayout) List(...ListModifier) ([]string, error) { return nil, nil }
 
 func (l *writerSetupFailureLayout) Reader(string) (ObjectReader, error) {
 	return nil, os.ErrNotExist

@@ -64,8 +64,22 @@ func WrapCodecStore(store Store, codec config.KeyCodec) Store {
 	return &CodecStore{store: store, codec: codec}
 }
 
-func (s *CodecStore) List() ([]Descriptor, error) {
-	descs, err := s.store.List()
+func (s *CodecStore) List(mods ...ListModifier) ([]Descriptor, error) {
+	opts := &ListOptions{}
+	if err := ListModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	innerMods := []ListModifier{}
+	if opts.Key != nil {
+		innerMods = append(innerMods, WithKey(func(desc Descriptor, _ []byte) error {
+			key, err := s.codec.Decode(desc.Key())
+			if err != nil {
+				return err
+			}
+			return opts.Key(Key(key), nil)
+		}))
+	}
+	descs, err := s.store.List(innerMods...)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +91,7 @@ func (s *CodecStore) List() ([]Descriptor, error) {
 		}
 		out[i] = Key(key)
 	}
-	return out, nil
+	return opts.Finalize(out)
 }
 
 func (s *CodecStore) Stat(desc Descriptor) (Stat, error) {
