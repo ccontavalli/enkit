@@ -16,8 +16,8 @@ func NewConvertCommand(root *Root) *cobra.Command {
 		Short: "Copy data from one store to another",
 		Args:  cobra.NoArgs,
 		Example: strings.TrimSpace(`
-enconfig convert --src-app=myapp --dst-app=myapp --dst-namespace=backup
-enconfig convert --src-app=myapp --src-namespace=prod --dst-app=myapp --dst-namespace=prod-copy --recursive
+enstore config convert --src-app=myapp --dst-app=myapp --dst-namespace=backup
+enstore config convert --src-app=myapp --src-namespace=prod --dst-app=myapp --dst-namespace=prod-copy --recursive
 `),
 	}
 

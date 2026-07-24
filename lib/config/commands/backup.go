@@ -22,8 +22,8 @@ func NewBackupCommand(root *Root) *cobra.Command {
 		Short: "Backup a config store to a JSONL file",
 		Args:  cobra.NoArgs,
 		Example: strings.TrimSpace(`
-enconfig backup --src-app=myapp --src-namespace=prod --output backup.jsonl
-enconfig backup --src-app=myapp --recursive > backup.jsonl
+enstore config backup --src-app=myapp --src-namespace=prod --output backup.jsonl
+enstore config backup --src-app=myapp --recursive > backup.jsonl
 `),
 	}
 

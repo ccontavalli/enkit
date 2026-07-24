@@ -13,8 +13,8 @@ func NewPutCommand(root *Root) *cobra.Command {
 		Short: "Put a value by key",
 		Args:  cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
-echo '{"enabled": true}' | enconfig put feature --src-app=myapp
-enconfig put feature --src-app=myapp --input feature.json
+echo '{"enabled": true}' | enstore config put feature --src-app=myapp
+enstore config put feature --src-app=myapp --input feature.json
 `),
 	}
 

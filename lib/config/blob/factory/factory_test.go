@@ -121,7 +121,7 @@ func TestKeyCodecSelection(t *testing.T) {
 }
 
 func TestWithKeyCodecConfiguresBackendOptions(t *testing.T) {
-	opts := defaultOptions()
+	opts := Options{Backend: BackendSelfServe}
 	require.NoError(t, WithKeyCodec(config.IdentityKeyCodec{})(&opts))
 
 	selfServe := defaultSelfServeOptions()
@@ -138,7 +138,7 @@ func TestWithKeyCodecConfiguresBackendOptions(t *testing.T) {
 }
 
 func TestBackendKeyCodecCanOverrideCommonCodec(t *testing.T) {
-	opts := defaultOptions()
+	opts := Options{Backend: BackendSelfServe}
 	require.NoError(t, Modifiers{
 		WithKeyCodec(config.IdentityKeyCodec{}),
 		WithSelfServeOptions(WithSelfServeKeyCodec(config.DefaultKeyCodec())),
@@ -234,6 +234,40 @@ func TestNewSelfServeHeaderWorkspaceUploadDownload(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "hello blob", string(body))
 	assert.Equal(t, "text/plain", resp.Header.Get("Content-Type"))
+}
+
+func TestNewSelfServeObjectWorkspaceUsesFactoryAssembly(t *testing.T) {
+	tmpDir := t.TempDir()
+	flags := DefaultSelfServeFlags()
+	flags.Layout = LayoutHeader
+	flags.StreamStore.StoreType = "directory"
+	flags.StreamStore.Directory.Path = tmpDir
+
+	workspace, err := NewSelfServeObjectWorkspace(
+		testRng(),
+		FromSelfServeFlags(flags),
+		WithSelfServeKeyCodec(config.DefaultKeyCodec()),
+	)
+	require.NoError(t, err)
+	defer workspace.Close()
+
+	layout, err := workspace.Open("app", "namespace")
+	require.NoError(t, err)
+	defer layout.Close()
+
+	writer, err := layout.Writer("nested/key%")
+	require.NoError(t, err)
+	_, err = writer.Payload().Write([]byte("payload"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Commit())
+
+	reader, err := layout.Reader("nested/key%")
+	require.NoError(t, err)
+	defer reader.Close()
+	payload, err := io.ReadAll(reader.Payload())
+	require.NoError(t, err)
+	assert.Equal(t, []byte("payload"), payload)
+	assert.FileExists(t, filepath.Join(tmpDir, "app", "namespace", "nested%2Fkey%25"))
 }
 
 func TestCommonRawKeyCodecReachesSelfServeBackend(t *testing.T) {
@@ -559,6 +593,50 @@ func TestSelfServeErrors(t *testing.T) {
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "encryption keyset is required")
+}
+
+func TestOfflineFactoryClosesPayloadOnAssemblyFailure(t *testing.T) {
+	payload := &closeTrackingStreamWorkspace{}
+	_, err := NewSelfServeObjectWorkspace(
+		testRng(),
+		func(opts *SelfServeOptions) error {
+			opts.Payload = payload
+			opts.Layout = blob.ServeLayout("invalid")
+			return nil
+		},
+	)
+	require.Error(t, err)
+	assert.True(t, payload.closed)
+}
+
+func TestOfflineFactoryClosesPayloadWhenMetadataConstructionFails(t *testing.T) {
+	payload := &closeTrackingStreamWorkspace{}
+	invalidMetadata := configfactory.DefaultFlags()
+	invalidMetadata.StoreType = "invalid"
+	_, err := NewSelfServeObjectWorkspace(
+		testRng(),
+		func(opts *SelfServeOptions) error {
+			opts.Payload = payload
+			opts.Layout = blob.ServeLayoutSidecar
+			opts.MetadataStore = []configfactory.Modifier{configfactory.FromFlags(invalidMetadata)}
+			return nil
+		},
+	)
+	require.Error(t, err)
+	assert.True(t, payload.closed)
+}
+
+type closeTrackingStreamWorkspace struct {
+	closed bool
+}
+
+func (*closeTrackingStreamWorkspace) Open(string, ...string) (blob.StreamLoader, error) {
+	return memory.Open(), nil
+}
+
+func (w *closeTrackingStreamWorkspace) Close() error {
+	w.closed = true
+	return nil
 }
 
 func mustRequest(t *testing.T, method string, url string, body io.Reader) *http.Request {

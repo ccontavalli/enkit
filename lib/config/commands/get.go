@@ -13,9 +13,9 @@ func NewGetCommand(root *Root) *cobra.Command {
 		Short: "Get a value by key",
 		Args:  cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
-enconfig get foo --src-app=myapp --src-namespace=prod
-enconfig get foo --src-app=myapp --output -
-enconfig get foo --src-app=myapp --output foo.json
+enstore config get foo --src-app=myapp --src-namespace=prod
+enstore config get foo --src-app=myapp --output -
+enstore config get foo --src-app=myapp --output foo.json
 `),
 	}
 

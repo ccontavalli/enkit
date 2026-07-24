@@ -1,0 +1,40 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+go_library(
+    name = "cli_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/store/cli",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//lib/config/blob/cli",
+        "//lib/config/cli:cli_lib",
+        "//lib/kflags/kcobra",
+        "//lib/logger",
+        "//lib/logger/klog",
+        "//lib/logger/lifecycle",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "enstore",
+    embed = [":cli_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "cli_test",
+    srcs = ["main_test.go"],
+    embed = [":cli_lib"],
+    deps = [
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+sh_test(
+    name = "enstore_test",
+    srcs = ["enstore_test.sh"],
+    data = [":enstore"],
+)

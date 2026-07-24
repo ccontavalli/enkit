@@ -2,6 +2,7 @@
 package factory
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/url"
@@ -512,7 +513,7 @@ func WithRemoteKeyCodec(codec config.KeyCodec) RemoteModifier {
 
 // NewWorkspace creates a blob workspace.
 func NewWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...Modifier) (blob.Workspace, error) {
-	opts := defaultOptions()
+	opts := Options{Backend: BackendSelfServe}
 	if err := Modifiers(mods).Apply(&opts); err != nil {
 		return nil, err
 	}
@@ -567,26 +568,56 @@ func NewSelfServeWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...
 	if baseURL.Scheme == "" || baseURL.Host == "" {
 		return nil, fmt.Errorf("self-served blob base URL must include scheme and host")
 	}
-	codec, err := opts.resolveURLCodec(rng)
+	var codec blob.URLCodec
+	if opts.URLCodec != nil {
+		codec = opts.URLCodec
+	} else {
+		switch opts.URLCodecName {
+		case "", URLCodecPlain:
+			codec = blob.PlainCodec{}
+		case URLCodecToken:
+			if rng == nil {
+				return nil, fmt.Errorf("rng is required for token blob URLs")
+			}
+			codec, err = blob.NewTokenCodec(blob.WithTokenRand(rng), blob.WithTokenFlags(opts.URLToken))
+			if err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("unknown self-served blob URL codec: %s", opts.URLCodecName)
+		}
+	}
+	workspace, err := opts.resolveObjectWorkspace(rng)
 	if err != nil {
 		return nil, err
 	}
-	serveOpts, err := opts.resolveSelfServeOptions(rng, codec)
+	serve, err := blob.NewServeWorkspace(
+		workspace,
+		register,
+		baseURL,
+		blob.WithPrefix(opts.Prefix),
+		blob.WithCodec(codec),
+	)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, workspace.Close())
 	}
-	serve, err := blob.NewLayoutServeWorkspace(register, baseURL, serveOpts...)
-	if err != nil {
-		return nil, err
+	if opts.Encryption.enabled() {
+		logger.Go.Infof("self-served blob payload encryption enabled")
+	} else {
+		logger.Go.Infof("self-served blob payload encryption disabled")
 	}
-	logSelfServeStartup(opts)
 	return serve, nil
 }
 
-func defaultOptions() Options {
-	return Options{
-		Backend: BackendSelfServe,
+// NewSelfServeObjectWorkspace creates an offline object workspace using the
+// same payload, metadata, layout, key-codec, and encryption orchestration as
+// NewSelfServeWorkspace, without registering HTTP handlers.
+func NewSelfServeObjectWorkspace(rng *rand.Rand, mods ...SelfServeModifier) (blob.ObjectWorkspace, error) {
+	opts := defaultSelfServeOptions()
+	if err := SelfServeModifiers(mods).Apply(&opts); err != nil {
+		return nil, err
 	}
+	return opts.resolveObjectWorkspace(rng)
 }
 
 func defaultSelfServeOptions() SelfServeOptions {
@@ -602,54 +633,49 @@ func defaultSelfServeOptions() SelfServeOptions {
 	}
 }
 
-func (opts *SelfServeOptions) resolveURLCodec(rng *rand.Rand) (blob.URLCodec, error) {
-	if opts.URLCodec != nil {
-		return opts.URLCodec, nil
-	}
-	switch opts.URLCodecName {
-	case "", URLCodecPlain:
-		return blob.PlainCodec{}, nil
-	case URLCodecToken:
-		if rng == nil {
-			return nil, fmt.Errorf("rng is required for token blob URLs")
-		}
-		return blob.NewTokenCodec(blob.WithTokenRand(rng), blob.WithTokenFlags(opts.URLToken))
-	default:
-		return nil, fmt.Errorf("unknown self-served blob URL codec: %s", opts.URLCodecName)
-	}
-}
-
-func (opts *SelfServeOptions) resolveSelfServeOptions(rng *rand.Rand, codec blob.URLCodec) ([]blob.LayoutServeOption, error) {
-	mods := []blob.LayoutServeOption{
-		blob.WithLayoutServePrefix(opts.Prefix),
-		blob.WithLayoutServeLayout(opts.Layout),
-		blob.WithLayoutServeURLCodec(codec),
-	}
+func (opts *SelfServeOptions) resolveObjectWorkspace(rng *rand.Rand) (blob.ObjectWorkspace, error) {
 	if opts.ObjectWorkspace != nil {
-		return append(mods, blob.WithLayoutServeObjectWorkspace(opts.ObjectWorkspace)), nil
+		return opts.ObjectWorkspace, nil
 	}
 	stream, err := opts.resolvePayloadWorkspace(rng)
 	if err != nil {
 		return nil, err
 	}
-	mods = append(mods, blob.WithLayoutServePayloadWorkspace(stream))
-	if opts.Layout == blob.ServeLayoutHeader && opts.Encryption.enabled() {
-		codec, err := opts.payloadCodec()
-		if err != nil {
-			_ = stream.Close()
-			return nil, err
+
+	switch opts.Layout {
+	case "", blob.ServeLayoutHeader:
+		var codec blob.PayloadCodec
+		if opts.Encryption.enabled() {
+			encoder, encoderErr := opts.streamEncoder()
+			if encoderErr != nil {
+				return nil, errors.Join(encoderErr, stream.Close())
+			}
+			codec, err = cryptstore.NewPayloadCodec(cryptstore.WithStreamEncoder(encoder))
+			if err != nil {
+				return nil, errors.Join(err, stream.Close())
+			}
 		}
-		mods = append(mods, blob.WithLayoutServePayloadCodec(codec))
-	}
-	if opts.Layout == blob.ServeLayoutSidecar {
+		return blob.NewHeaderLayoutWorkspace(stream, codec), nil
+	case blob.ServeLayoutSidecar:
 		metadata, err := opts.resolveMetadataWorkspace(rng)
 		if err != nil {
-			_ = stream.Close()
-			return nil, err
+			return nil, errors.Join(err, stream.Close())
 		}
-		mods = append(mods, blob.WithLayoutServeMetadataWorkspace(metadata))
+		return blob.NewSidecarLayoutWorkspace(
+			stream,
+			&namespacedStoreWorkspace{
+				inner:     metadata,
+				namespace: []string{blob.DefaultLayoutServeSidecarMetadataNamespace},
+			},
+		), nil
+	case blob.ServeLayoutStream:
+		return blob.NewStreamLayoutWorkspace(stream), nil
+	default:
+		return nil, errors.Join(
+			fmt.Errorf("unknown self-served blob layout: %s", opts.Layout),
+			stream.Close(),
+		)
 	}
-	return mods, nil
 }
 
 func (opts *SelfServeOptions) resolvePayloadWorkspace(rng *rand.Rand) (blob.StreamWorkspace, error) {
@@ -666,13 +692,11 @@ func (opts *SelfServeOptions) resolvePayloadWorkspace(rng *rand.Rand) (blob.Stre
 	if opts.Encryption.enabled() && opts.Layout != blob.ServeLayoutHeader {
 		encoder, err := opts.streamEncoder()
 		if err != nil {
-			_ = stream.Close()
-			return nil, err
+			return nil, errors.Join(err, stream.Close())
 		}
 		wrapped, err := cryptstore.NewStreamWorkspace(stream, cryptstore.WithStreamEncoder(encoder))
 		if err != nil {
-			_ = stream.Close()
-			return nil, err
+			return nil, errors.Join(err, stream.Close())
 		}
 		return wrapped, nil
 	}
@@ -686,14 +710,6 @@ func (opts *SelfServeOptions) resolveMetadataWorkspace(rng *rand.Rand) (config.S
 	mods := []configfactory.Modifier{configfactory.WithKeyCodec(opts.KeyCodec)}
 	mods = append(mods, opts.MetadataStore...)
 	return configfactory.NewStore(rng, mods...)
-}
-
-func (opts *SelfServeOptions) payloadCodec() (blob.PayloadCodec, error) {
-	encoder, err := opts.streamEncoder()
-	if err != nil {
-		return nil, err
-	}
-	return cryptstore.NewPayloadCodec(cryptstore.WithStreamEncoder(encoder))
 }
 
 func (opts *SelfServeOptions) streamEncoder() (token.StreamEncoder, error) {
@@ -710,10 +726,37 @@ func (opts EncryptionOptions) enabled() bool {
 	return opts.StreamEncoder != nil || len(opts.Keyset) > 0
 }
 
-func logSelfServeStartup(opts SelfServeOptions) {
-	if opts.Encryption.enabled() {
-		logger.Go.Infof("self-served blob payload encryption enabled")
-		return
+type namespacedStoreWorkspace struct {
+	inner     config.StoreWorkspace
+	namespace []string
+}
+
+func (w *namespacedStoreWorkspace) Open(name string, namespace ...string) (config.Store, error) {
+	scoped := appendNamespace(w.namespace, namespace)
+	if err := config.ValidateScope(name, scoped...); err != nil {
+		return nil, err
 	}
-	logger.Go.Infof("self-served blob payload encryption disabled")
+	return w.inner.Open(name, scoped...)
+}
+
+func (w *namespacedStoreWorkspace) Explore(name string, namespace ...string) (config.Explorer, error) {
+	scoped := appendNamespace(w.namespace, namespace)
+	if err := config.ValidateScope(name, scoped...); err != nil {
+		return nil, err
+	}
+	return w.inner.Explore(name, scoped...)
+}
+
+func (w *namespacedStoreWorkspace) ParsePath(path string) (config.ParsedPath, error) {
+	return w.inner.ParsePath(path)
+}
+
+func (w *namespacedStoreWorkspace) Close() error {
+	return w.inner.Close()
+}
+
+func appendNamespace(prefix, namespace []string) []string {
+	scoped := make([]string, 0, len(prefix)+len(namespace))
+	scoped = append(scoped, prefix...)
+	return append(scoped, namespace...)
 }

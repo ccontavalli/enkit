@@ -20,9 +20,9 @@ func NewGrepCommand(root *Root) *cobra.Command {
 		Short: "Search values like grep",
 		Args:  cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
-enconfig grep '"feature": true' --src-app=myapp --recursive
-enconfig grep -i "timeout" --src-app=myapp --src-namespace=prod
-enconfig grep -l "owner" --src-app=myapp
+enstore config grep '"feature": true' --src-app=myapp --recursive
+enstore config grep -i "timeout" --src-app=myapp --src-namespace=prod
+enstore config grep -l "owner" --src-app=myapp
 `),
 	}
 

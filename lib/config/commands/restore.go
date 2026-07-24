@@ -15,8 +15,8 @@ func NewRestoreCommand(root *Root) *cobra.Command {
 		Short: "Restore a config store from a JSONL backup",
 		Args:  cobra.NoArgs,
 		Example: strings.TrimSpace(`
-enconfig restore --dst-app=myapp --dst-namespace=prod --input backup.jsonl
-cat backup.jsonl | enconfig restore --dst-app=myapp --recursive
+enstore config restore --dst-app=myapp --dst-namespace=prod --input backup.jsonl
+cat backup.jsonl | enstore config restore --dst-app=myapp --recursive
 `),
 	}
 

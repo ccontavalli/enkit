@@ -47,15 +47,20 @@ type Root struct {
 	workspaces map[*factory.Flags]config.StoreWorkspace
 }
 
-// NewRoot returns a configured root command.
+// NewRoot returns a configured standalone config command.
 func NewRoot() *Root {
+	return AddCommands(&cobra.Command{
+		Use:           "config",
+		Short:         "Explore, backup, restore, and convert config stores",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	})
+}
+
+// AddCommands registers config store flags and operations on command.
+func AddCommands(command *cobra.Command) *Root {
 	root := &Root{
-		Command: &cobra.Command{
-			Use:           "enconfig",
-			Short:         "Explore, backup, restore, and convert config stores",
-			SilenceUsage:  true,
-			SilenceErrors: true,
-		},
+		Command:    command,
 		Source:     DefaultStoreFlags(),
 		Dest:       DefaultStoreFlags(),
 		workspaces: map[*factory.Flags]config.StoreWorkspace{},

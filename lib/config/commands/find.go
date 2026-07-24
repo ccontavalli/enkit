@@ -13,8 +13,8 @@ func NewFindCommand(root *Root) *cobra.Command {
 		Short: "Find keys matching a pattern",
 		Args:  cobra.ExactArgs(1),
 		Example: strings.TrimSpace(`
-enconfig find "*.json" --src-app=myapp --recursive
-enconfig find "foo-*" --src-app=myapp --src-namespace=prod
+enstore config find "*.json" --src-app=myapp --recursive
+enstore config find "foo-*" --src-app=myapp --src-namespace=prod
 `),
 	}
 

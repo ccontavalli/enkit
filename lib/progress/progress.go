@@ -40,6 +40,9 @@ func (bp *Bar) Step(fstring string, args ...interface{}) {
 	(*pb.ProgressBar)(bp).Set("prefix", fmt.Sprintf(fstring+" ", args...))
 	(*pb.ProgressBar)(bp).Write()
 }
+func (bp *Bar) Add(delta int64) {
+	(*pb.ProgressBar)(bp).Add64(delta)
+}
 func (bp *Bar) Reader(reader io.ReadCloser, total int64) io.ReadCloser {
 	bar := (*pb.ProgressBar)(bp)
 	bar.SetTotal(total)

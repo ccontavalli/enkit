@@ -1,0 +1,43 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cli",
+    srcs = [
+        "archive.go",
+        "cli.go",
+        "commands_basic.go",
+        "copy.go",
+        "reporting.go",
+        "store.go",
+        "verify.go",
+    ],
+    importpath = "github.com/ccontavalli/enkit/lib/config/blob/cli",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/config",
+        "//lib/config/blob",
+        "//lib/config/blob/factory",
+        "//lib/config/directory",
+        "//lib/kflags",
+        "//lib/kflags/kcobra",
+        "//lib/logger",
+        "//lib/progress",
+        "//lib/srand",
+        "@com_github_spf13_cobra//:cobra",
+        "@org_golang_x_term//:term",
+    ],
+)
+
+go_test(
+    name = "cli_test",
+    srcs = [
+        "cli_test.go",
+        "failure_test.go",
+    ],
+    embed = [":cli"],
+    deps = [
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

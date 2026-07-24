@@ -14,9 +14,9 @@ func NewListCommand(root *Root) *cobra.Command {
 		Short: "List keys in a config store",
 		Args:  cobra.NoArgs,
 		Example: strings.TrimSpace(`
-enconfig list --src-app=myapp
-enconfig list --src-app=myapp --src-namespace=prod
-enconfig list --src-app=myapp --recursive
+enstore config list --src-app=myapp
+enstore config list --src-app=myapp --src-namespace=prod
+enstore config list --src-app=myapp --recursive
 `),
 	}
 
