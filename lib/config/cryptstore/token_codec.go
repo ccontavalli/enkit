@@ -3,8 +3,9 @@ package cryptstore
 import (
 	"context"
 	"fmt"
-	"github.com/ccontavalli/enkit/lib/token"
 	"math/rand"
+
+	"github.com/ccontavalli/enkit/lib/token"
 )
 
 // NewRandomSymmetricValueEncoder builds an AES-GCM value encoder with random nonce per encryption.
@@ -18,25 +19,23 @@ func NewRandomSymmetricValueEncoder(rng *rand.Rand, key []byte) (token.BinaryEnc
 	return token.NewSymmetricEncoder(rng, token.UseSymmetricKey(key))
 }
 
-// DeterministicTokenKeyCodec encrypts keys with AES-GCM and a fixed nonce.
+// DeterministicTokenKeyCodec encrypts keys deterministically with AES-SIV.
 //
 // This preserves exact key lookup behavior but does not preserve lexicographic ordering.
 type DeterministicTokenKeyCodec struct {
 	encoder token.BinaryEncoder
 }
 
-// NewDeterministicTokenKeyCodec creates a deterministic key codec using key+fixed nonce.
-//
-// The fixed nonce is intentional: cryptstore requires stable key encoding so later reads
-// and deletes can find the same backend entry that was written earlier.
-func NewDeterministicTokenKeyCodec(key []byte, nonce []byte) (*DeterministicTokenKeyCodec, error) {
+// NewDeterministicTokenKeyCodec creates an AES-SIV key codec.
+func NewDeterministicTokenKeyCodec(key []byte) (*DeterministicTokenKeyCodec, error) {
 	if len(key) == 0 {
 		return nil, fmt.Errorf("key is required")
 	}
-	if len(nonce) == 0 {
-		return nil, fmt.Errorf("fixed nonce is required")
-	}
-	symmetric, err := token.NewSymmetricEncoder(nil, token.UseSymmetricKey(key), token.UseFixedNonce(nonce))
+	symmetric, err := token.NewSymmetricEncoder(
+		nil,
+		token.UseSymmetricKey(key),
+		token.WithDeterministicEncryption(),
+	)
 	if err != nil {
 		return nil, err
 	}

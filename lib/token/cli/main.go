@@ -20,26 +20,48 @@ func CreateSigning(rng *rand.Rand) *cobra.Command {
 	}
 	generate := &cobra.Command{
 		Use:   "generate",
-		Short: "Generates an signing key",
+		Short: "Generates a symmetric encryption key",
 	}
 
 	options := struct {
-		KeyFile string
-		Bits    int
+		KeyFile   string
+		Algorithm string
+		Bits      int
 	}{}
 
 	generate.Flags().StringVarP(&options.KeyFile, "key-file", "k", "", "Path where to store the key")
-	generate.Flags().IntVarP(&options.Bits, "bits", "b", 256, "How long of a key to generate")
+	generate.Flags().StringVarP(&options.Algorithm, "algorithm", "a", string(token.AESGCM), "Algorithm the key will be used with: aes-gcm or aes-siv")
+	generate.Flags().IntVarP(&options.Bits, "bits", "b", 0, "Key length in bits (0 selects the algorithm default)")
 
 	generate.RunE = func(cmd *cobra.Command, args []string) error {
-		key, err := token.GenerateSymmetricKey(rng, options.Bits)
+		bits := options.Bits
+		switch token.SymmetricAlgorithm(options.Algorithm) {
+		case token.AESGCM:
+			if bits == 0 {
+				bits = 256
+			}
+			if bits != 128 && bits != 192 && bits != 256 {
+				return fmt.Errorf("AES-GCM requires a 128, 192, or 256 bit key")
+			}
+		case token.AESSIV:
+			if bits == 0 {
+				bits = 512
+			}
+			if bits != 512 {
+				return fmt.Errorf("AES-SIV requires a 512 bit key")
+			}
+		default:
+			return fmt.Errorf("unknown symmetric algorithm: %s", options.Algorithm)
+		}
+
+		key, err := token.GenerateSymmetricKey(rng, bits)
 		if err != nil {
 			return err
 		}
 
 		if options.KeyFile != "" {
 			if err := ioutil.WriteFile(options.KeyFile, key, 0400); err != nil {
-				return fmt.Errorf("couldn't save verifying key: %w", err)
+				return fmt.Errorf("couldn't save symmetric key: %w", err)
 			}
 		} else {
 			fmt.Printf("key: %064x\n", key)

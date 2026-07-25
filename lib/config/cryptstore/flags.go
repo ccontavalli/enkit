@@ -6,6 +6,7 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/token"
 )
 
 const (
@@ -23,12 +24,12 @@ type Flags struct {
 
 	// KeyEncryptionKey is used only when KeyMode is "deterministic-token".
 	KeyEncryptionKey []byte
-	// KeyEncryptionNonce is used only when KeyMode is "deterministic-token".
-	KeyEncryptionNonce []byte
 
-	// ValueEncryptionKey is always required. It is used with random nonces so
-	// repeated writes of the same plaintext produce different ciphertext.
+	// ValueEncryptionKey is always required.
 	ValueEncryptionKey []byte
+	// ValueDeterministic uses AES-SIV so equal plaintext values have equal
+	// ciphertext. By default values use AES-GCM with a fresh nonce per write.
+	ValueDeterministic bool
 }
 
 // DefaultFlags returns a new Flags struct with default values.
@@ -41,28 +42,38 @@ func DefaultFlags() *Flags {
 // Register registers cryptstore flags with the provided FlagSet.
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.StringVar(&f.KeyMode, prefix+"config-store-crypt-key-mode", f.KeyMode, "How to store keys at rest: plain or deterministic-token")
-	set.ByteFileVar(&f.KeyEncryptionKey, prefix+"config-store-crypt-key-encryption-key", "", "Path to the symmetric key file used when --"+prefix+"config-store-crypt-key-mode=deterministic-token")
-	set.ByteFileVar(&f.KeyEncryptionNonce, prefix+"config-store-crypt-key-encryption-nonce", "", "Path to the fixed nonce file used when --"+prefix+"config-store-crypt-key-mode=deterministic-token")
+	set.ByteFileVar(&f.KeyEncryptionKey, prefix+"config-store-crypt-key-encryption-key", "", "Path to the 64-byte AES-SIV key file used when --"+prefix+"config-store-crypt-key-mode=deterministic-token")
 	set.ByteFileVar(&f.ValueEncryptionKey, prefix+"config-store-crypt-value-encryption-key", "", "Path to the symmetric key file used to encrypt stored values")
+	set.BoolVar(&f.ValueDeterministic, prefix+"config-store-crypt-value-deterministic", f.ValueDeterministic, "Use deterministic AES-SIV encryption for stored values (reveals equal values)")
 	return f
 }
 
 // FromFlags returns a Modifier that applies the provided flags.
 //
-// rng is required to build the value encoder, which uses random nonces per write.
+// rng is required unless deterministic value encryption is requested.
 func FromFlags(flags *Flags, rng *rand.Rand) Modifier {
 	return func(o *options) error {
 		if flags == nil {
 			return nil
 		}
-		if rng == nil {
+		if !flags.ValueDeterministic && rng == nil {
 			return fmt.Errorf("rng is required")
 		}
 		if len(flags.ValueEncryptionKey) == 0 {
 			return fmt.Errorf("value encryption key is required")
 		}
 
-		valueEncoder, err := NewRandomSymmetricValueEncoder(rng, flags.ValueEncryptionKey)
+		var valueEncoder token.BinaryEncoder
+		var err error
+		if flags.ValueDeterministic {
+			valueEncoder, err = token.NewSymmetricEncoder(
+				nil,
+				token.UseSymmetricKey(flags.ValueEncryptionKey),
+				token.WithDeterministicEncryption(),
+			)
+		} else {
+			valueEncoder, err = NewRandomSymmetricValueEncoder(rng, flags.ValueEncryptionKey)
+		}
 		if err != nil {
 			return err
 		}
@@ -74,7 +85,7 @@ func FromFlags(flags *Flags, rng *rand.Rand) Modifier {
 		case "", KeyModePlain:
 			return WithKeyCodec(config.IdentityKeyCodec{})(o)
 		case KeyModeDeterministicToken:
-			keyCodec, err := NewDeterministicTokenKeyCodec(flags.KeyEncryptionKey, flags.KeyEncryptionNonce)
+			keyCodec, err := NewDeterministicTokenKeyCodec(flags.KeyEncryptionKey)
 			if err != nil {
 				return err
 			}

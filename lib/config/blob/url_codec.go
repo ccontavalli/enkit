@@ -39,9 +39,12 @@ import (
 //     rng := rand.New(rand.NewSource(seed))
 //     codec, err := NewTokenCodec(WithTokenRand(rng), WithTokenFlags(flags))
 //
-//  5. Stable encryption (fixed nonce; deterministic output):
+//  5. Deterministic encryption (stable output):
 //     rng := rand.New(rand.NewSource(seed))
-//     enc, err := NewSymmetricTokenEncoder(rng, WithEncoderSetters(token.UseFixedNonce(nil)))
+//     enc, err := NewSymmetricTokenEncoder(rng, WithEncoderSetters(
+//         token.WithDeterministicEncryption(),
+//         token.WithGeneratedSymmetricKey(0),
+//     ))
 //     codec, err := NewTokenCodec(WithTokenEncoder(enc))
 //
 //  6. Build key/params codecs directly from modifiers:
@@ -556,7 +559,7 @@ func BuildTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token.Binary
 	if rng == nil {
 		return nil, fmt.Errorf("token RNG must be provided")
 	}
-	setters := append([]token.SymmetricSetter{token.WithGeneratedSymmetricKey(256)}, opts.setters...)
+	setters := append([]token.SymmetricSetter{token.WithGeneratedSymmetricKey(0)}, opts.setters...)
 	enc, err := token.NewSymmetricEncoder(rng, setters...)
 	if err != nil {
 		return nil, err

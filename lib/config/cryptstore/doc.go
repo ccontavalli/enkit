@@ -14,6 +14,8 @@
 //   - Custom key codecs must be deterministic, reversible, and stable across
 //     process restarts. cryptstore re-encodes the plaintext key for every
 //     Read, Write, and Delete operation.
+//   - The built-in deterministic token codec uses AES-SIV. Deterministic
+//     encryption reveals when two plaintext keys are equal.
 //   - Randomized key encoders are invalid. If Encode("name") can return a
 //     different value on each call, later reads and deletes will look up a
 //     different backend key than the one originally written.

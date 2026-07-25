@@ -98,8 +98,10 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	assert.Contains(t, set.strings, "app-blob-selfserve-payload-config-store")
 	assert.Contains(t, set.strings, "app-blob-selfserve-metadata-config-store")
 	assert.Contains(t, set.strings, "app-blob-s3-bucket")
+	assert.Contains(t, set.strings, "app-blob-selfserve-url-token-encryption-algorithm")
 	assert.Contains(t, set.byteFiles, "app-blob-selfserve-url-token-encryption-key")
 	assert.Contains(t, set.byteFiles, "app-blob-selfserve-encryption-keyset")
+	assert.Contains(t, set.bools, "app-blob-selfserve-url-token-deterministic-encryption")
 	assert.NotContains(t, set.bools, "app-blob-selfserve-encryption")
 }
 

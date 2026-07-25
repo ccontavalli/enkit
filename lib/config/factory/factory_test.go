@@ -257,8 +257,7 @@ func TestNewDirectoryLoaderWithCryptoPrefixAndDeterministicKeys(t *testing.T) {
 		Directory: &directory.Flags{Path: tmpDir},
 		Crypt: &cryptstore.Flags{
 			KeyMode:            cryptstore.KeyModeDeterministicToken,
-			KeyEncryptionKey:   []byte("abcdef0123456789abcdef0123456789"),
-			KeyEncryptionNonce: []byte("123456789012"),
+			KeyEncryptionKey:   []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
 			ValueEncryptionKey: []byte("0123456789abcdef0123456789abcdef"),
 		},
 	}

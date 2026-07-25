@@ -22,6 +22,8 @@ type testConfig struct {
 	Value string `json:"value"`
 }
 
+var testSIVKey = []byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+
 type captureFlagSet struct {
 	bools        map[string]*bool
 	durations    map[string]*time.Duration
@@ -124,11 +126,11 @@ func TestRegisterIncludesCryptstoreFlags(t *testing.T) {
 	_, ok = set.byteFiles["config-store-crypt-key-encryption-key"]
 	assert.True(t, ok, "key encryption key flag was not registered")
 
-	_, ok = set.byteFiles["config-store-crypt-key-encryption-nonce"]
-	assert.True(t, ok, "key encryption nonce flag was not registered")
-
 	_, ok = set.byteFiles["config-store-crypt-value-encryption-key"]
 	assert.True(t, ok, "value encryption key flag was not registered")
+
+	_, ok = set.bools["config-store-crypt-value-deterministic"]
+	assert.True(t, ok, "deterministic value flag was not registered")
 }
 
 func TestFromFlagsUsesPlainKeysByDefault(t *testing.T) {
@@ -154,8 +156,7 @@ func TestFromFlagsBuildsDeterministicTokenKeyCodec(t *testing.T) {
 	raw := memory.Open()
 	flags := DefaultFlags()
 	flags.KeyMode = KeyModeDeterministicToken
-	flags.KeyEncryptionKey = []byte("abcdef0123456789abcdef0123456789")
-	flags.KeyEncryptionNonce = []byte("123456789012")
+	flags.KeyEncryptionKey = testSIVKey
 	flags.ValueEncryptionKey = []byte("0123456789abcdef0123456789abcdef")
 
 	wrapped, err := NewLoader(raw, FromFlags(flags, rand.New(rand.NewSource(1234))))
@@ -174,6 +175,43 @@ func TestFromFlagsBuildsDeterministicTokenKeyCodec(t *testing.T) {
 	assert.Equal(t, []string{"b"}, keys)
 }
 
+func TestFromFlagsSupportsDeterministicValues(t *testing.T) {
+	raw := memory.Open()
+	flags := DefaultFlags()
+	flags.ValueEncryptionKey = testSIVKey
+	flags.ValueDeterministic = true
+
+	wrapped, err := NewLoader(raw, FromFlags(flags, nil))
+	require.NoError(t, err)
+
+	require.NoError(t, wrapped.Write("a", []byte("same-value")))
+	require.NoError(t, wrapped.Write("b", []byte("same-value")))
+
+	storedA, err := raw.Read("a")
+	require.NoError(t, err)
+	storedB, err := raw.Read("b")
+	require.NoError(t, err)
+	assert.Equal(t, storedA, storedB)
+}
+
+func TestFromFlagsRandomizesValuesByDefault(t *testing.T) {
+	raw := memory.Open()
+	flags := DefaultFlags()
+	flags.ValueEncryptionKey = []byte("0123456789abcdef0123456789abcdef")
+
+	wrapped, err := NewLoader(raw, FromFlags(flags, rand.New(rand.NewSource(1234))))
+	require.NoError(t, err)
+
+	require.NoError(t, wrapped.Write("a", []byte("same-value")))
+	require.NoError(t, wrapped.Write("b", []byte("same-value")))
+
+	storedA, err := raw.Read("a")
+	require.NoError(t, err)
+	storedB, err := raw.Read("b")
+	require.NoError(t, err)
+	assert.NotEqual(t, storedA, storedB)
+}
+
 func TestFromFlagsRejectsUnknownKeyMode(t *testing.T) {
 	raw := memory.Open()
 	flags := DefaultFlags()
@@ -190,6 +228,17 @@ func TestFromFlagsRejectsMissingValueEncryptionKey(t *testing.T) {
 
 	_, err := NewLoader(raw, FromFlags(flags, rand.New(rand.NewSource(1234))))
 	require.EqualError(t, err, "value encryption key is required")
+}
+
+func TestFromFlagsRejectsInvalidDeterministicValueKey(t *testing.T) {
+	raw := memory.Open()
+	flags := DefaultFlags()
+	flags.ValueEncryptionKey = []byte("0123456789abcdef0123456789abcdef")
+	flags.ValueDeterministic = true
+
+	_, err := NewLoader(raw, FromFlags(flags, nil))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid key size 32")
 }
 
 func TestLoaderWrapEncryptsAtRest(t *testing.T) {
@@ -225,7 +274,7 @@ func TestLoaderWrapPreservesListWithPlainKeyCodec(t *testing.T) {
 
 func TestLoaderWrapDeterministicKeyCodecImplementsListFallback(t *testing.T) {
 	raw := memory.Open()
-	kcodec, err := NewDeterministicTokenKeyCodec([]byte("0123456789abcdef0123456789abcdef"), []byte("123456789012"))
+	kcodec, err := NewDeterministicTokenKeyCodec(testSIVKey)
 	require.NoError(t, err)
 	wrapped, err := NewLoader(raw, WithKeyCodec(kcodec), WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)
@@ -277,7 +326,7 @@ func TestLoaderWrapPropagatesKeyCodecEncodeError(t *testing.T) {
 
 func TestLoaderWrapDeterministicKeyCodecPreservesEmptyKeyInList(t *testing.T) {
 	raw := memory.Open()
-	kcodec, err := NewDeterministicTokenKeyCodec([]byte("0123456789abcdef0123456789abcdef"), []byte("123456789012"))
+	kcodec, err := NewDeterministicTokenKeyCodec(testSIVKey)
 	require.NoError(t, err)
 	wrapped, err := NewLoader(raw, WithKeyCodec(kcodec), WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)
@@ -292,7 +341,7 @@ func TestLoaderWrapDeterministicKeyCodecPreservesEmptyKeyInList(t *testing.T) {
 
 func TestLoaderWrapDeterministicKeyCodecListFailsOnCorruptKey(t *testing.T) {
 	raw := memory.Open()
-	kcodec, err := NewDeterministicTokenKeyCodec([]byte("0123456789abcdef0123456789abcdef"), []byte("123456789012"))
+	kcodec, err := NewDeterministicTokenKeyCodec(testSIVKey)
 	require.NoError(t, err)
 	wrapped, err := NewLoader(raw, WithKeyCodec(kcodec), WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)

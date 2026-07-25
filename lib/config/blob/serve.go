@@ -26,8 +26,8 @@ import (
 //   tampering (for example TokenCodec).
 // - Use separate encoders for keys and parameters so each can be rotated
 //   independently.
-// - If you need deterministic URLs for caching, use a stable nonce, but be
-//   aware this is cryptographically weaker because it reveals repeats.
+// - If you need deterministic URLs for caching, request deterministic
+//   encryption. This uses AES-SIV and reveals repeated plaintexts.
 //
 // Example: serve blob URLs with header metadata.
 //

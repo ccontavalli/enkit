@@ -1064,7 +1064,7 @@ func ExampleServeStore() {
 	// No output: example is for documentation.
 }
 
-func ExampleServeStore_stableNonce() {
+func ExampleServeStore_deterministicEncryption() {
 	dir, err := os.MkdirTemp("", "blob-serve")
 	if err != nil {
 		return
@@ -1084,20 +1084,15 @@ func ExampleServeStore_stableNonce() {
 		return
 	}
 
-	// Stable nonce + persisted key example for deterministic URLs.
+	// Deterministic encryption + persisted key example for stable URLs.
 	flags := DefaultTokenCodecFlags()
+	flags.Deterministic = true
 	// flags.Register(flagSet, "blob-") // In production, register and parse flags.
 
 	rng := rand.New(srand.Source)
-	// Use a fixed nonce persisted across restarts for deterministic URLs.
-	nonce, err := token.RandomSymmetricNonce(rng)
-	if err != nil {
-		return
-	}
 	codec, err := NewTokenCodec(
 		WithTokenRand(rng),
 		WithTokenFlags(flags),
-		WithTokenSetters(token.UseFixedNonce(nonce)),
 	)
 	if err != nil {
 		return
@@ -1175,9 +1170,12 @@ func TestTokenCodecPathOnlyKeepsQueryParams(t *testing.T) {
 	assert.Equal(t, "1", decodedParams.Get("extra"))
 }
 
-func TestTokenCodecPathOnlyStableNonce(t *testing.T) {
+func TestTokenCodecPathOnlyDeterministicEncryption(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))
-	enc, err := BuildTokenEncoder(rng, WithEncoderSetters(token.UseFixedNonce(nil)))
+	enc, err := BuildTokenEncoder(rng, WithEncoderSetters(
+		token.WithDeterministicEncryption(),
+		token.WithGeneratedSymmetricKey(0),
+	))
 	assert.NoError(t, err)
 	if err != nil {
 		return
@@ -1222,10 +1220,13 @@ func TestTokenPathPayloadDeterministic(t *testing.T) {
 	assert.Equal(t, raw1, raw2)
 }
 
-func TestTokenEncoderFixedNonceDeterministic(t *testing.T) {
+func TestTokenEncoderDeterministic(t *testing.T) {
 	enc, err := BuildTokenEncoder(
 		rand.New(rand.NewSource(4)),
-		WithEncoderSetters(token.UseFixedNonce(nil)),
+		WithEncoderSetters(
+			token.WithDeterministicEncryption(),
+			token.WithGeneratedSymmetricKey(0),
+		),
 	)
 	assert.NoError(t, err)
 	if err != nil {
