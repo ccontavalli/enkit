@@ -12,8 +12,6 @@ go_library(
         "//lib/kflags",
         "//lib/logger",
         "//lib/logger/level",
-        "@org_uber_go_zap//:zap",
-        "@org_uber_go_zap//zapcore",
     ],
 )
 

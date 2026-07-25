@@ -211,7 +211,6 @@ use_repo(
     "com_github_spf13_cobra",
     "com_github_spf13_pflag",
     "com_github_stretchr_testify",
-    "com_github_tchap_zapext",
     "com_github_tink_crypto_tink_go_v2",
     "com_github_ulikunitz_xz",
     "com_github_valyala_bytebufferpool",
@@ -242,7 +241,6 @@ use_repo(
     "org_golang_x_term",
     "org_modernc_sqlite",
     "org_uber_go_goleak",
-    "org_uber_go_zap",
 )
 go_deps.config(
     check_direct_dependencies = "off",

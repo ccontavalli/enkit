@@ -4,14 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/ccontavalli/enkit/lib/logger"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 	"gopkg.in/natefinch/lumberjack.v2"
 )
 
@@ -82,11 +80,9 @@ func WithCompression(enabled bool) Modifier {
 }
 
 type Logger struct {
-	name        string
-	minimum     logger.Priority
-	core        zapcore.Core
-	errorOutput zapcore.WriteSyncer
-	writer      io.Closer
+	minimum logger.Priority
+	handler slog.Handler
+	writer  io.Closer
 
 	closeOnce sync.Once
 	closeDone chan struct{}
@@ -126,55 +122,43 @@ func New(name string, mods ...Modifier) (*Logger, error) {
 		MaxAge:     options.maxAge,
 		Compress:   options.compress,
 	}
-	encoderConfig := zap.NewDevelopmentEncoderConfig()
-	encoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	encoder := zapcore.NewConsoleEncoder(encoderConfig)
+	var handler slog.Handler = slog.NewTextHandler(writer, &slog.HandlerOptions{Level: options.minimum})
+	if name != "" {
+		handler = handler.WithAttrs([]slog.Attr{slog.String("logger", name)})
+	}
 	return &Logger{
-		name:        name,
-		minimum:     options.minimum,
-		core:        zapcore.NewCore(encoder, zapcore.AddSync(writer), zapcore.DebugLevel),
-		errorOutput: zapcore.Lock(os.Stderr),
-		writer:      writer,
-		closeDone:   make(chan struct{}),
+		minimum:   options.minimum,
+		handler:   handler,
+		writer:    writer,
+		closeDone: make(chan struct{}),
 	}, nil
 }
 
 func (l *Logger) Debugf(format string, args ...interface{}) {
-	l.log(logger.DebugPriority, format, args...)
+	logger.Logf(l, logger.DebugPriority, format, args...)
 }
 
 func (l *Logger) Infof(format string, args ...interface{}) {
-	l.log(logger.InfoPriority, format, args...)
+	logger.Logf(l, logger.InfoPriority, format, args...)
 }
 
 func (l *Logger) Warnf(format string, args ...interface{}) {
-	l.log(logger.WarnPriority, format, args...)
+	logger.Logf(l, logger.WarnPriority, format, args...)
 }
 
 func (l *Logger) Errorf(format string, args ...interface{}) {
-	l.log(logger.ErrorPriority, format, args...)
+	logger.Logf(l, logger.ErrorPriority, format, args...)
 }
 
-func (l *Logger) log(priority logger.Priority, format string, args ...interface{}) {
-	if priority >= l.minimum {
-		l.LogEvent(newEvent(priority, format, args...))
-	}
+func (l *Logger) Enabled(ctx context.Context, level slog.Level) bool {
+	return level >= l.minimum && l.handler.Enabled(ctx, level)
 }
 
-func (l *Logger) LogEvent(event logger.Event) {
-	if event.Priority < l.minimum {
-		return
+func (l *Logger) Handle(ctx context.Context, record slog.Record) error {
+	if !l.Enabled(ctx, record.Level) {
+		return nil
 	}
-	entry := zapcore.Entry{
-		Level:      priorityLevel(event.Priority),
-		Time:       event.Time,
-		LoggerName: l.name,
-		Message:    event.Message,
-	}
-	if checked := l.core.Check(entry, nil); checked != nil {
-		checked.ErrorOutput = l.errorOutput
-		checked.Write()
-	}
+	return l.handler.Handle(ctx, record)
 }
 
 func (l *Logger) SetOutput(io.Writer) {}
@@ -191,26 +175,5 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 		return l.closeErr
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-}
-
-func priorityLevel(priority logger.Priority) zapcore.Level {
-	switch priority {
-	case logger.DebugPriority:
-		return zapcore.DebugLevel
-	case logger.WarnPriority:
-		return zapcore.WarnLevel
-	case logger.ErrorPriority:
-		return zapcore.ErrorLevel
-	default:
-		return zapcore.InfoLevel
-	}
-}
-
-func newEvent(priority logger.Priority, format string, args ...interface{}) logger.Event {
-	return logger.Event{
-		Time:     time.Now(),
-		Priority: priority,
-		Message:  fmt.Sprintf(format, args...),
 	}
 }

@@ -2,29 +2,10 @@ package logger
 
 import (
 	"context"
-	"fmt"
 	"io"
+	"log/slog"
 	"sync"
-	"time"
 )
-
-// Represents a logging priority.
-// Logging priorities map to the Debugf, Infof, Warnf, and Errorf printers.
-type Priority int
-
-const (
-	DebugPriority Priority = iota
-	InfoPriority
-	WarnPriority
-	ErrorPriority
-)
-
-// Event represents something that was logged.
-type Event struct {
-	Time     time.Time
-	Priority Priority
-	Message  string
-}
 
 // Proxy is a simple logger that as long as it is passed by pointer, allows to change
 // the underlying logger implementation.
@@ -54,23 +35,26 @@ func (p *Proxy) Shutdown(ctx context.Context) error {
 // accumulated messages.
 type Accumulator struct {
 	lock  sync.Mutex
-	event []Event
+	event []ContextRecord
 }
 
 func (dl *Accumulator) Forward(log Logger) {
-	dl.ForwardWithPrinter(log, func(event *Event, destination Logger) {
-		destination.LogEvent(*event)
+	dl.ForwardWithPrinter(log, func(record *ContextRecord, destination Logger) {
+		if destination.Enabled(record.Context, record.Level) {
+			reportError(destination.Handle(record.Context, record.Record))
+		}
 	})
 }
 
-func (dl *Accumulator) ForwardWithPrinter(log Logger, printer func(*Event, Logger)) {
+func (dl *Accumulator) ForwardWithPrinter(log Logger, printer func(*ContextRecord, Logger)) {
 	events := dl.Retrieve()
-	for _, ev := range events {
-		printer(&ev, log)
+	for index := range events {
+		printer(&events[index], log)
 	}
 }
 
-func (dl *Accumulator) Retrieve() []Event {
+// Retrieve atomically drains and returns the accumulated records.
+func (dl *Accumulator) Retrieve() []ContextRecord {
 	dl.lock.Lock()
 	defer dl.lock.Unlock()
 	events := dl.event
@@ -79,17 +63,22 @@ func (dl *Accumulator) Retrieve() []Event {
 }
 
 func (dl *Accumulator) Add(prio Priority, format string, args ...interface{}) {
-	dl.LogEvent(Event{
-		Priority: prio,
-		Message:  fmt.Sprintf(format, args...),
-		Time:     time.Now(),
-	})
+	Logf(dl, prio, format, args...)
 }
 
-func (dl *Accumulator) LogEvent(event Event) {
+func (dl *Accumulator) Enabled(context.Context, slog.Level) bool { return true }
+
+func (dl *Accumulator) Handle(ctx context.Context, record slog.Record) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	dl.lock.Lock()
 	defer dl.lock.Unlock()
-	dl.event = append(dl.event, event)
+	dl.event = append(dl.event, ContextRecord{
+		Context: ctx,
+		Record:  record.Clone(),
+	})
+	return nil
 }
 func (dl *Accumulator) Debugf(format string, args ...interface{}) {
 	dl.Add(DebugPriority, format, args...)

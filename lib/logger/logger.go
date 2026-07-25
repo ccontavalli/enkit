@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log"
+	"log/slog"
 	"strings"
 )
 
@@ -28,7 +29,8 @@ type Logger interface {
 	// Use for messages that are either not actionable, or require no action by the operator.
 	Infof(format string, args ...interface{})
 
-	LogEvent(Event)
+	Enabled(context.Context, slog.Level) bool
+	Handle(context.Context, slog.Record) error
 	SetOutput(writer io.Writer)
 
 	// Callers must stop log-producing goroutines before calling Shutdown and must
@@ -92,20 +94,54 @@ func (dl DefaultLogger) SetOutput(output io.Writer) {
 	}
 }
 
-// LogEvent preserves event priority and message. Printer cannot supply an
-// event timestamp, so event.Time is intentionally lost and any timestamp added
-// by the downstream logger reflects output time.
-func (dl DefaultLogger) LogEvent(event Event) {
-	switch event.Priority {
-	case InfoPriority:
-		dl.Infof("%s", event.Message)
-	case WarnPriority:
-		dl.Warnf("%s", event.Message)
-	case DebugPriority:
-		dl.Debugf("%s", event.Message)
-	case ErrorPriority:
-		dl.Errorf("%s", event.Message)
+func (dl DefaultLogger) Enabled(context.Context, slog.Level) bool { return true }
+
+// ResolveAttr recursively resolves slog.LogValuer values and removes empty
+// attributes from groups. Sinks that do not use slog.Handler should call it
+// before formatting attributes so lazy values, including redacted values, are
+// rendered correctly.
+func ResolveAttr(attr slog.Attr) slog.Attr {
+	if attr.Equal(slog.Attr{}) {
+		return attr
 	}
+	attr.Value = attr.Value.Resolve()
+	if attr.Value.Kind() != slog.KindGroup {
+		return attr
+	}
+	children := attr.Value.Group()
+	resolved := make([]slog.Attr, 0, len(children))
+	for _, child := range children {
+		if child.Equal(slog.Attr{}) {
+			continue
+		}
+		resolved = append(resolved, ResolveAttr(child))
+	}
+	attr.Value = slog.GroupValue(resolved...)
+	return attr
+}
+
+// Handle preserves record level, message, and attributes. Printer cannot
+// supply a record timestamp, so record.Time is intentionally lost and any
+// timestamp added by the downstream logger reflects output time.
+func (dl DefaultLogger) Handle(_ context.Context, record slog.Record) error {
+	message := record.Message
+	record.Attrs(func(attr slog.Attr) bool {
+		if !attr.Equal(slog.Attr{}) {
+			message += " " + ResolveAttr(attr).String()
+		}
+		return true
+	})
+	switch {
+	case record.Level <= DebugPriority:
+		dl.Debugf("%s", message)
+	case record.Level < WarnPriority:
+		dl.Infof("%s", message)
+	case record.Level < ErrorPriority:
+		dl.Warnf("%s", message)
+	default:
+		dl.Errorf("%s", message)
+	}
+	return nil
 }
 
 func (dl DefaultLogger) Shutdown(context.Context) error {
@@ -138,8 +174,8 @@ func (dl NilLogger) Warnf(format string, args ...interface{}) {
 }
 func (dl NilLogger) SetOutput(output io.Writer) {
 }
-func (dl NilLogger) LogEvent(Event) {
-}
+func (dl NilLogger) Enabled(context.Context, slog.Level) bool  { return false }
+func (dl NilLogger) Handle(context.Context, slog.Record) error { return nil }
 func (dl NilLogger) Shutdown(context.Context) error {
 	return nil
 }

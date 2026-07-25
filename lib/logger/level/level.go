@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 
 	"github.com/ccontavalli/enkit/lib/logger"
@@ -38,7 +39,7 @@ func IncreaseVerbosity(minimum logger.Priority, verbosity int) (logger.Priority,
 	if verbosity < 0 {
 		return 0, fmt.Errorf("verbosity cannot be negative")
 	}
-	adjusted := int(minimum) - verbosity
+	adjusted := int(minimum) - verbosity*int(slog.LevelInfo-slog.LevelDebug)
 	if adjusted < int(logger.DebugPriority) {
 		adjusted = int(logger.DebugPriority)
 	}
@@ -65,33 +66,30 @@ func New(inner logger.Logger, minimum logger.Priority) *Logger {
 }
 
 func (l *Logger) Debugf(format string, args ...interface{}) {
-	if l.enabled(logger.DebugPriority) {
-		l.inner.Debugf(format, args...)
-	}
+	logger.Logf(l, logger.DebugPriority, format, args...)
 }
 
 func (l *Logger) Infof(format string, args ...interface{}) {
-	if l.enabled(logger.InfoPriority) {
-		l.inner.Infof(format, args...)
-	}
+	logger.Logf(l, logger.InfoPriority, format, args...)
 }
 
 func (l *Logger) Warnf(format string, args ...interface{}) {
-	if l.enabled(logger.WarnPriority) {
-		l.inner.Warnf(format, args...)
-	}
+	logger.Logf(l, logger.WarnPriority, format, args...)
 }
 
 func (l *Logger) Errorf(format string, args ...interface{}) {
-	if l.enabled(logger.ErrorPriority) {
-		l.inner.Errorf(format, args...)
-	}
+	logger.Logf(l, logger.ErrorPriority, format, args...)
 }
 
-func (l *Logger) LogEvent(event logger.Event) {
-	if l.enabled(event.Priority) {
-		l.inner.LogEvent(event)
+func (l *Logger) Enabled(ctx context.Context, priority slog.Level) bool {
+	return l.enabled(priority) && l.inner.Enabled(ctx, priority)
+}
+
+func (l *Logger) Handle(ctx context.Context, record slog.Record) error {
+	if l.Enabled(ctx, record.Level) {
+		return l.inner.Handle(ctx, record)
 	}
+	return nil
 }
 
 func (l *Logger) SetOutput(writer io.Writer) {
@@ -102,6 +100,6 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 	return l.inner.Shutdown(ctx)
 }
 
-func (l *Logger) enabled(priority logger.Priority) bool {
+func (l *Logger) enabled(priority slog.Level) bool {
 	return priority >= l.minimum
 }

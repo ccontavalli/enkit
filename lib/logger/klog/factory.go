@@ -2,10 +2,9 @@ package klog
 
 import (
 	"context"
-	"fmt"
 	"io"
+	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/logger"
@@ -31,36 +30,30 @@ type Logger struct {
 }
 
 func (l *Logger) Debugf(format string, args ...interface{}) {
-	l.log(logger.DebugPriority, format, args...)
+	logger.Logf(l, logger.DebugPriority, format, args...)
 }
 
 func (l *Logger) Infof(format string, args ...interface{}) {
-	l.log(logger.InfoPriority, format, args...)
+	logger.Logf(l, logger.InfoPriority, format, args...)
 }
 
 func (l *Logger) Warnf(format string, args ...interface{}) {
-	l.log(logger.WarnPriority, format, args...)
+	logger.Logf(l, logger.WarnPriority, format, args...)
 }
 
 func (l *Logger) Errorf(format string, args ...interface{}) {
-	l.log(logger.ErrorPriority, format, args...)
+	logger.Logf(l, logger.ErrorPriority, format, args...)
 }
 
-func (l *Logger) log(priority logger.Priority, format string, args ...interface{}) {
-	if !l.enabled(priority) {
-		return
+func (l *Logger) Enabled(ctx context.Context, priority slog.Level) bool {
+	return priority >= l.minimum && l.target.Enabled(ctx, priority)
+}
+
+func (l *Logger) Handle(ctx context.Context, record slog.Record) error {
+	if l.Enabled(ctx, record.Level) {
+		return l.target.Handle(ctx, record)
 	}
-	l.LogEvent(newEvent(priority, format, args...))
-}
-
-func (l *Logger) LogEvent(event logger.Event) {
-	if l.enabled(event.Priority) {
-		l.target.LogEvent(event)
-	}
-}
-
-func (l *Logger) enabled(priority logger.Priority) bool {
-	return priority >= l.minimum
+	return nil
 }
 
 func (l *Logger) SetOutput(writer io.Writer) {
@@ -314,12 +307,4 @@ func New(name string, mods ...Modifier) (*Logger, error) {
 		target:  logtee.New(destinations...),
 		minimum: minimum,
 	}, nil
-}
-
-func newEvent(priority logger.Priority, format string, args ...interface{}) logger.Event {
-	return logger.Event{
-		Time:     time.Now(),
-		Priority: priority,
-		Message:  fmt.Sprintf(format, args...),
-	}
 }

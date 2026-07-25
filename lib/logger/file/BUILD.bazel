@@ -13,8 +13,6 @@ go_library(
         "//lib/logger",
         "//lib/logger/level",
         "@in_gopkg_natefinch_lumberjack_v2//:lumberjack_v2",
-        "@org_uber_go_zap//:zap",
-        "@org_uber_go_zap//zapcore",
     ],
 )
 
@@ -24,6 +22,7 @@ go_test(
     embed = [":file"],
     deps = [
         "//lib/kflags",
+        "//lib/logger",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

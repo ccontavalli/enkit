@@ -11,6 +11,7 @@ go_library(
     deps = [
         "//lib/kflags",
         "//lib/logger",
+        "//lib/multierror",
     ],
 )
 
@@ -21,6 +22,7 @@ go_test(
     deps = [
         "//lib/kflags",
         "//lib/logger",
+        "//lib/multierror",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

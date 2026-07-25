@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ccontavalli/enkit/lib/logger"
+	"github.com/ccontavalli/enkit/lib/multierror"
 )
 
 type options struct {
@@ -49,7 +51,7 @@ func WithDropReportInterval(interval time.Duration) Modifier {
 // reports their count. Logging after shutdown begins is invalid.
 type Logger struct {
 	inner              logger.Logger
-	queue              chan logger.Event
+	queue              chan logger.ContextRecord
 	done               chan struct{}
 	dropReportInterval time.Duration
 
@@ -77,7 +79,7 @@ func New(inner logger.Logger, mods ...Modifier) (*Logger, error) {
 	}
 	log := &Logger{
 		inner:              inner,
-		queue:              make(chan logger.Event, options.queueSize),
+		queue:              make(chan logger.ContextRecord, options.queueSize),
 		done:               make(chan struct{}),
 		dropReportInterval: options.dropReportInterval,
 	}
@@ -86,27 +88,38 @@ func New(inner logger.Logger, mods ...Modifier) (*Logger, error) {
 }
 
 func (l *Logger) Debugf(format string, args ...interface{}) {
-	l.LogEvent(newEvent(logger.DebugPriority, format, args...))
+	logger.Logf(l, logger.DebugPriority, format, args...)
 }
 
 func (l *Logger) Infof(format string, args ...interface{}) {
-	l.LogEvent(newEvent(logger.InfoPriority, format, args...))
+	logger.Logf(l, logger.InfoPriority, format, args...)
 }
 
 func (l *Logger) Warnf(format string, args ...interface{}) {
-	l.LogEvent(newEvent(logger.WarnPriority, format, args...))
+	logger.Logf(l, logger.WarnPriority, format, args...)
 }
 
 func (l *Logger) Errorf(format string, args ...interface{}) {
-	l.LogEvent(newEvent(logger.ErrorPriority, format, args...))
+	logger.Logf(l, logger.ErrorPriority, format, args...)
 }
 
-func (l *Logger) LogEvent(event logger.Event) {
+func (l *Logger) Enabled(ctx context.Context, level slog.Level) bool {
+	return l.inner.Enabled(ctx, level)
+}
+
+func (l *Logger) Handle(ctx context.Context, record slog.Record) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !l.Enabled(ctx, record.Level) {
+		return nil
+	}
 	select {
-	case l.queue <- event:
+	case l.queue <- logger.ContextRecord{Context: ctx, Record: record.Clone()}:
 	default:
 		l.dropped.Add(1)
 	}
+	return nil
 }
 
 // SetOutput is a synchronous configuration operation. Logging calls remain
@@ -134,14 +147,16 @@ func (l *Logger) Shutdown(ctx context.Context) error {
 }
 
 func (l *Logger) run() {
+	failures := multierror.NewBounded()
 	defer func() {
-		l.shutdownErr = l.inner.Shutdown(context.Background())
+		failures.Add(l.inner.Shutdown(context.Background()))
+		l.shutdownErr = failures.ErrorOrNil()
 		close(l.done)
 	}()
 	reported := uint64(0)
 	lastReport := time.Time{}
-	for event := range l.queue {
-		l.inner.LogEvent(event)
+	for queued := range l.queue {
+		failures.Add(l.inner.Handle(queued.Context, queued.Record))
 		reported, lastReport = l.deliverDropped(reported, lastReport)
 	}
 	l.deliverDropped(reported, lastReport)
@@ -152,14 +167,6 @@ func (l *Logger) deliverDropped(reported uint64, lastReport time.Time) (uint64, 
 	if current == reported || (!lastReport.IsZero() && time.Since(lastReport) < l.dropReportInterval) {
 		return reported, lastReport
 	}
-	l.inner.Warnf("async logger dropped %d messages because its queue was full", current-reported)
+	logger.Logf(l.inner, logger.WarnPriority, "async logger dropped %d messages because its queue was full", current-reported)
 	return current, time.Now()
-}
-
-func newEvent(priority logger.Priority, format string, args ...interface{}) logger.Event {
-	return logger.Event{
-		Time:     time.Now(),
-		Priority: priority,
-		Message:  fmt.Sprintf(format, args...),
-	}
 }

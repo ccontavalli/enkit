@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 
 	"github.com/ccontavalli/enkit/lib/logger"
 )
@@ -31,23 +32,38 @@ func New(loggers ...logger.Logger) logger.Logger {
 }
 
 func (l *Logger) Debugf(format string, args ...interface{}) {
-	l.forward(func(log logger.Logger) { log.Debugf(format, args...) })
+	logger.Logf(l, logger.DebugPriority, format, args...)
 }
 
 func (l *Logger) Infof(format string, args ...interface{}) {
-	l.forward(func(log logger.Logger) { log.Infof(format, args...) })
+	logger.Logf(l, logger.InfoPriority, format, args...)
 }
 
 func (l *Logger) Warnf(format string, args ...interface{}) {
-	l.forward(func(log logger.Logger) { log.Warnf(format, args...) })
+	logger.Logf(l, logger.WarnPriority, format, args...)
 }
 
 func (l *Logger) Errorf(format string, args ...interface{}) {
-	l.forward(func(log logger.Logger) { log.Errorf(format, args...) })
+	logger.Logf(l, logger.ErrorPriority, format, args...)
 }
 
-func (l *Logger) LogEvent(event logger.Event) {
-	l.forward(func(log logger.Logger) { log.LogEvent(event) })
+func (l *Logger) Enabled(ctx context.Context, level slog.Level) bool {
+	for _, log := range l.loggers {
+		if log.Enabled(ctx, level) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *Logger) Handle(ctx context.Context, record slog.Record) error {
+	var err error
+	for _, log := range l.loggers {
+		if log.Enabled(ctx, record.Level) {
+			err = errors.Join(err, log.Handle(ctx, record.Clone()))
+		}
+	}
+	return err
 }
 
 func (l *Logger) SetOutput(writer io.Writer) {

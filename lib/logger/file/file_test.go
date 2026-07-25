@@ -3,12 +3,15 @@ package file
 import (
 	"context"
 	"flag"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
+	enkitlogger "github.com/ccontavalli/enkit/lib/logger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,6 +21,7 @@ func TestLoggerWritesPlainText(t *testing.T) {
 	log, err := New("test-app", WithPath(path))
 	require.NoError(t, err)
 	log.Infof("plain 100%% message")
+	enkitlogger.ToStructured(log).Info(nil, "structured message", "request", 42)
 	require.NoError(t, log.Shutdown(context.Background()))
 
 	content, err := os.ReadFile(path)
@@ -26,6 +30,7 @@ func TestLoggerWritesPlainText(t *testing.T) {
 	assert.Contains(t, text, "INFO")
 	assert.Contains(t, text, "test-app")
 	assert.Contains(t, text, "plain 100% message")
+	assert.Contains(t, text, "request=42")
 	assert.False(t, strings.HasPrefix(strings.TrimSpace(text), "{"), "file log is JSON: %q", text)
 }
 
@@ -88,4 +93,21 @@ func TestFromFlagsAppliesLevel(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(content), "hidden")
 	assert.Contains(t, string(content), "visible")
+}
+
+func TestLoggerHonorsMinimumBelowDebug(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "app.log")
+	minimum := slog.LevelDebug - 4
+	log, err := New("test", WithPath(path), WithMinimum(minimum))
+	require.NoError(t, err)
+	ctx := context.Background()
+	assert.True(t, log.Enabled(ctx, minimum))
+
+	record := slog.NewRecord(time.Now(), minimum, "below debug", 0)
+	require.NoError(t, log.Handle(ctx, record))
+	require.NoError(t, log.Shutdown(ctx))
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "below debug")
 }
