@@ -1271,6 +1271,23 @@ func TestTokenEncoderDeterministic(t *testing.T) {
 	assert.Equal(t, encoded1, encoded2)
 }
 
+func TestTokenEncoderExplicitAESSIVGeneratedKeyOrdering(t *testing.T) {
+	enc, err := BuildTokenEncoder(
+		rand.New(rand.NewSource(5)),
+		WithEncoderSetters(
+			token.WithAlgorithm(token.AESSIV),
+			token.WithGeneratedSymmetricKey(0),
+		),
+	)
+	require.NoError(t, err)
+
+	encoded1, err := enc.Encode([]byte("payload"))
+	require.NoError(t, err)
+	encoded2, err := enc.Encode([]byte("payload"))
+	require.NoError(t, err)
+	assert.Equal(t, encoded1, encoded2)
+}
+
 func doRequest(method string, u *url.URL, body string, headers ...http.Header) error {
 	var mods []krequest.Modifier
 	for _, header := range headers {
