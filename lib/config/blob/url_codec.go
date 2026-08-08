@@ -44,8 +44,8 @@ import (
 //  5. Deterministic encryption (stable output):
 //     rng := rand.New(rand.NewSource(seed))
 //     enc, err := NewSymmetricTokenEncoder(rng, WithEncoderSetters(
-//         token.WithDeterministicEncryption(),
-//         token.WithGeneratedSymmetricKey(0),
+//     token.WithDeterministicEncryption(),
+//     token.WithGeneratedSymmetricKey(0),
 //     ))
 //     codec, err := NewTokenCodec(WithTokenEncoder(enc))
 //
@@ -393,7 +393,9 @@ func WithTokenRand(rng *rand.Rand) TokenCodecOption {
 	}
 }
 
-// WithTokenSetters provides symmetric setters used to build token encoders.
+// WithTokenSetters provides ordered symmetric setters used to build token
+// encoders. When selecting a non-default algorithm without an explicit key,
+// follow the algorithm setter with token.WithGeneratedSymmetricKey(0).
 func WithTokenSetters(setters ...token.SymmetricSetter) TokenCodecOption {
 	return func(o *tokenCodecOptions) {
 		o.setters = append(o.setters, setters...)
@@ -526,7 +528,10 @@ func WithEncoderValidity(validity time.Duration) TokenEncoderOption {
 	}
 }
 
-// WithEncoderSetters provides symmetric setters used to build token encoders.
+// WithEncoderSetters provides ordered symmetric setters used to build token
+// encoders. BuildTokenEncoder installs its default generated key before these
+// setters, so an algorithm setter that changes the required key size must be
+// followed by token.WithGeneratedSymmetricKey(0) or an explicit key setter.
 func WithEncoderSetters(setters ...token.SymmetricSetter) TokenEncoderOption {
 	return func(o *tokenEncoderOptions) {
 		o.setters = append(o.setters, setters...)
@@ -556,6 +561,11 @@ func NewSymmetricTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token
 }
 
 // BuildTokenEncoder constructs the default token encoder.
+//
+// By default it generates an AES-GCM key before applying custom symmetric
+// setters. To select an algorithm with a different key size, order its setter
+// before token.WithGeneratedSymmetricKey(0), or provide a compatible explicit
+// key after selecting the algorithm.
 func BuildTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token.BinaryEncoder, error) {
 	opts := tokenEncoderOptions{}
 	TokenEncoderOptions(mods).Apply(&opts)
