@@ -19,7 +19,7 @@ import (
 //
 // To pass Flags to one of the constructurs, use `WithFlags`.
 type Flags struct {
-	*oauth.Flags
+	oauth.Flags
 	Google *ogoogle.Flags
 
 	// The name of the provider to use: google or github.
@@ -33,7 +33,7 @@ type Flags struct {
 
 func DefaultFlags() *Flags {
 	return &Flags{
-		Flags:    oauth.DefaultFlags(),
+		Flags:    *oauth.DefaultFlags(),
 		Google:   ogoogle.DefaultFlags(),
 		Provider: "google",
 
@@ -59,7 +59,7 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 
 func WithFlags(fl *Flags) oauth.Modifier {
 	return func(o *oauth.Options) error {
-		if err := oauth.WithFlags(fl.Flags)(o); err != nil {
+		if err := oauth.WithFlags(&fl.Flags)(o); err != nil {
 			return err
 		}
 
@@ -75,7 +75,7 @@ func WithFlags(fl *Flags) oauth.Modifier {
 		case "github":
 			err = ogithub.Defaults()(o)
 		default:
-			return fmt.Errorf("unknown provider: %s specified with --provider. Valid: google, github")
+			return fmt.Errorf("unknown provider: %s specified with --provider. Valid: google, github", fl.Provider)
 		}
 
 		if err != nil {

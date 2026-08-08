@@ -44,6 +44,13 @@
 // [Authenticator.SetAuthCookie]. [IAuthenticator.PerformAuth] is the convenience
 // operation that extracts terminal credentials and issues the cookie.
 //
+// OAuth state cookies are internal to [Authenticator]. They are host-only,
+// scoped to the configured callback path, and expire with the authentication
+// attempt. Cookie modifiers passed to PerformAuth apply only to the final
+// credential cookie. The browser-visible login URL and configured callback URL
+// must therefore share a hostname. The library deliberately does not compare
+// the callback host with request Host headers, which reverse proxies may rewrite.
+//
 // # Alternative authenticators and MultiOauth
 //
 // Configuring several independent authenticators gives a user alternative login

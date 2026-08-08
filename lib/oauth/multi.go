@@ -23,10 +23,9 @@ import (
 // The OptAuth name is historical: the identities are supplementary to the final
 // credentials, but each configured authentication step is performed.
 type MultiOauth struct {
-	RequiredAuth   *Authenticator
-	OptAuth        []*Authenticator
-	Enc            []*token.TypeEncoder
-	LoginModifiers []LoginModifier
+	RequiredAuth *Authenticator
+	OptAuth      []*Authenticator
+	Enc          []*token.TypeEncoder
 }
 
 // MultiOAuthState is the encrypted state carried between authenticators in a
@@ -106,7 +105,12 @@ func (mo *MultiOauth) ExtractAuth(w http.ResponseWriter, r *http.Request) (AuthD
 	flowState.OptIdentities = append(flowState.OptIdentities, data.Creds.Identity)
 	flowState.CurrentFlow += 1
 	data.State = flowState
-	if err := mo.PerformLogin(w, r, append(mo.LoginModifiers, WithState(data.State))...); err != nil {
+	if err := mo.PerformLogin(
+		w,
+		r,
+		WithTarget(data.Target),
+		WithState(data.State),
+	); err != nil {
 		http.Error(w, "oauth failed, no idea why, ask someone to look at the logs", http.StatusUnauthorized)
 		log.Printf("ERROR - could not perform login - %s", err)
 		return AuthData{}, err
@@ -127,10 +131,9 @@ func (mo *MultiOauth) PerformAuth(w http.ResponseWriter, r *http.Request, mods .
 }
 
 // PerformLogin starts or continues the MultiOauth flow at its current
-// authenticator. Target, application state, and login modifiers are propagated
-// through every step.
+// authenticator. Target and application state are propagated through every
+// step; each authenticator manages its own state cookie.
 func (mo *MultiOauth) PerformLogin(w http.ResponseWriter, r *http.Request, lm ...LoginModifier) error {
-	mo.LoginModifiers = lm
 	options := LoginModifiers(lm).Apply(&LoginOptions{})
 
 	// If the passed in state does not match what we want, pack in the previous state to unpack later.

@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/khttp/kcookie"
 	"github.com/ccontavalli/enkit/lib/logger"
@@ -23,7 +27,53 @@ type Authenticator struct {
 
 	conf *oauth2.Config
 
-	verifiers []Verifier
+	verifiers   []Verifier
+	callbackURL *url.URL
+	authTime    time.Duration
+}
+
+// writeStateCookie emits a state cookie with the library's fixed scope and
+// security attributes. Issuance and expiration both use this method so the
+// browser selects the same cookie when it is later removed. Leaving Domain
+// unset makes the cookie host-only; Path limits it to the configured callback.
+func (a *Authenticator) writeStateCookie(
+	w http.ResponseWriter,
+	cookie http.Cookie,
+) {
+	path := a.callbackURL.Path
+	if path == "" || !strings.HasPrefix(path, "/") {
+		path = "/"
+	}
+	cookie.Name = authEncoder(a.baseCookie)
+	cookie.Path = path
+	cookie.Secure = strings.EqualFold(a.callbackURL.Scheme, "https")
+	cookie.HttpOnly = true
+	cookie.SameSite = http.SameSiteLaxMode
+	http.SetCookie(w, &cookie)
+}
+
+// issueStateCookie stores the encrypted per-login secret in the browser. The
+// OAuth state parameter carries the same secret inside its authenticated
+// LoginState value. ExtractAuth compares the two copies, binding the provider
+// callback to the browser that initiated the login and preventing login CSRF.
+// This short-lived state cookie is distinct from the credential cookie issued
+// after authentication succeeds.
+func (a *Authenticator) issueStateCookie(w http.ResponseWriter, encodedSecret []byte) {
+	maxAge := int(math.Ceil(a.authTime.Seconds()))
+	a.writeStateCookie(w, http.Cookie{
+		Value:   string(encodedSecret),
+		Expires: time.Now().Add(a.authTime).UTC(),
+		MaxAge:  maxAge,
+	})
+}
+
+// expireStateCookie removes the browser-binding cookie after its secret has
+// matched the callback state.
+func (a *Authenticator) expireStateCookie(w http.ResponseWriter) {
+	a.writeStateCookie(w, http.Cookie{
+		Expires: time.Unix(0, 0).UTC(),
+		MaxAge:  -1,
+	})
 }
 
 // LoginURL computes the URL the user is redirected to to perform login.
@@ -57,6 +107,9 @@ func (a *Authenticator) LoginURL(target string, state interface{}) (string, []by
 }
 
 // PerformLogin writes the response to the request to actually perform the login.
+// The browser-visible login and callback URLs must share a hostname so that the
+// host-only state cookie set here is sent to the callback. This cannot be
+// validated from r.Host because reverse proxies may rewrite it.
 func (a *Authenticator) PerformLogin(w http.ResponseWriter, r *http.Request, lm ...LoginModifier) error {
 	options := LoginModifiers(lm).Apply(&LoginOptions{})
 	url, secret, err := a.LoginURL(options.Target, options.State)
@@ -69,11 +122,7 @@ func (a *Authenticator) PerformLogin(w http.ResponseWriter, r *http.Request, lm 
 		return err
 	}
 
-	http.SetCookie(w, options.CookieOptions.Apply(&http.Cookie{
-		Name:     authEncoder(a.baseCookie),
-		Value:    string(authcookie),
-		HttpOnly: true,
-	}))
+	a.issueStateCookie(w, authcookie)
 
 	http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 	return nil
@@ -105,10 +154,7 @@ func (a *Authenticator) ExtractAuth(w http.ResponseWriter, r *http.Request) (Aut
 		return AuthData{}, fmt.Errorf("Secret did not match")
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:   authEncoder(a.baseCookie),
-		MaxAge: -1,
-	})
+	a.expireStateCookie(w)
 	code := query.Get("code")
 	tok, err := a.conf.Exchange(oauth2.NoContext, code)
 	if err != nil {

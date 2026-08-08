@@ -19,19 +19,19 @@ import (
 
 type ExtractorFlags struct {
 	// Version of the cookie format.
-	Version int
+	Version int `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 
 	// Prefix to be prepended to the name of the cookie used.
-	BaseCookie string
+	BaseCookie string `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 
-	SymmetricKey      []byte
-	TokenVerifyingKey []byte
+	SymmetricKey      []byte `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
+	TokenVerifyingKey []byte `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 
 	// When generating credentials, how long should the token be valid for?
-	LoginTime time.Duration
+	LoginTime time.Duration `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 	// When checking credentials, tokens older than MaxLoginTime will be
 	// rejected no matter what.
-	MaxLoginTime time.Duration
+	MaxLoginTime time.Duration `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 }
 
 func (f *ExtractorFlags) Register(set kflags.FlagSet, prefix string) *ExtractorFlags {
@@ -62,10 +62,10 @@ func DefaultExtractorFlags() *ExtractorFlags {
 }
 
 type SigningExtractorFlags struct {
-	*ExtractorFlags
+	ExtractorFlags
 
 	// Keys used to generate signed tokens.
-	TokenSigningKey []byte
+	TokenSigningKey []byte `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 }
 
 func (f *SigningExtractorFlags) Register(set kflags.FlagSet, prefix string) *SigningExtractorFlags {
@@ -79,18 +79,18 @@ func (f *SigningExtractorFlags) Register(set kflags.FlagSet, prefix string) *Sig
 
 func DefaultSigningExtractorFlags() *SigningExtractorFlags {
 	return &SigningExtractorFlags{
-		ExtractorFlags: DefaultExtractorFlags(),
+		ExtractorFlags: *DefaultExtractorFlags(),
 	}
 }
 
 type RedirectorFlags struct {
-	*ExtractorFlags
-	AuthURL string
+	ExtractorFlags
+	AuthURL string `json:",omitempty" yaml:",omitempty" toml:",omitempty"`
 }
 
 func DefaultRedirectorFlags() *RedirectorFlags {
 	return &RedirectorFlags{
-		ExtractorFlags: DefaultExtractorFlags(),
+		ExtractorFlags: *DefaultExtractorFlags(),
 	}
 }
 
@@ -108,7 +108,7 @@ func (rf *RedirectorFlags) Register(set kflags.FlagSet, prefix string) *Redirect
 //
 // To pass Flags to one of the constructurs, use `WithFlags`.
 type Flags struct {
-	*SigningExtractorFlags
+	SigningExtractorFlags
 
 	// The URL at the end of the oauth authentication process.
 	TargetURL string
@@ -133,7 +133,7 @@ type Flags struct {
 func DefaultFlags() *Flags {
 	o := DefaultOptions(nil)
 	return &Flags{
-		SigningExtractorFlags: DefaultSigningExtractorFlags(),
+		SigningExtractorFlags: *DefaultSigningExtractorFlags(),
 		AuthTime:              o.authTime,
 	}
 }
@@ -333,9 +333,15 @@ func WithRedirectorFlags(fl *RedirectorFlags) Modifier {
 		if err != nil || u.Host == "" {
 			return kflags.NewUsageErrorf("invalid url %s supplied with --auth-url: %w", fl.AuthURL, err)
 		}
+		if u.Scheme != "http" && u.Scheme != "https" {
+			return kflags.NewUsageErrorf(
+				"invalid url %s supplied with --auth-url: scheme must be http or https",
+				fl.AuthURL,
+			)
+		}
 
 		WithAuthURL(u)(o)
-		return WithExtractorFlags(fl.ExtractorFlags)(o)
+		return WithExtractorFlags(&fl.ExtractorFlags)(o)
 	}
 }
 
@@ -348,6 +354,12 @@ func WithRng(rng *rand.Rand) Modifier {
 
 func WithExtractorFlags(fl *ExtractorFlags) Modifier {
 	return func(o *Options) error {
+		if fl.LoginTime <= 0 {
+			return fmt.Errorf("--login-time must be greater than zero")
+		}
+		if fl.MaxLoginTime <= 0 {
+			return fmt.Errorf("--max-login-time must be greater than zero")
+		}
 		mods := []Modifier{WithCookiePrefix(fl.BaseCookie)}
 		if len(fl.TokenVerifyingKey) != 0 {
 			key, err := token.VerifyingKeyFromSlice(fl.TokenVerifyingKey)
@@ -368,24 +380,25 @@ func WithExtractorFlags(fl *ExtractorFlags) Modifier {
 
 func WithSigningExtractorFlags(fl *SigningExtractorFlags) Modifier {
 	return func(o *Options) error {
+		extractorFlags := fl.ExtractorFlags
 		mods := []Modifier{}
-		if len(fl.SymmetricKey) == 0 {
+		if len(extractorFlags.SymmetricKey) == 0 {
 			o.log.Infof("Extractor symmetric key not provided, generating a new one (use --token-encryption-key to supply it).")
 			key, err := token.GenerateSymmetricKey(o.rng, 0)
 			if err != nil {
 				return fmt.Errorf("failed to generate symmetric key: %w", err)
 			}
-			fl.SymmetricKey = key
+			extractorFlags.SymmetricKey = key
 		}
 
-		if len(fl.TokenSigningKey) != 0 && len(fl.TokenVerifyingKey) == 0 {
+		if len(fl.TokenSigningKey) != 0 && len(extractorFlags.TokenVerifyingKey) == 0 {
 			return fmt.Errorf("a token-verifying-key must be provided if a token-signing-key is")
 		}
-		if len(fl.TokenSigningKey) == 0 && len(fl.TokenVerifyingKey) != 0 {
+		if len(fl.TokenSigningKey) == 0 && len(extractorFlags.TokenVerifyingKey) != 0 {
 			// This is a valid use case, where the extractor can only verify tokens.
 		}
 
-		if len(fl.TokenSigningKey) == 0 && len(fl.TokenVerifyingKey) == 0 {
+		if len(fl.TokenSigningKey) == 0 && len(extractorFlags.TokenVerifyingKey) == 0 {
 			o.log.Infof("Extractor signing and verifying keys not provided, generating a new pair (use --token-signing-key and --token-verifying-key to supply them).")
 			verify, sign, err := token.GenerateSigningKey(o.rng)
 			if err != nil {
@@ -401,7 +414,7 @@ func WithSigningExtractorFlags(fl *SigningExtractorFlags) Modifier {
 				mods = append(mods, WithSigningOptions(token.UseSigningKey(key)))
 			}
 		}
-		mods = append(mods, WithExtractorFlags(fl.ExtractorFlags))
+		mods = append(mods, WithExtractorFlags(&extractorFlags))
 		return Modifiers(mods).Apply(o)
 	}
 }
@@ -415,6 +428,9 @@ func WithCookiePrefix(prefix string) Modifier {
 
 func WithFlags(fl *Flags) Modifier {
 	return func(o *Options) error {
+		if fl.AuthTime <= 0 {
+			return fmt.Errorf("--auth-time must be greater than zero")
+		}
 		var mods []Modifier
 		if len(fl.OAuthFile) == 0 {
 			if len(fl.OauthSecretJSON) == 0 && (fl.OauthSecretID == "" || fl.OauthSecretKey == "") {
@@ -431,30 +447,10 @@ func WithFlags(fl *Flags) Modifier {
 			mods = append(mods, WithSecretJSON(fl.OauthSecretJSON))
 		}
 
-		if len(fl.SymmetricKey) == 0 {
-			// 0 is the key length, causes the default length to be used.
-			o.log.Infof("Extractor symmetric key not provided, generating a new one (use --token-encryption-key to supply it).")
-			key, err := token.GenerateSymmetricKey(o.rng, 0)
-			if err != nil {
-				return fmt.Errorf("no key specified with --token-encryption-key, and generating one failed with - %w", err)
-			}
-			fl.SymmetricKey = key
-		}
-
-		if len(fl.TokenSigningKey) == 0 && len(fl.TokenVerifyingKey) == 0 {
-			o.log.Infof("Extractor signing and verifying keys not provided, generating a new pair (use --token-signing-key and --token-verifying-key to supply them).")
-			verify, sign, err := token.GenerateSigningKey(o.rng)
-			if err != nil {
-				return fmt.Errorf("no key specified with --token-signing-key and --token-verifying-key, and generating one failed with - %s", err)
-			}
-			fl.TokenSigningKey = (*sign.ToBytes())[:]
-			fl.TokenVerifyingKey = (*verify.ToBytes())[:]
-		}
-
 		mods = append(mods,
 			WithAuthTime(fl.AuthTime),
 			WithSecrets(fl.OauthSecretID, fl.OauthSecretKey),
-			WithSigningExtractorFlags(fl.SigningExtractorFlags),
+			WithSigningExtractorFlags(&fl.SigningExtractorFlags),
 			WithOAuthFile(fl.OAuthFile),
 		)
 		return Modifiers(mods).Apply(o)
@@ -542,6 +538,22 @@ func DefaultOptions(rng *rand.Rand) Options {
 }
 
 func (opt *Options) NewAuthenticator() (*Authenticator, error) {
+	if opt.authTime <= 0 {
+		return nil, fmt.Errorf("authentication lifetime must be greater than zero")
+	}
+	callbackURL, err := url.Parse(opt.conf.RedirectURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid target auth url %q: %w", opt.conf.RedirectURL, err)
+	}
+	if callbackURL.Host == "" {
+		return nil, fmt.Errorf("invalid target auth url %q: host is required", opt.conf.RedirectURL)
+	}
+	if callbackURL.Scheme != "http" && callbackURL.Scheme != "https" {
+		return nil, fmt.Errorf(
+			"invalid target auth url %q: scheme must be http or https",
+			opt.conf.RedirectURL,
+		)
+	}
 	extractor, err := opt.NewExtractor()
 	if err != nil {
 		return nil, err
@@ -562,9 +574,9 @@ func (opt *Options) NewAuthenticator() (*Authenticator, error) {
 		authEncoder: te,
 		verifiers:   opt.verifiers,
 		conf:        opt.conf,
-	}
-	if authenticator.conf.RedirectURL == "" {
-		return nil, fmt.Errorf("API used incorrectly - must supply a target auth url with WithTargetURL")
+
+		callbackURL: callbackURL,
+		authTime:    opt.authTime,
 	}
 	if authenticator.conf.ClientID == "" || authenticator.conf.ClientSecret == "" {
 		return nil, fmt.Errorf("API used incorrectly - must supply secrets with WithSecrets")

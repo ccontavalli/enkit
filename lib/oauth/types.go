@@ -73,19 +73,13 @@ type LoginState struct {
 }
 
 type LoginOptions struct {
-	CookieOptions kcookie.Modifiers
-	Target        string
-	State         interface{}
-	TemplateData  map[string]interface{}
+	Target       string
+	State        interface{}
+	TemplateData map[string]interface{}
 }
 
 type LoginModifier func(*LoginOptions)
 
-func WithCookieOptions(mod ...kcookie.Modifier) LoginModifier {
-	return func(lo *LoginOptions) {
-		lo.CookieOptions = append(lo.CookieOptions, mod...)
-	}
-}
 func WithTarget(target string) LoginModifier {
 	return func(lo *LoginOptions) {
 		lo.Target = target

@@ -103,8 +103,9 @@ func TestAuthenticator(t *testing.T) {
 			SymmetricKey:  key,
 		},
 		SigningExtractorFlags: oauth.SigningExtractorFlags{
-			ExtractorFlags: &oauth.ExtractorFlags{
+			ExtractorFlags: oauth.ExtractorFlags{
 				LoginTime:         24 * time.Hour,
+				MaxLoginTime:      365 * 24 * time.Hour,
 				SymmetricKey:      key,
 				TokenVerifyingKey: (*verify.ToBytes())[:],
 			},

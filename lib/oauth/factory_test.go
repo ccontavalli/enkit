@@ -1,13 +1,60 @@
 package oauth
 
 import (
+	"encoding/json"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/lib/token"
+	"github.com/pelletier/go-toml"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
+
+func TestRedirectorFlagsReadLegacySerializedFormats(t *testing.T) {
+	legacy := map[string]string{
+		"json": `{
+			"Version": 1,
+			"BaseCookie": "Identity",
+			"LoginTime": 3600000000000,
+			"MaxLoginTime": 86400000000000,
+			"AuthURL": "https://identity.example.test/login"
+		}`,
+		"yaml": `extractorflags:
+  version: 1
+  basecookie: Identity
+  logintime: 1h0m0s
+  maxlogintime: 24h0m0s
+authurl: https://identity.example.test/login
+`,
+		"toml": `AuthURL = "https://identity.example.test/login"
+BaseCookie = "Identity"
+LoginTime = "1h0m0s"
+MaxLoginTime = "24h0m0s"
+Version = 1
+`,
+	}
+	decoders := map[string]func([]byte, interface{}) error{
+		"json": json.Unmarshal,
+		"yaml": yaml.Unmarshal,
+		"toml": toml.Unmarshal,
+	}
+
+	for _, format := range []string{"json", "yaml", "toml"} {
+		t.Run(format, func(t *testing.T) {
+			decoded := DefaultRedirectorFlags()
+			require.NoError(t, decoders[format]([]byte(legacy[format]), decoded))
+			assert.Equal(t, 1, decoded.Version)
+			assert.Equal(t, "Identity", decoded.BaseCookie)
+			assert.Equal(t, time.Hour, decoded.LoginTime)
+			assert.Equal(t, 24*time.Hour, decoded.MaxLoginTime)
+			assert.Equal(t, "https://identity.example.test/login", decoded.AuthURL)
+		})
+	}
+}
 
 func TestSigningExtractorFlags(t *testing.T) {
 	rng := rand.New(srand.Source)
@@ -16,6 +63,9 @@ func TestSigningExtractorFlags(t *testing.T) {
 		flags := DefaultSigningExtractorFlags()
 		_, err := NewExtractor(WithRng(rng), WithSigningExtractorFlags(flags))
 		assert.NoError(t, err, "NewExtractor should succeed and generate keys if none are provided")
+		assert.Empty(t, flags.SymmetricKey)
+		assert.Empty(t, flags.TokenSigningKey)
+		assert.Empty(t, flags.TokenVerifyingKey)
 	})
 
 	t.Run("AllKeysProvided", func(t *testing.T) {
@@ -50,6 +100,25 @@ func TestSigningExtractorFlags(t *testing.T) {
 		_, err = NewExtractor(WithRng(rng), WithSigningExtractorFlags(flags))
 		assert.NoError(t, err, "NewExtractor should succeed if only a verifying key is provided for a signing extractor")
 	})
+}
+
+func TestExtractorFlagsRequirePositiveLifetimes(t *testing.T) {
+	for name, lifetimes := range map[string][2]time.Duration{
+		"missing login":    {0, 24 * time.Hour},
+		"missing maximum":  {time.Hour, 0},
+		"negative login":   {-time.Second, 24 * time.Hour},
+		"negative maximum": {time.Hour, -time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			flags := &ExtractorFlags{
+				SymmetricKey: []byte("0123456789abcdef"),
+				LoginTime:    lifetimes[0],
+				MaxLoginTime: lifetimes[1],
+			}
+			options := DefaultOptions(rand.New(rand.NewSource(1)))
+			assert.Error(t, WithExtractorFlags(flags)(&options))
+		})
+	}
 }
 
 func TestPrepareCredentialsCookiePreservesAuthData(t *testing.T) {
