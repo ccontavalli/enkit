@@ -214,7 +214,7 @@ func Start(ctx context.Context, targetURL, cookieDomain string, astoreFlags *ast
 		}
 
 		redirect := r.URL.Query().Get("r")
-		mods := []oauth.LoginModifier{oauth.WithCookieOptions(kcookie.WithPath("/"))}
+		var mods []oauth.LoginModifier
 		if redirect != "" {
 			target, err := url.Parse(redirect)
 			// This allows redirects to any machine that will accept the authentication cookie, and chrome extensions.
@@ -239,7 +239,6 @@ func Start(ctx context.Context, targetURL, cookieDomain string, astoreFlags *ast
 		}
 		if err := authWeb.PerformLogin(w, r,
 			oauth.WithState(*key),
-			oauth.WithCookieOptions(kcookie.WithPath("/")),
 		); err != nil {
 			http.Error(w, "oauth failed, no idea why, ask someone to look at the logs", http.StatusUnauthorized)
 			log.Errorf("ERROR - could not perform login - %s", err)
