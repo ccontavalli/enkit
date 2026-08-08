@@ -12,7 +12,7 @@
 // Every key subsequently passed to that Store is one flat, opaque logical
 // string:
 //
-//	url, err := store.UploadURL(Key("2026/trip/photo.jpg"))
+//	url, headers, err := store.UploadURL(Key("2026/trip/photo.jpg"))
 //
 // The slashes in "2026/trip/photo.jpg" are key data. They do not create more
 // namespaces or filesystem directories. To select another namespace, call
@@ -91,7 +91,7 @@
 //		s3.WithPrefix("production/blobs"),
 //	)
 //	store, err := workspace.Open("gallery", "photos")
-//	upload, err := store.UploadURL(blob.Key("2026/trip/photo.jpg"))
+//	upload, headers, err := store.UploadURL(blob.Key("2026/trip/photo.jpg"))
 //
 // # Lower-level composition
 //
@@ -113,6 +113,8 @@ package blob
 
 import (
 	"io"
+	"mime"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -223,11 +225,15 @@ type Store interface {
 	// having provided a checksum and must not read blob payload bytes.
 	Stat(desc Descriptor) (Stat, error)
 
-	// DownloadURL returns a URL to download the blob content.
-	DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error)
+	// DownloadURL returns a browser-compatible URL to download the blob
+	// content. Modifiers configure desired response headers; implementations
+	// encode those overrides into the URL and must not require callers to add
+	// request headers.
+	DownloadURL(desc Descriptor, mods ...DownloadModifier) (*url.URL, error)
 
-	// UploadURL returns a URL to upload blob content.
-	UploadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error)
+	// UploadURL returns a URL to upload blob content and the headers to include
+	// with the upload request.
+	UploadURL(desc Descriptor, mods ...UploadModifier) (*url.URL, http.Header, error)
 
 	// Delete removes a blob.
 	//
@@ -367,34 +373,98 @@ type PayloadCodec interface {
 	WrapReader(key string, r io.ReadCloser) (io.ReadCloser, error)
 }
 
-type transferOptions struct {
-	Filename    string
-	ContentType string
+// UploadOptions controls upload URL generation. Headers contains request
+// headers the client should send with the generated URL.
+//
+// The struct is intentionally extensible so upload-specific controls can be
+// added without sharing semantics with downloads.
+type UploadOptions struct {
+	Headers http.Header
 }
 
-// TransferOption configures upload/download URLs.
-type TransferOption func(*transferOptions)
+// UploadModifier configures upload URL generation.
+type UploadModifier func(*UploadOptions) error
 
-type TransferOptions []TransferOption
+// UploadModifiers is an ordered collection of upload modifiers.
+type UploadModifiers []UploadModifier
 
-func (opts TransferOptions) Apply() transferOptions {
-	var options transferOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&options)
+// Apply applies modifiers in order. Later header modifiers replace values set
+// by earlier modifiers.
+func (mods UploadModifiers) Apply(opts *UploadOptions) error {
+	for _, mod := range mods {
+		if err := mod(opts); err != nil {
+			return err
 		}
 	}
-	return options
+	return nil
 }
 
-func WithFilename(name string) TransferOption {
-	return func(o *transferOptions) {
-		o.Filename = name
+// DownloadOptions controls download URL generation. Headers contains desired
+// response-header overrides. Download URLs remain standalone browser URLs and
+// never require these headers on the request.
+//
+// The struct is intentionally extensible so download-specific controls can be
+// added without sharing semantics with uploads.
+type DownloadOptions struct {
+	Headers http.Header
+}
+
+// DownloadModifier configures download URL generation.
+type DownloadModifier func(*DownloadOptions) error
+
+// DownloadModifiers is an ordered collection of download modifiers.
+type DownloadModifiers []DownloadModifier
+
+// Apply applies modifiers in order. Later header modifiers replace values set
+// by earlier modifiers.
+func (mods DownloadModifiers) Apply(opts *DownloadOptions) error {
+	for _, mod := range mods {
+		if err := mod(opts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WithUploadHeader sets an upload request header. Header semantics and
+// validation are backend-specific and may be deferred to the object service.
+func WithUploadHeader(name string, values ...string) UploadModifier {
+	return func(opts *UploadOptions) error {
+		opts.Headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		return nil
 	}
 }
 
-func WithContentType(contentType string) TransferOption {
-	return func(o *transferOptions) {
-		o.ContentType = contentType
+// WithDownloadHeader requests a download response-header override. Header
+// semantics and validation are backend-specific and may be deferred to the
+// object service.
+func WithDownloadHeader(name string, values ...string) DownloadModifier {
+	return func(opts *DownloadOptions) error {
+		opts.Headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		return nil
 	}
+}
+
+// WithUploadFilename stores filename presentation metadata with an upload.
+func WithUploadFilename(name string) UploadModifier {
+	return WithUploadHeader("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+		"filename": name,
+	}))
+}
+
+// WithDownloadFilename overrides the filename presented by a download.
+func WithDownloadFilename(name string) DownloadModifier {
+	return WithDownloadHeader("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+		"filename": name,
+	}))
+}
+
+// WithUploadContentType stores content-type metadata with an upload.
+func WithUploadContentType(contentType string) UploadModifier {
+	return WithUploadHeader("Content-Type", contentType)
+}
+
+// WithDownloadContentType overrides the content type presented by a download.
+func WithDownloadContentType(contentType string) DownloadModifier {
+	return WithDownloadHeader("Content-Type", contentType)
 }

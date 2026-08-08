@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"os"
 	"strconv"
 	"strings"
@@ -514,13 +515,32 @@ func compareExisting(
 }
 
 func equalStoredMetadata(left, right storedMetadata) bool {
-	if left.Metadata != right.Metadata {
+	leftHeaders := left.Metadata.Headers
+	rightHeaders := right.Metadata.Headers
+	if len(leftHeaders) != len(rightHeaders) {
 		return false
+	}
+	for name, values := range leftHeaders {
+		if comparableHeaderValue(name, values) != comparableHeaderValue(name, rightHeaders.Values(name)) {
+			return false
+		}
 	}
 	if left.LastModifiedTransferable && right.LastModifiedTransferable {
 		return left.Stat.LastModified.UTC().Equal(right.Stat.LastModified.UTC())
 	}
 	return true
+}
+
+func comparableHeaderValue(name string, values []string) string {
+	value := strings.Join(values, ",")
+	if !strings.EqualFold(name, "Content-Disposition") {
+		return value
+	}
+	disposition, params, err := mime.ParseMediaType(value)
+	if err != nil {
+		return value
+	}
+	return mime.FormatMediaType(disposition, params)
 }
 
 type copyResultWriter struct {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,15 +32,16 @@ type archiveFormat struct {
 	Namespace []string  `json:"namespace"`
 }
 
+const archiveFormatVersion = 2
+
 type archiveObject struct {
-	Sequence          int64     `json:"sequence"`
-	Key               string    `json:"key"`
-	Size              int64     `json:"size"`
-	Checksum          string    `json:"checksum,omitempty"`
-	ChecksumAlgorithm string    `json:"checksum_algorithm,omitempty"`
-	LastModified      time.Time `json:"last_modified"`
-	ContentType       string    `json:"content_type,omitempty"`
-	Filename          string    `json:"filename,omitempty"`
+	Sequence          int64       `json:"sequence"`
+	Key               string      `json:"key"`
+	Size              int64       `json:"size"`
+	Checksum          string      `json:"checksum,omitempty"`
+	ChecksumAlgorithm string      `json:"checksum_algorithm,omitempty"`
+	LastModified      time.Time   `json:"last_modified"`
+	Headers           http.Header `json:"headers,omitempty"`
 }
 
 type archiveSummary struct {
@@ -178,7 +180,7 @@ func writeBackup(
 	}()
 	format := archiveFormat{
 		Type:      "enkit_blob_backup",
-		Version:   1,
+		Version:   archiveFormatVersion,
 		CreatedAt: time.Now().UTC(),
 		App:       flags.App,
 		Namespace: append([]string(nil), flags.Namespace...),
@@ -237,8 +239,7 @@ func writeBackup(
 			Checksum:          state.Stat.Checksum,
 			ChecksumAlgorithm: state.Stat.ChecksumAlgorithm,
 			LastModified:      modified.UTC(),
-			ContentType:       state.Metadata.ContentType,
-			Filename:          state.Metadata.Filename,
+			Headers:           state.Metadata.Headers.Clone(),
 		}
 		base := fmt.Sprintf("objects/%012d", record.Sequence)
 		if err := writeTarJSON(tw, base+".json", record); err != nil {
@@ -377,7 +378,7 @@ func restoreArchive(
 	if err := decodeTarJSON(tr, header.Size, &format); err != nil {
 		return err
 	}
-	if format.Type != "enkit_blob_backup" || format.Version != 1 {
+	if format.Type != "enkit_blob_backup" || format.Version != archiveFormatVersion {
 		return fmt.Errorf("unsupported blob backup format")
 	}
 	if err := validateBlobScope(format.App, format.Namespace); err != nil {
@@ -509,7 +510,9 @@ func restoreArchive(
 			ctx,
 			desc,
 			payload,
-			blob.Metadata{ContentType: record.ContentType, Filename: record.Filename},
+			blob.Metadata{
+				Headers: record.Headers.Clone(),
+			},
 			record.LastModified,
 			record.Size,
 		)
@@ -609,8 +612,7 @@ func compareArchiveObject(
 		}
 		archiveState := storedMetadata{
 			Metadata: blob.Metadata{
-				ContentType: record.ContentType,
-				Filename:    record.Filename,
+				Headers: record.Headers.Clone(),
 			},
 			Stat: blob.Stat{
 				LastModified: record.LastModified,

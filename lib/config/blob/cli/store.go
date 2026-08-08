@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -195,6 +194,7 @@ func (s *directObjectStore) Put(
 	if expectedSize >= 0 && size != expectedSize {
 		return abort(fmt.Errorf("payload size mismatch: wrote %d bytes, expected %d", size, expectedSize))
 	}
+	metadata = selfServeMetadata(metadata)
 	state := storedMetadata{
 		Metadata: metadata,
 		Stat: blob.Stat{
@@ -211,6 +211,28 @@ func (s *directObjectStore) Put(
 		return 0, err
 	}
 	return size, nil
+}
+
+var selfServeMetadataHeaders = map[string]bool{
+	"Cache-Control":       true,
+	"Content-Disposition": true,
+	"Content-Encoding":    true,
+	"Content-Language":    true,
+	"Content-Type":        true,
+	"Expires":             true,
+}
+
+func selfServeMetadata(metadata blob.Metadata) blob.Metadata {
+	filtered := blob.Metadata{
+		Headers: http.Header{},
+	}
+	for name, values := range metadata.Headers {
+		canonical := http.CanonicalHeaderKey(name)
+		if selfServeMetadataHeaders[canonical] {
+			filtered.Headers[canonical] = append([]string(nil), values...)
+		}
+	}
+	return filtered
 }
 
 func (s *directObjectStore) Inspect(_ context.Context, desc blob.Descriptor) (
@@ -271,6 +293,7 @@ func (s *remoteObjectStore) OpenReader(ctx context.Context, desc blob.Descriptor
 	if err != nil {
 		return nil, storedMetadata{}, err
 	}
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return nil, storedMetadata{}, err
@@ -280,20 +303,32 @@ func (s *remoteObjectStore) OpenReader(ctx context.Context, desc blob.Descriptor
 	}
 	state := storedMetadata{
 		Metadata: blob.Metadata{
-			ContentType: resp.Header.Get("Content-Type"),
+			Headers: http.Header{},
 		},
 		Stat: blob.Stat{
 			Size: resp.ContentLength,
 		},
 		MetadataAvailable: true,
 	}
+	for _, name := range []string{
+		"Cache-Control",
+		"Content-Disposition",
+		"Content-Encoding",
+		"Content-Language",
+		"Content-Type",
+		"Expires",
+	} {
+		if values := resp.Header.Values(name); len(values) > 0 {
+			state.Metadata.Headers[name] = append([]string(nil), values...)
+		}
+	}
+	for name, values := range resp.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-amz-meta-") {
+			state.Metadata.Headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		}
+	}
 	if modified, err := http.ParseTime(resp.Header.Get("Last-Modified")); err == nil {
 		state.Stat.LastModified = modified.UTC()
-	}
-	if disposition := resp.Header.Get("Content-Disposition"); disposition != "" {
-		if _, params, err := mime.ParseMediaType(disposition); err == nil {
-			state.Metadata.Filename = params["filename"]
-		}
 	}
 	return resp.Body, state, nil
 }
@@ -309,14 +344,11 @@ func (s *remoteObjectStore) Put(
 	if expectedSize < 0 {
 		return 0, fmt.Errorf("remote upload requires a known payload size")
 	}
-	options := []blob.TransferOption{}
-	if metadata.ContentType != "" {
-		options = append(options, blob.WithContentType(metadata.ContentType))
+	options := []blob.UploadModifier{}
+	for name, values := range metadata.Headers {
+		options = append(options, blob.WithUploadHeader(name, values...))
 	}
-	if metadata.Filename != "" {
-		options = append(options, blob.WithFilename(metadata.Filename))
-	}
-	upload, err := s.store.UploadURL(desc, options...)
+	upload, uploadHeaders, err := s.store.UploadURL(desc, options...)
 	if err != nil {
 		return 0, err
 	}
@@ -336,13 +368,8 @@ func (s *remoteObjectStore) Put(
 		return 0, errors.Join(err, body.Close())
 	}
 	req.ContentLength = expectedSize
-	if metadata.ContentType != "" {
-		req.Header.Set("Content-Type", metadata.ContentType)
-	}
-	if metadata.Filename != "" {
-		req.Header.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
-			"filename": metadata.Filename,
-		}))
+	for name, values := range uploadHeaders {
+		req.Header[name] = append([]string(nil), values...)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {

@@ -647,14 +647,15 @@ func TestCommandAndServeStoreMetadataCompatibility(t *testing.T) {
 	assert.Equal(t, "text/plain", response.Header.Get("Content-Type"))
 	assert.Contains(t, response.Header.Get("Content-Disposition"), "offline.txt")
 
-	upload, err := store.UploadURL(
+	upload, uploadHeaders, err := store.UploadURL(
 		blob.Key("served"),
-		blob.WithContentType("application/octet-stream"),
-		blob.WithFilename("served.bin"),
+		blob.WithUploadContentType("application/octet-stream"),
+		blob.WithUploadFilename("served.bin"),
 	)
 	require.NoError(t, err)
 	request, err := http.NewRequest(http.MethodPut, upload.String(), strings.NewReader("written through HTTP"))
 	require.NoError(t, err)
+	request.Header = uploadHeaders
 	response, err = server.Client().Do(request)
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())

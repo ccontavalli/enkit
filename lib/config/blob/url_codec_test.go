@@ -8,6 +8,7 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTokenParamsOnlyCodecIgnoresUnsignedQueryParams(t *testing.T) {
@@ -71,6 +72,50 @@ func TestTokenParamsCodecIgnoresUnsignedQueryParams(t *testing.T) {
 	decodedKey, decodedParams, err := codec.Decode(encodedKey, mixed)
 	assert.NoError(t, err)
 	assert.Equal(t, "blob-key", decodedKey)
+	assert.Equal(t, signed, decodedParams)
+}
+
+func TestTokenParamsCodecPreservesValueOrder(t *testing.T) {
+	rng := rand.New(rand.NewSource(10))
+	codec, err := NewTokenParamsOnlyCodec(rng, "token")
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	params := url.Values{
+		"header.X-Order": {"z-last", "a-first"},
+	}
+
+	encodedKey, encodedParams, err := codec.Encode("blob-key", params)
+	assert.NoError(t, err)
+	if err != nil {
+		return
+	}
+	_, decodedParams, err := codec.Decode(encodedKey, encodedParams)
+
+	assert.NoError(t, err)
+	assert.Equal(t, params, decodedParams)
+}
+
+func TestTokenPathCodecIgnoresUnsignedTransferParams(t *testing.T) {
+	codec, err := NewTokenPathCodec(rand.New(rand.NewSource(11)))
+	require.NoError(t, err)
+	signed := url.Values{
+		queryHeaderPrefix + "Content-Type": {"text/plain"},
+	}
+	encodedKey, _, err := codec.Encode("blob-key", signed)
+	require.NoError(t, err)
+
+	unsigned := url.Values{
+		queryHeaderPrefix + "Content-Type": {"text/html"},
+		queryHeaderPrefix + "content-type": {"application/xhtml+xml"},
+		"extra":                            {"kept"},
+	}
+	decodedKey, decodedParams, err := codec.Decode(encodedKey, unsigned)
+
+	require.NoError(t, err)
+	assert.Equal(t, "blob-key", decodedKey)
+	signed.Set("extra", "kept")
 	assert.Equal(t, signed, decodedParams)
 }
 

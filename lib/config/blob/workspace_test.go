@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -41,14 +42,14 @@ func (t *workspaceTestStore) Stat(desc Descriptor) (Stat, error) {
 	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
 }
 
-func (t *workspaceTestStore) DownloadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
+func (t *workspaceTestStore) DownloadURL(desc Descriptor, _ ...DownloadModifier) (*url.URL, error) {
 	t.lastURLKey = desc.Key()
 	return &url.URL{Path: "/" + desc.Key()}, nil
 }
 
-func (t *workspaceTestStore) UploadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
+func (t *workspaceTestStore) UploadURL(desc Descriptor, _ ...UploadModifier) (*url.URL, http.Header, error) {
 	t.lastURLKey = desc.Key()
-	return &url.URL{Path: "/" + desc.Key()}, nil
+	return &url.URL{Path: "/" + desc.Key()}, nil, nil
 }
 
 func (t *workspaceTestStore) Delete(desc Descriptor) error {
@@ -107,13 +108,13 @@ func (s *scopeOpenStore) Stat(desc Descriptor) (Stat, error) {
 	s.lastStatKey = desc.Key()
 	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
 }
-func (s *scopeOpenStore) DownloadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
+func (s *scopeOpenStore) DownloadURL(desc Descriptor, _ ...DownloadModifier) (*url.URL, error) {
 	s.lastURLKey = desc.Key()
 	return &url.URL{Path: "/" + desc.Key()}, nil
 }
-func (s *scopeOpenStore) UploadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
+func (s *scopeOpenStore) UploadURL(desc Descriptor, _ ...UploadModifier) (*url.URL, http.Header, error) {
 	s.lastURLKey = desc.Key()
-	return &url.URL{Path: "/" + desc.Key()}, nil
+	return &url.URL{Path: "/" + desc.Key()}, nil, nil
 }
 func (s *scopeOpenStore) Delete(desc Descriptor) error { return nil }
 func (s *scopeOpenStore) Close() error {
@@ -203,7 +204,7 @@ func TestNestedListWrappersInvokeCallbackOnce(t *testing.T) {
 func ExamplePrefixStore() {
 	backend := &workspaceTestStore{}
 	store := PrefixStore(backend, "thumbnails/")
-	_, _ = store.UploadURL(Key("2026/trip/photo.jpg"))
+	_, _, _ = store.UploadURL(Key("2026/trip/photo.jpg"))
 	fmt.Println(backend.lastURLKey)
 
 	// Output:

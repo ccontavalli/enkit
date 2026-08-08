@@ -140,13 +140,22 @@ func TestServeStoreUploadDownload(t *testing.T) {
 		return
 	}
 	assert.NoError(t, store.Register(mux.HandleFunc), "Register")
+	expires := "Thu, 30 Jul 2026 20:00:00 GMT"
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, _, err := store.UploadURL(
+		Key("item"),
+		WithUploadFilename("item.txt"),
+		WithUploadContentType("text/plain"),
+		WithUploadHeader("Cache-Control", "private, max-age=60"),
+		WithUploadHeader("Content-Language", "en"),
+		WithUploadHeader("Expires", expires),
+	)
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	requestHeaders := http.Header{"Content-Type": {"application/octet-stream"}}
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", requestHeaders), "upload")
 
 	downloadURL, err := store.DownloadURL(Key("item"))
 	assert.NoError(t, err, "DownloadURL")
@@ -157,6 +166,9 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.status, "unexpected status")
 	assert.Equal(t, "text/plain", resp.headers.Get("Content-Type"), "unexpected content-type")
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "item.txt", "unexpected content-disposition")
+	assert.Equal(t, "private, max-age=60", resp.headers.Get("Cache-Control"))
+	assert.Equal(t, "en", resp.headers.Get("Content-Language"))
+	assert.Equal(t, expires, resp.headers.Get("Expires"))
 	assert.Equal(t, "hello world", string(resp.body), "unexpected body")
 
 	rangeHeader := http.Header{}
@@ -165,7 +177,12 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	assert.Equal(t, http.StatusPartialContent, resp.status, "unexpected range status")
 	assert.Equal(t, "ell", string(resp.body), "unexpected range body")
 
-	overrideURL, err := store.DownloadURL(Key("item"), WithFilename("override.bin"), WithContentType("application/octet-stream"))
+	overrideURL, err := store.DownloadURL(
+		Key("item"),
+		WithDownloadFilename("override.bin"),
+		WithDownloadContentType("application/octet-stream"),
+		WithDownloadHeader("Cache-Control", "no-store"),
+	)
 	assert.NoError(t, err, "DownloadURL override")
 	if err != nil {
 		return
@@ -173,6 +190,20 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	resp = fetch(t, overrideURL.String(), nil)
 	assert.Equal(t, "application/octet-stream", resp.headers.Get("Content-Type"), "unexpected override content-type")
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "override.bin", "unexpected override content-disposition")
+	assert.Equal(t, "no-store", resp.headers.Get("Cache-Control"))
+}
+
+func TestServeStoreRejectsProviderSpecificMetadata(t *testing.T) {
+	loader, err := directory.OpenDir(t.TempDir())
+	require.NoError(t, err)
+	baseURL, err := url.Parse("https://example.com")
+	require.NoError(t, err)
+	store, err := BuildServeStore(mustHeaderLayout(t, loader), baseURL)
+	require.NoError(t, err)
+
+	_, _, err = store.UploadURL(Key("item"), WithUploadHeader("X-Amz-Meta-Team", "storage"))
+
+	assert.EqualError(t, err, `served upload does not support header "X-Amz-Meta-Team"`)
 }
 
 func TestScopedStorePrefixKeepsHierarchyComponentsOpaque(t *testing.T) {
@@ -214,12 +245,12 @@ func TestServeStoreStreamLayoutPayloadOnlyUploadDownload(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"))
 	assert.NoError(t, err)
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "payload"))
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "payload", uploadHeaders))
 
 	downloadURL, err := store.DownloadURL(Key("item"))
 	assert.NoError(t, err)
@@ -248,13 +279,13 @@ func TestServeStoreWriterSetupFailureReturnsError(t *testing.T) {
 	if err != nil {
 		return
 	}
-	uploadURL, err := store.UploadURL(Key("item"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"))
 	assert.NoError(t, err)
 	if err != nil {
 		return
 	}
 
-	err = doRequest(http.MethodPut, uploadURL, "payload")
+	err = doRequest(http.MethodPut, uploadURL, "payload", uploadHeaders)
 	assert.Error(t, err)
 }
 
@@ -279,12 +310,12 @@ func TestServeStoreStatHashesPayload(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
 	stat, err := store.Stat(Key("item"))
 	assert.NoError(t, err, "Stat")
@@ -324,12 +355,12 @@ func TestServeStoreListShowsBlobKeys(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
 	list, err := store.List()
 	assert.NoError(t, err)
@@ -358,12 +389,12 @@ func TestServeStoreWithStoreOnlyMetadata(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
 	raw, err := os.ReadFile(dir + "/item")
 	assert.NoError(t, err)
@@ -466,12 +497,12 @@ func TestServeWorkspaceWithStoreOnlyMetadata(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("avatar"), WithUploadFilename("one.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err)
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"))
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one", uploadHeaders))
 
 	stat, err := store.Stat(Key("avatar"))
 	assert.NoError(t, err)
@@ -525,19 +556,19 @@ func TestServeWorkspaceSupportsDynamicNamespaces(t *testing.T) {
 		return
 	}
 
-	uploadA, err := profileA.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	uploadA, uploadAHeaders, err := profileA.UploadURL(Key("avatar"), WithUploadFilename("one.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL one")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadA, "one"), "upload one")
+	assert.NoError(t, doRequest(http.MethodPut, uploadA, "one", uploadAHeaders), "upload one")
 
-	uploadB, err := profileB.UploadURL(Key("avatar"), WithFilename("two.txt"), WithContentType("text/plain"))
+	uploadB, uploadBHeaders, err := profileB.UploadURL(Key("avatar"), WithUploadFilename("two.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL two")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadB, "two"), "upload two")
+	assert.NoError(t, doRequest(http.MethodPut, uploadB, "two", uploadBHeaders), "upload two")
 
 	downloadA, err := profileA.DownloadURL(Key("avatar"))
 	assert.NoError(t, err, "DownloadURL one")
@@ -594,12 +625,12 @@ func TestServeWorkspaceTokenCodecRejectsNamespaceTampering(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("avatar"), WithUploadFilename("one.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one", uploadHeaders), "upload")
 
 	downloadURL, err := store.DownloadURL(Key("avatar"))
 	assert.NoError(t, err, "DownloadURL")
@@ -642,12 +673,12 @@ func TestServeWorkspaceCloseLeavesOpenedStoresUsableButHandlersFailClosed(t *tes
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("avatar"), WithUploadFilename("one.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one", uploadHeaders), "upload")
 
 	downloadURL, err := store.DownloadURL(Key("avatar"))
 	assert.NoError(t, err, "DownloadURL")
@@ -702,12 +733,12 @@ func TestServeStoreDeleteKeepsSidecarMetadataWhenPayloadDeleteFails(t *testing.T
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("avatar"), WithFilename("one.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("avatar"), WithUploadFilename("one.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "one", uploadHeaders), "upload")
 
 	err = store.Delete(Key("avatar"))
 	assert.EqualError(t, err, "delete failed")
@@ -764,14 +795,14 @@ func TestServeStoreTokenCodecIgnoresUnsignedQueryOverrides(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
-	downloadURL, err := store.DownloadURL(Key("item"), WithFilename("signed.txt"), WithContentType("text/plain"))
+	downloadURL, err := store.DownloadURL(Key("item"), WithDownloadFilename("signed.txt"), WithDownloadContentType("text/plain"))
 	assert.NoError(t, err, "DownloadURL")
 	if err != nil {
 		return
@@ -824,14 +855,14 @@ func TestServeStoreTokenCodecRejectsMissingTokenWithUnsignedQueryOverrides(t *te
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
-	downloadURL, err := store.DownloadURL(Key("item"), WithFilename("signed.txt"), WithContentType("text/plain"))
+	downloadURL, err := store.DownloadURL(Key("item"), WithDownloadFilename("signed.txt"), WithDownloadContentType("text/plain"))
 	assert.NoError(t, err, "DownloadURL")
 	if err != nil {
 		return
@@ -881,14 +912,14 @@ func TestServeStoreTokenParamsCodecBindsClearPathKey(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
-	downloadURL, err := store.DownloadURL(Key("item"), WithFilename("signed.txt"), WithContentType("text/plain"))
+	downloadURL, err := store.DownloadURL(Key("item"), WithDownloadFilename("signed.txt"), WithDownloadContentType("text/plain"))
 	assert.NoError(t, err, "DownloadURL")
 	if err != nil {
 		return
@@ -936,12 +967,12 @@ func TestServeStoreTokenCodecBindsTransferOperation(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
 	downloadURL, err := store.DownloadURL(Key("item"))
 	assert.NoError(t, err, "DownloadURL")
@@ -1005,14 +1036,14 @@ func TestServeStoreTokenParamsCodecRejectsMissingToken(t *testing.T) {
 		return
 	}
 
-	uploadURL, err := store.UploadURL(Key("item"), WithFilename("item.txt"), WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(Key("item"), WithUploadFilename("item.txt"), WithUploadContentType("text/plain"))
 	assert.NoError(t, err, "UploadURL")
 	if err != nil {
 		return
 	}
-	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"), "upload")
+	assert.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders), "upload")
 
-	downloadURL, err := store.DownloadURL(Key("item"), WithFilename("signed.txt"), WithContentType("text/plain"))
+	downloadURL, err := store.DownloadURL(Key("item"), WithDownloadFilename("signed.txt"), WithDownloadContentType("text/plain"))
 	assert.NoError(t, err, "DownloadURL")
 	if err != nil {
 		return
@@ -1240,7 +1271,15 @@ func TestTokenEncoderDeterministic(t *testing.T) {
 	assert.Equal(t, encoded1, encoded2)
 }
 
-func doRequest(method string, u *url.URL, body string) error {
+func doRequest(method string, u *url.URL, body string, headers ...http.Header) error {
+	var mods []krequest.Modifier
+	for _, header := range headers {
+		for name, values := range header {
+			for _, value := range values {
+				mods = append(mods, krequest.AddHeader(name, value))
+			}
+		}
+	}
 	var status int
 	err := protocol.Do(method, u.String(), func(url string, resp *http.Response, err error) error {
 		if err != nil {
@@ -1248,7 +1287,7 @@ func doRequest(method string, u *url.URL, body string) error {
 		}
 		status = resp.StatusCode
 		return nil
-	}, protocol.WithContent(strings.NewReader(body)))
+	}, protocol.WithContent(strings.NewReader(body)), protocol.WithRequestOptions(mods...))
 	if err != nil {
 		return err
 	}

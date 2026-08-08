@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
@@ -308,9 +310,13 @@ func (c TokenPathCodec) Decode(encodedKey string, encodedParams url.Values) (str
 	}
 	params := decodeTokenParams(payload.Params)
 	for k, v := range encodedParams {
-		for _, value := range v {
-			params.Add(k, value)
+		if strings.HasPrefix(k, queryHeaderPrefix) {
+			continue
 		}
+		if _, signed := params[k]; signed {
+			continue
+		}
+		params[k] = append([]string(nil), v...)
 	}
 	return payload.Key, params, nil
 }
@@ -572,22 +578,25 @@ func BuildTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token.Binary
 	return token.NewChainedEncoder(chain...), nil
 }
 
-func encodeTransferOptions(opts transferOptions) url.Values {
+func encodeTransferHeaders(headers http.Header) url.Values {
 	values := url.Values{}
-	if opts.Filename != "" {
-		values.Set(queryFilename, opts.Filename)
-	}
-	if opts.ContentType != "" {
-		values.Set(queryContentType, opts.ContentType)
+	for name, headerValues := range headers {
+		values[queryHeaderPrefix+name] = append([]string(nil), headerValues...)
 	}
 	return values
 }
 
-func decodeTransferOptions(values url.Values) transferOptions {
-	return transferOptions{
-		Filename:    values.Get(queryFilename),
-		ContentType: values.Get(queryContentType),
+func decodeTransferHeaders(values url.Values) http.Header {
+	headers := http.Header{}
+	for key, headerValues := range values {
+		name, ok := strings.CutPrefix(key, queryHeaderPrefix)
+		if !ok {
+			continue
+		}
+		canonical := http.CanonicalHeaderKey(name)
+		headers[canonical] = append(headers[canonical], headerValues...)
 	}
+	return headers
 }
 
 func encodeTokenParams(values url.Values) []tokenParamEntry {
@@ -602,7 +611,6 @@ func encodeTokenParams(values url.Values) []tokenParamEntry {
 	entries := make([]tokenParamEntry, 0, len(keys))
 	for _, key := range keys {
 		vals := append([]string(nil), values[key]...)
-		sort.Strings(vals)
 		entries = append(entries, tokenParamEntry{Key: key, Values: vals})
 	}
 	return entries

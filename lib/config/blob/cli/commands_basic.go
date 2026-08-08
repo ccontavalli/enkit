@@ -90,6 +90,10 @@ func newStatCommand(root *Root) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				filename := ""
+				if _, params, err := mime.ParseMediaType(metadata.Headers.Get("Content-Disposition")); err == nil {
+					filename = params["filename"]
+				}
 				ref := reference(root.Source, args[0])
 				out := statOutput{
 					objectReference:           ref,
@@ -97,8 +101,8 @@ func newStatCommand(root *Root) *cobra.Command {
 					LastModified:              stat.LastModified.UTC(),
 					Checksum:                  stat.Checksum,
 					ChecksumAlgorithm:         stat.ChecksumAlgorithm,
-					ContentType:               metadata.ContentType,
-					Filename:                  metadata.Filename,
+					ContentType:               metadata.Headers.Get("Content-Type"),
+					Filename:                  filename,
 					TransferMetadataAvailable: available,
 				}
 				if jsonOutput {
@@ -236,7 +240,16 @@ func runPut(cmd *cobra.Command, root *Root, key string, options putOptions) (ret
 	default:
 		contentType = options.contentType
 	}
-	metadata := blob.Metadata{ContentType: contentType, Filename: options.filename}
+	headers := http.Header{}
+	if contentType != "" {
+		headers.Set("Content-Type", contentType)
+	}
+	if options.filename != "" {
+		headers.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+			"filename": options.filename,
+		}))
+	}
+	metadata := blob.Metadata{Headers: headers}
 
 	return withStore(cmd.Context(), root.Dest, root.client, func(store objectStore) error {
 		desc := blob.Key(key)

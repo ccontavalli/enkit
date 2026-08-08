@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,16 +38,15 @@ import (
 //
 //    // In a handler:
 //    url, _ := store.DownloadURL(blob.Key("report.pdf"),
-//        blob.WithFilename("report.pdf"),
-//        blob.WithContentType("application/pdf"))
+//        blob.WithDownloadFilename("report.pdf"),
+//        blob.WithDownloadContentType("application/pdf"))
 //    // embed url.String() in HTML or JSON response
 
 const (
 	// DefaultServePrefix is the default HTTP path prefix for served blob URLs.
 	DefaultServePrefix = "/blobs/"
 
-	queryFilename    = "filename"
-	queryContentType = "content-type"
+	queryHeaderPrefix = "header."
 )
 
 type ServeStore struct {
@@ -260,12 +258,30 @@ func (s *ServeStore) Stat(desc Descriptor) (Stat, error) {
 	return s.layout.Stat(desc.Key())
 }
 
-func (s *ServeStore) DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
-	return buildTransferURL(s.baseURL, s.prefix, s.codec, transferRead, desc.Key(), opts...)
+func (s *ServeStore) DownloadURL(desc Descriptor, mods ...DownloadModifier) (*url.URL, error) {
+	opts := &DownloadOptions{Headers: http.Header{}}
+	if err := DownloadModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
+	if err := checkSupportedServeHeaders("download", opts.Headers, serveDownloadHeaders); err != nil {
+		return nil, err
+	}
+	return buildTransferURL(s.baseURL, s.prefix, s.codec, transferRead, desc.Key(), opts.Headers)
 }
 
-func (s *ServeStore) UploadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
-	return buildTransferURL(s.baseURL, s.prefix, s.codec, transferWrite, desc.Key(), opts...)
+func (s *ServeStore) UploadURL(desc Descriptor, mods ...UploadModifier) (*url.URL, http.Header, error) {
+	opts := &UploadOptions{Headers: http.Header{}}
+	if err := UploadModifiers(mods).Apply(opts); err != nil {
+		return nil, nil, err
+	}
+	if err := checkSupportedServeHeaders("upload", opts.Headers, serveUploadHeaders); err != nil {
+		return nil, nil, err
+	}
+	u, err := buildTransferURL(s.baseURL, s.prefix, s.codec, transferWrite, desc.Key(), opts.Headers)
+	if err != nil {
+		return nil, nil, err
+	}
+	return u, opts.Headers.Clone(), nil
 }
 
 func (s *ServeStore) Delete(desc Descriptor) error {
@@ -305,7 +321,7 @@ func (s *ServeWorkspace) Close() error {
 	return workspace.Close()
 }
 
-func (s *ServeStore) handleDownloadFromKey(key string, overrides transferOptions, w http.ResponseWriter, r *http.Request) {
+func (s *ServeStore) handleDownloadFromKey(key string, overrides http.Header, w http.ResponseWriter, r *http.Request) {
 	reader, err := s.layout.Reader(key)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -324,17 +340,19 @@ func (s *ServeStore) handleDownloadFromKey(key string, overrides transferOptions
 	}
 	data := reader.Payload()
 
-	if overrides.Filename != "" {
-		state.Metadata.Filename = overrides.Filename
+	headers := state.Metadata.Headers.Clone()
+	if headers == nil {
+		headers = http.Header{}
 	}
-	if overrides.ContentType != "" {
-		state.Metadata.ContentType = overrides.ContentType
+	if err := checkSupportedServeHeaders("stored metadata", headers, serveUploadHeaders); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
-	if state.Metadata.ContentType != "" {
-		w.Header().Set("Content-Type", state.Metadata.ContentType)
+	for name, values := range overrides {
+		headers[name] = append([]string(nil), values...)
 	}
-	if state.Metadata.Filename != "" {
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": state.Metadata.Filename}))
+	for name, values := range headers {
+		w.Header()[name] = append([]string(nil), values...)
 	}
 	if rs, ok := data.(io.ReadSeeker); ok {
 		http.ServeContent(w, r, "", time.Time{}, rs)
@@ -349,7 +367,12 @@ func (s *ServeStore) handleDownloadFromKey(key string, overrides transferOptions
 	}
 }
 
-func (s *ServeStore) handleUploadToKey(key string, queryOpts transferOptions, w http.ResponseWriter, r *http.Request) {
+func (s *ServeStore) handleUploadToKey(
+	key string,
+	metadataHeaders http.Header,
+	w http.ResponseWriter,
+	r *http.Request,
+) {
 	writer, err := s.layout.Writer(key)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -370,7 +393,7 @@ func (s *ServeStore) handleUploadToKey(key string, queryOpts transferOptions, w 
 		return
 	}
 
-	state := &serveObjectMetadata{Metadata: uploadMetadata(queryOpts, r)}
+	state := &serveObjectMetadata{Metadata: uploadMetadata(metadataHeaders, r)}
 	state.Stat = Stat{
 		Size:              size,
 		LastModified:      time.Now(),
@@ -420,12 +443,20 @@ func (s *ServeStore) handleRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	queryOpts := decodeTransferOptions(params)
+	headers := decodeTransferHeaders(params)
 	if op == transferRead {
-		s.handleDownloadFromKey(key, queryOpts, w, r)
+		if err := checkSupportedServeHeaders("download", headers, serveDownloadHeaders); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.handleDownloadFromKey(key, headers, w, r)
 		return
 	}
-	s.handleUploadToKey(key, queryOpts, w, r)
+	if err := checkSupportedServeHeaders("upload", headers, serveUploadHeaders); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.handleUploadToKey(key, headers, w, r)
 }
 
 func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
@@ -459,23 +490,51 @@ func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
 	store.handleRequest(w, r)
 }
 
-func uploadMetadata(queryOpts transferOptions, r *http.Request) Metadata {
-	meta := Metadata{
-		Filename:    queryOpts.Filename,
-		ContentType: queryOpts.ContentType,
+func uploadMetadata(expected http.Header, r *http.Request) Metadata {
+	headers := expected.Clone()
+	if headers == nil {
+		headers = http.Header{}
 	}
-	if meta.ContentType == "" {
-		meta.ContentType = r.Header.Get("Content-Type")
-	}
-	if meta.Filename == "" {
-		if disp := r.Header.Get("Content-Disposition"); disp != "" {
-			_, params, err := mime.ParseMediaType(disp)
-			if err == nil {
-				meta.Filename = params["filename"]
-			}
+	if headers.Get("Content-Type") == "" {
+		if contentType := r.Header.Get("Content-Type"); contentType != "" {
+			headers.Set("Content-Type", contentType)
 		}
 	}
-	return meta
+	if headers.Get("Content-Disposition") == "" {
+		if disposition := r.Header.Get("Content-Disposition"); disposition != "" {
+			headers.Set("Content-Disposition", disposition)
+		}
+	}
+
+	return Metadata{Headers: headers}
+}
+
+var serveUploadHeaders = map[string]bool{
+	"Cache-Control":       true,
+	"Content-Disposition": true,
+	"Content-Encoding":    true,
+	"Content-Language":    true,
+	"Content-Type":        true,
+	"Expires":             true,
+}
+
+var serveDownloadHeaders = map[string]bool{
+	"Cache-Control":       true,
+	"Content-Disposition": true,
+	"Content-Encoding":    true,
+	"Content-Language":    true,
+	"Content-Type":        true,
+	"Expires":             true,
+}
+
+func checkSupportedServeHeaders(operation string, headers http.Header, supported map[string]bool) error {
+	for name := range headers {
+		canonical := http.CanonicalHeaderKey(name)
+		if !supported[canonical] {
+			return fmt.Errorf("served %s does not support header %q", operation, name)
+		}
+	}
+	return nil
 }
 
 func copyAndHash(dst io.Writer, src io.Reader) (int64, string, error) {
@@ -530,10 +589,10 @@ func scopedStorePrefix(basePrefix string, name string, namespace ...string) (str
 	return khttp.JoinPreserve(basePrefix, scope), nil
 }
 
-func buildTransferURL(baseURL *url.URL, prefix string, codec URLCodec, op transferOperation, key string, opts ...TransferOption) (*url.URL, error) {
+func buildTransferURL(baseURL *url.URL, prefix string, codec URLCodec, op transferOperation, key string, headers http.Header) (*url.URL, error) {
 	canonicalPath := khttp.JoinPreserve(prefix, url.PathEscape(key))
 	payload := string(op) + ":" + canonicalPath
-	params := encodeTransferOptions(TransferOptions(opts).Apply())
+	params := encodeTransferHeaders(headers)
 	encoded, encodedParams, err := codec.Encode(payload, params)
 	if err != nil {
 		return nil, err
