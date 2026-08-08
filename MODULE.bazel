@@ -165,6 +165,7 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_config",
     "com_github_aws_aws_sdk_go_v2_credentials",
     "com_github_aws_aws_sdk_go_v2_service_s3",
+    "com_github_aws_smithy_go",
     "com_github_bazelbuild_buildtools",
     "com_github_bazelbuild_remote_apis",
     "com_github_buildbarn_bb_remote_execution",

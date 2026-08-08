@@ -36,9 +36,9 @@ func TestNewLayoutServeWorkspaceHeaderUploadDownload(t *testing.T) {
 	store, err := workspace.Open("app", "ns")
 	require.NoError(t, err)
 
-	upload, err := store.UploadURL(Key("report.txt"), WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(Key("report.txt"), WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("hello blob")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("hello blob"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -76,9 +76,9 @@ func TestNewLayoutServeWorkspaceSidecarUsesMetadataNamespace(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(Key("sidecar.txt"), WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(Key("sidecar.txt"), WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("with metadata")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("with metadata"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -138,7 +138,7 @@ func ExampleNewLayoutServeWorkspace() {
 	if err != nil {
 		panic(err)
 	}
-	upload, err := store.UploadURL(Key("summary.txt"), WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(Key("summary.txt"), WithUploadContentType("text/plain"))
 	if err != nil {
 		panic(err)
 	}
@@ -146,6 +146,7 @@ func ExampleNewLayoutServeWorkspace() {
 	if err != nil {
 		panic(err)
 	}
+	req.Header = uploadHeaders
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		panic(err)
@@ -245,7 +246,7 @@ func ExampleNewLayoutServeWorkspace_sidecar() {
 	if err != nil {
 		panic(err)
 	}
-	upload, err := store.UploadURL(Key("sidecar.txt"), WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(Key("sidecar.txt"), WithUploadContentType("text/plain"))
 	if err != nil {
 		panic(err)
 	}
@@ -253,6 +254,7 @@ func ExampleNewLayoutServeWorkspace_sidecar() {
 	if err != nil {
 		panic(err)
 	}
+	req.Header = uploadHeaders
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		panic(err)
@@ -285,9 +287,14 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 	return parsed
 }
 
-func mustRequest(t *testing.T, method string, url string, body io.Reader) *http.Request {
+func mustRequest(t *testing.T, method string, url string, body io.Reader, headers ...http.Header) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(method, url, body)
 	require.NoError(t, err)
+	for _, header := range headers {
+		for name, values := range header {
+			req.Header[name] = append([]string(nil), values...)
+		}
+	}
 	return req
 }

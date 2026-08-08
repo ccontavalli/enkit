@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/blob"
 )
@@ -308,22 +309,45 @@ func (s *Store) Stat(desc blob.Descriptor) (blob.Stat, error) {
 	return statFromHead(head)
 }
 
-func (s *Store) DownloadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*url.URL, error) {
+func (s *Store) DownloadURL(desc blob.Descriptor, mods ...blob.DownloadModifier) (*url.URL, error) {
 	key, err := s.objectKey(desc.Key())
 	if err != nil {
 		return nil, err
 	}
-	params := blob.TransferOptions(opts).Apply()
+	opts := &blob.DownloadOptions{Headers: http.Header{}}
+	if err := blob.DownloadModifiers(mods).Apply(opts); err != nil {
+		return nil, err
+	}
 
 	input := &s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	}
-	if params.ContentType != "" {
-		input.ResponseContentType = aws.String(params.ContentType)
-	}
-	if params.Filename != "" {
-		input.ResponseContentDisposition = aws.String(contentDisposition(params.Filename))
+	for name, values := range opts.Headers {
+		if len(values) != 1 {
+			return nil, fmt.Errorf("S3 download header %q requires exactly one value", name)
+		}
+		value := values[0]
+		switch http.CanonicalHeaderKey(name) {
+		case "Cache-Control":
+			input.ResponseCacheControl = aws.String(value)
+		case "Content-Disposition":
+			input.ResponseContentDisposition = aws.String(value)
+		case "Content-Encoding":
+			input.ResponseContentEncoding = aws.String(value)
+		case "Content-Language":
+			input.ResponseContentLanguage = aws.String(value)
+		case "Content-Type":
+			input.ResponseContentType = aws.String(value)
+		case "Expires":
+			expires, err := http.ParseTime(value)
+			if err != nil {
+				return nil, fmt.Errorf("S3 download header %q requires an HTTP date: %w", name, err)
+			}
+			input.ResponseExpires = aws.Time(expires)
+		default:
+			return nil, fmt.Errorf("S3 download does not support response header %q", name)
+		}
 	}
 
 	resp, err := s.presign.PresignGetObject(context.Background(), input, func(po *s3.PresignOptions) {
@@ -335,31 +359,43 @@ func (s *Store) DownloadURL(desc blob.Descriptor, opts ...blob.TransferOption) (
 	return url.Parse(resp.URL)
 }
 
-func (s *Store) UploadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*url.URL, error) {
+func (s *Store) UploadURL(desc blob.Descriptor, mods ...blob.UploadModifier) (*url.URL, http.Header, error) {
 	key, err := s.objectKey(desc.Key())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	params := blob.TransferOptions(opts).Apply()
+	opts := &blob.UploadOptions{Headers: http.Header{}}
+	if err := blob.UploadModifiers(mods).Apply(opts); err != nil {
+		return nil, nil, err
+	}
 
 	input := &s3.PutObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	}
-	if params.ContentType != "" {
-		input.ContentType = aws.String(params.ContentType)
-	}
-	if params.Filename != "" {
-		input.ContentDisposition = aws.String(contentDisposition(params.Filename))
-	}
 
 	resp, err := s.presign.PresignPutObject(context.Background(), input, func(po *s3.PresignOptions) {
 		po.Expires = s.expiry
+		po.ClientOptions = append(po.ClientOptions, withS3RequestHeaders(opts.Headers))
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return url.Parse(resp.URL)
+	u, err := url.Parse(resp.URL)
+	if err != nil {
+		return nil, nil, err
+	}
+	return u, resp.SignedHeader, nil
+}
+
+func withS3RequestHeaders(headers http.Header) func(*s3.Options) {
+	return func(opts *s3.Options) {
+		for name, values := range headers {
+			for _, value := range values {
+				opts.APIOptions = append(opts.APIOptions, smithyhttp.AddHeaderValue(name, value))
+			}
+		}
+	}
 }
 
 func (s *Store) Delete(desc blob.Descriptor) error {
@@ -398,11 +434,6 @@ func cleanPrefix(prefix string) string {
 		p += "/"
 	}
 	return p
-}
-
-func contentDisposition(filename string) string {
-	name := strings.ReplaceAll(filename, "\"", "")
-	return fmt.Sprintf("attachment; filename=\"%s\"", name)
 }
 
 var _ blob.Store = (*Store)(nil)

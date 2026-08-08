@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"testing"
 
@@ -95,8 +96,10 @@ func ExampleNewHeaderLayout() {
 		panic(err)
 	}
 	if err := writer.Metadata(&Metadata{
-		Filename:    "item.txt",
-		ContentType: "text/plain",
+		Headers: http.Header{
+			"Content-Disposition": {"attachment; filename=item.txt"},
+			"Content-Type":        {"text/plain"},
+		},
 	}); err != nil {
 		panic(err)
 	}
@@ -122,12 +125,12 @@ func ExampleNewHeaderLayout() {
 	}
 
 	fmt.Println("payload:", string(data))
-	fmt.Println("filename:", metadata.Filename)
-	fmt.Println("content type:", metadata.ContentType)
+	fmt.Println("content disposition:", metadata.Headers.Get("Content-Disposition"))
+	fmt.Println("content type:", metadata.Headers.Get("Content-Type"))
 
 	// Output:
 	// payload: inline metadata
-	// filename: item.txt
+	// content disposition: attachment; filename=item.txt
 	// content type: text/plain
 }
 
@@ -148,8 +151,10 @@ func ExampleNewSidecarLayout() {
 		panic(err)
 	}
 	if err := writer.Metadata(&Metadata{
-		Filename:    "item.txt",
-		ContentType: "text/plain",
+		Headers: http.Header{
+			"Content-Disposition": {"attachment; filename=item.txt"},
+			"Content-Type":        {"text/plain"},
+		},
 	}); err != nil {
 		panic(err)
 	}
@@ -175,12 +180,12 @@ func ExampleNewSidecarLayout() {
 	}
 
 	fmt.Println("payload:", string(data))
-	fmt.Println("filename:", metadata.Filename)
-	fmt.Println("content type:", metadata.ContentType)
+	fmt.Println("content disposition:", metadata.Headers.Get("Content-Disposition"))
+	fmt.Println("content type:", metadata.Headers.Get("Content-Type"))
 
 	// Output:
 	// payload: separate metadata
-	// filename: item.txt
+	// content disposition: attachment; filename=item.txt
 	// content type: text/plain
 }
 

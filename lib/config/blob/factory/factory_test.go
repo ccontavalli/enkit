@@ -178,7 +178,7 @@ func TestS3KeyCodecOptionOverridesRemoteDefault(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("path/key%"))
+	upload, _, err := store.UploadURL(blob.Key("path/key%"))
 	require.NoError(t, err)
 
 	assert.Contains(t, upload.EscapedPath(), "/app/path/key%25")
@@ -219,9 +219,9 @@ func TestNewSelfServeHeaderWorkspaceUploadDownload(t *testing.T) {
 	store, err := workspace.Open("app", "ns")
 	require.NoError(t, err)
 
-	upload, err := store.UploadURL(blob.Key("report.txt"), blob.WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("report.txt"), blob.WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("hello blob")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("hello blob"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -290,9 +290,9 @@ func TestCommonRawKeyCodecReachesSelfServeBackend(t *testing.T) {
 	defer workspace.Close()
 	store, err := workspace.Open("app", "namespace")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("legacy%name"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("legacy%name"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -325,9 +325,9 @@ func TestSelfServePayloadStoreKeyCodecOverrideWins(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("legacy%name"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("legacy%name"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -354,9 +354,9 @@ func TestNewSelfServeWorkspaceWithoutFlags(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("programmatic.txt"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("programmatic.txt"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("no flags")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("no flags"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -379,13 +379,13 @@ func TestSelfServeTokenURLRejectsTampering(t *testing.T) {
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
 
-	upload, err := store.UploadURL(blob.Key("report.txt"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("report.txt"))
 	require.NoError(t, err)
 	values := upload.Query()
 	values.Set("token", values.Get("token")+"tampered")
 	upload.RawQuery = values.Encode()
 
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("hello blob")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("hello blob"), uploadHeaders))
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
@@ -412,9 +412,9 @@ func TestSelfServeEncryptedHeaderStoresEncryptedPayload(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("private/secret%.bin"), blob.WithContentType("application/octet-stream"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("private/secret%.bin"), blob.WithUploadContentType("application/octet-stream"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("secret payload")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("secret payload"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -457,9 +457,9 @@ func TestSelfServeEncryptedStreamEncodesKeyOnce(t *testing.T) {
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
 	key := blob.Key("private/stream%.bin")
-	upload, err := store.UploadURL(key)
+	upload, uploadHeaders, err := store.UploadURL(key)
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("stream payload")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("stream payload"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -499,9 +499,9 @@ func TestSelfServeSidecarLayoutUsesMetadataStore(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("sidecar.txt"), blob.WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("sidecar.txt"), blob.WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("with metadata")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("with metadata"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -545,9 +545,9 @@ func TestCommonRawKeyCodecReachesSidecarMetadata(t *testing.T) {
 
 	store, err := workspace.Open("app")
 	require.NoError(t, err)
-	upload, err := store.UploadURL(blob.Key("legacy%name"), blob.WithContentType("text/plain"))
+	upload, uploadHeaders, err := store.UploadURL(blob.Key("legacy%name"), blob.WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload")))
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload"), uploadHeaders))
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.NoError(t, resp.Body.Close())
@@ -641,9 +641,14 @@ func (w *closeTrackingStreamWorkspace) Close() error {
 	return nil
 }
 
-func mustRequest(t *testing.T, method string, url string, body io.Reader) *http.Request {
+func mustRequest(t *testing.T, method string, url string, body io.Reader, headers ...http.Header) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(method, url, body)
 	require.NoError(t, err)
+	for _, header := range headers {
+		for name, values := range header {
+			req.Header[name] = append([]string(nil), values...)
+		}
+	}
 	return req
 }

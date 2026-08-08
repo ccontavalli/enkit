@@ -129,9 +129,98 @@ func TestListStopsPagingOnCallbackError(t *testing.T) {
 	assert.Equal(t, int32(1), calls.Load())
 }
 
-func TestContentDisposition(t *testing.T) {
-	assert.Equal(t, "attachment; filename=\"report.pdf\"", contentDisposition("report.pdf"))
-	assert.Equal(t, "attachment; filename=\"badname\"", contentDisposition("bad\"name"))
+func TestUploadURLReturnsSignedHeaders(t *testing.T) {
+	store := newListTestStore(t, http.NotFoundHandler())
+
+	upload, headers, err := store.UploadURL(
+		blob.Key("report.pdf"),
+		blob.WithUploadContentType("application/pdf"),
+		blob.WithUploadFilename("report.pdf"),
+		blob.WithUploadHeader("X-Amz-Meta-Robots", "noindex"),
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, "application/pdf", headers.Get("Content-Type"))
+	assert.Equal(t, `attachment; filename=report.pdf`, headers.Get("Content-Disposition"))
+	assert.Equal(t, "noindex", headers.Get("X-Amz-Meta-Robots"))
+	assert.Equal(t, upload.Host, headers.Get("Host"))
+	signed := upload.Query().Get("X-Amz-SignedHeaders")
+	assert.Contains(t, signed, "content-type")
+	assert.Contains(t, signed, "content-disposition")
+	assert.Contains(t, signed, "x-amz-meta-robots")
+}
+
+func TestDownloadURLMapsResponseHeaderOverrides(t *testing.T) {
+	store := newListTestStore(t, http.NotFoundHandler())
+	expires := time.Date(2030, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+	download, err := store.DownloadURL(
+		blob.Key("report.pdf"),
+		blob.WithDownloadContentType("application/pdf"),
+		blob.WithDownloadFilename("download.pdf"),
+		blob.WithDownloadHeader("Cache-Control", "private"),
+		blob.WithDownloadHeader("Expires", expires.Format(http.TimeFormat)),
+	)
+
+	require.NoError(t, err)
+	query := download.Query()
+	assert.Equal(t, "application/pdf", query.Get("response-content-type"))
+	assert.Equal(t, `attachment; filename=download.pdf`, query.Get("response-content-disposition"))
+	assert.Equal(t, "private", query.Get("response-cache-control"))
+	assert.Equal(t, expires.Format(http.TimeFormat), query.Get("response-expires"))
+}
+
+func TestDownloadURLRejectsUnsupportedResponseHeaders(t *testing.T) {
+	store := newListTestStore(t, http.NotFoundHandler())
+
+	_, err := store.DownloadURL(blob.Key("report.pdf"), blob.WithDownloadHeader("X-Robots-Tag", "noindex"))
+	assert.EqualError(t, err, `S3 download does not support response header "X-Robots-Tag"`)
+}
+
+func TestUploadURLPassesArbitraryHeadersToS3Signer(t *testing.T) {
+	store := newListTestStore(t, http.NotFoundHandler())
+
+	upload, headers, err := store.UploadURL(
+		blob.Key("report.pdf"),
+		blob.WithUploadHeader("X-Robots-Tag", "noindex"),
+		blob.WithUploadHeader("X-Amz-Copy-Source", "/private/source"),
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, "noindex", headers.Get("X-Robots-Tag"))
+	assert.Equal(t, "/private/source", headers.Get("X-Amz-Copy-Source"))
+	signed := upload.Query().Get("X-Amz-SignedHeaders")
+	assert.Contains(t, signed, "x-robots-tag")
+	assert.Contains(t, signed, "x-amz-copy-source")
+}
+
+func TestUploadURLAllowsExplicitPutObjectAmzHeaders(t *testing.T) {
+	store := newListTestStore(t, http.NotFoundHandler())
+
+	upload, headers, err := store.UploadURL(
+		blob.Key("report.pdf"),
+		blob.WithUploadHeader("X-Amz-Storage-Class", "STANDARD_IA"),
+		blob.WithUploadHeader("X-Amz-Tagging", "classification=internal"),
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, "STANDARD_IA", headers.Get("X-Amz-Storage-Class"))
+	assert.Equal(t, "classification=internal", headers.Get("X-Amz-Tagging"))
+	signed := upload.Query().Get("X-Amz-SignedHeaders")
+	assert.Contains(t, signed, "x-amz-storage-class")
+	assert.Contains(t, signed, "x-amz-tagging")
+}
+
+func TestUploadURLPassesMultipleHeaderValuesToS3Signer(t *testing.T) {
+	store := newListTestStore(t, http.NotFoundHandler())
+
+	_, headers, err := store.UploadURL(
+		blob.Key("report.pdf"),
+		blob.WithUploadHeader("Cache-Control", "private", "no-store"),
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"private", "no-store"}, headers.Values("Cache-Control"))
 }
 
 func TestFromFlags(t *testing.T) {

@@ -2,6 +2,7 @@ package blob
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/ccontavalli/enkit/lib/config"
@@ -102,20 +103,20 @@ func (s *CodecStore) Stat(desc Descriptor) (Stat, error) {
 	return s.store.Stat(Key(key))
 }
 
-func (s *CodecStore) DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
+func (s *CodecStore) DownloadURL(desc Descriptor, mods ...DownloadModifier) (*url.URL, error) {
 	key, err := s.codec.Encode(desc.Key())
 	if err != nil {
 		return nil, err
 	}
-	return s.store.DownloadURL(Key(key), opts...)
+	return s.store.DownloadURL(Key(key), mods...)
 }
 
-func (s *CodecStore) UploadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
+func (s *CodecStore) UploadURL(desc Descriptor, mods ...UploadModifier) (*url.URL, http.Header, error) {
 	key, err := s.codec.Encode(desc.Key())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.store.UploadURL(Key(key), opts...)
+	return s.store.UploadURL(Key(key), mods...)
 }
 
 func (s *CodecStore) Delete(desc Descriptor) error {

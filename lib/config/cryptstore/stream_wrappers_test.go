@@ -183,9 +183,9 @@ func TestServeStoreWithEncryptedStreamLoader(t *testing.T) {
 	store, err := blob.NewServeStore(layout, mux.HandleFunc, baseURL, blob.WithPrefix("/blobs/"))
 	require.NoError(t, err)
 
-	uploadURL, err := store.UploadURL(blob.Key("item"), blob.WithFilename("item.txt"), blob.WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(blob.Key("item"), blob.WithUploadFilename("item.txt"), blob.WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	require.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"))
+	require.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders))
 
 	stored, err := raw.Read("item")
 	require.NoError(t, err)
@@ -218,9 +218,9 @@ func TestHeaderLayoutWithPayloadCodecKeepsMetadataHeaderCleartext(t *testing.T) 
 	store, err := blob.NewServeStore(layout, mux.HandleFunc, baseURL, blob.WithPrefix("/blobs/"))
 	require.NoError(t, err)
 
-	uploadURL, err := store.UploadURL(blob.Key("item"), blob.WithFilename("item.txt"), blob.WithContentType("text/plain"))
+	uploadURL, uploadHeaders, err := store.UploadURL(blob.Key("item"), blob.WithUploadFilename("item.txt"), blob.WithUploadContentType("text/plain"))
 	require.NoError(t, err)
-	require.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world"))
+	require.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders))
 
 	stored, err := raw.Read("item")
 	require.NoError(t, err)
@@ -240,10 +240,15 @@ func TestHeaderLayoutWithPayloadCodecKeepsMetadataHeaderCleartext(t *testing.T) 
 	assert.Contains(t, resp.Header.Get("Content-Disposition"), "item.txt")
 }
 
-func doRequest(method string, target *url.URL, body string) error {
+func doRequest(method string, target *url.URL, body string, headers ...http.Header) error {
 	req, err := http.NewRequest(method, target.String(), strings.NewReader(body))
 	if err != nil {
 		return err
+	}
+	for _, header := range headers {
+		for name, values := range header {
+			req.Header[name] = append([]string(nil), values...)
+		}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

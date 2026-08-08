@@ -2,6 +2,7 @@ package blob
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 	"time"
@@ -117,14 +118,14 @@ func (t *testBlobStore) Stat(desc Descriptor) (Stat, error) {
 	return Stat{Size: 5, LastModified: time.Unix(123, 0), Checksum: "checksum", ChecksumAlgorithm: "sha256"}, nil
 }
 
-func (t *testBlobStore) DownloadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
+func (t *testBlobStore) DownloadURL(desc Descriptor, _ ...DownloadModifier) (*url.URL, error) {
 	t.lastKey = desc.Key()
 	return &url.URL{Path: "/"}, nil
 }
 
-func (t *testBlobStore) UploadURL(desc Descriptor, _ ...TransferOption) (*url.URL, error) {
+func (t *testBlobStore) UploadURL(desc Descriptor, _ ...UploadModifier) (*url.URL, http.Header, error) {
 	t.lastKey = desc.Key()
-	return &url.URL{Path: "/"}, nil
+	return &url.URL{Path: "/"}, nil, nil
 }
 
 func (t *testBlobStore) Delete(desc Descriptor) error {

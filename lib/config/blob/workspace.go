@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -97,12 +98,12 @@ func (s *prefixedStore) Stat(desc Descriptor) (Stat, error) {
 	return s.store.Stat(Key(s.prefix + desc.Key()))
 }
 
-func (s *prefixedStore) DownloadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
-	return s.store.DownloadURL(Key(s.prefix+desc.Key()), opts...)
+func (s *prefixedStore) DownloadURL(desc Descriptor, mods ...DownloadModifier) (*url.URL, error) {
+	return s.store.DownloadURL(Key(s.prefix+desc.Key()), mods...)
 }
 
-func (s *prefixedStore) UploadURL(desc Descriptor, opts ...TransferOption) (*url.URL, error) {
-	return s.store.UploadURL(Key(s.prefix+desc.Key()), opts...)
+func (s *prefixedStore) UploadURL(desc Descriptor, mods ...UploadModifier) (*url.URL, http.Header, error) {
+	return s.store.UploadURL(Key(s.prefix+desc.Key()), mods...)
 }
 
 func (s *prefixedStore) Delete(desc Descriptor) error {

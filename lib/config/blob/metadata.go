@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 )
 
 const (
@@ -19,8 +20,7 @@ var ErrMetadataUnsupported = errors.New("blob metadata unsupported")
 
 // Metadata describes blob attributes that affect download response headers.
 type Metadata struct {
-	Filename    string `json:"filename,omitempty"`
-	ContentType string `json:"content_type,omitempty"`
+	Headers http.Header `json:"headers,omitempty"`
 }
 
 func encodeHeader(meta interface{}) ([]byte, error) {

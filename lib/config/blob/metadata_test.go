@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -12,8 +13,12 @@ import (
 
 func TestHeaderRoundTrip(t *testing.T) {
 	meta := Metadata{
-		Filename:    "file.txt",
-		ContentType: "text/plain",
+		Headers: http.Header{
+			"Cache-Control":       {"private"},
+			"Content-Disposition": {`attachment; filename=file.txt`},
+			"Content-Language":    {"en"},
+			"Content-Type":        {"text/plain"},
+		},
 	}
 	buf, err := encodeHeader(meta)
 	assert.NoError(t, err, "encodeHeader error")
@@ -36,7 +41,7 @@ func TestHeaderRoundTrip(t *testing.T) {
 
 func TestHeaderTooLarge(t *testing.T) {
 	meta := Metadata{
-		Filename: strings.Repeat("a", headerSize),
+		Headers: http.Header{"X-Large": {strings.Repeat("a", headerSize)}},
 	}
 	_, err := encodeHeader(meta)
 	assert.Error(t, err, "expected encodeHeader to fail for oversized metadata")
@@ -53,8 +58,10 @@ func TestHeaderRoundTripOpaqueState(t *testing.T) {
 
 	state := customState{
 		Metadata: Metadata{
-			Filename:    "file.txt",
-			ContentType: "text/plain",
+			Headers: http.Header{
+				"Content-Disposition": {`attachment; filename=file.txt`},
+				"Content-Type":        {"text/plain"},
+			},
 		},
 		Stat: Stat{
 			Size:              12,

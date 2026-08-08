@@ -180,7 +180,10 @@ func TestCopyOneChecksumWithoutAlgorithmsFallsBackToPayload(t *testing.T) {
 
 func TestCopyOneMetadataOnlyComparisonIsExplicitlyPayloadBlind(t *testing.T) {
 	state := storedMetadata{
-		Metadata:          blob.Metadata{ContentType: "text/plain", Filename: "item.txt"},
+		Metadata: blob.Metadata{Headers: http.Header{
+			"Content-Disposition": {"attachment; filename=item.txt"},
+			"Content-Type":        {"text/plain"},
+		}},
 		MetadataAvailable: true,
 	}
 	source := &stubObjectStore{
@@ -205,6 +208,30 @@ func TestCopyOneMetadataOnlyComparisonIsExplicitlyPayloadBlind(t *testing.T) {
 	)
 
 	assert.Equal(t, "equal", result.Status)
+}
+
+func TestEqualStoredMetadataCanonicalizesContentDisposition(t *testing.T) {
+	unquoted := storedMetadata{Metadata: blob.Metadata{Headers: http.Header{
+		"Content-Disposition": {`attachment; filename=item.txt`},
+	}}}
+	quoted := storedMetadata{Metadata: blob.Metadata{Headers: http.Header{
+		"Content-Disposition": {`attachment; filename="item.txt"`},
+	}}}
+
+	assert.True(t, equalStoredMetadata(unquoted, quoted))
+	assert.True(t, equalStoredMetadata(quoted, unquoted))
+}
+
+func TestEqualStoredMetadataCoalescesHeaderValues(t *testing.T) {
+	separate := storedMetadata{Metadata: blob.Metadata{Headers: http.Header{
+		"Cache-Control": {"private", "no-store"},
+	}}}
+	coalesced := storedMetadata{Metadata: blob.Metadata{Headers: http.Header{
+		"Cache-Control": {"private,no-store"},
+	}}}
+
+	assert.True(t, equalStoredMetadata(separate, coalesced))
+	assert.True(t, equalStoredMetadata(coalesced, separate))
 }
 
 type codedAPIError struct {
@@ -304,7 +331,7 @@ func TestBackupStreamsOnceAndPreservesOpaqueBackendChecksum(t *testing.T) {
 	assert.Equal(t, "format.json", header.Name)
 	var format archiveFormat
 	require.NoError(t, decodeTarJSON(tr, header.Size, &format))
-	assert.Equal(t, 1, format.Version)
+	assert.Equal(t, archiveFormatVersion, format.Version)
 	assert.Equal(t, "app", format.App)
 
 	header, err = tr.Next()
@@ -319,6 +346,88 @@ func TestBackupStreamsOnceAndPreservesOpaqueBackendChecksum(t *testing.T) {
 	data, err := io.ReadAll(tr)
 	require.NoError(t, err)
 	assert.Equal(t, payload, string(data))
+}
+
+func TestBackupRestorePreservesMetadataHeaders(t *testing.T) {
+	const payload = "compressed payload"
+	want := blob.Metadata{
+		Headers: http.Header{
+			"Cache-Control":       {"private, max-age=60"},
+			"Content-Disposition": {"attachment; filename=payload.txt.gz"},
+			"Content-Encoding":    {"gzip"},
+			"Content-Language":    {"en"},
+			"Content-Type":        {"text/plain"},
+			"X-Amz-Meta-Team":     {"storage"},
+		},
+	}
+	source := &stubObjectStore{
+		list: func(_ context.Context, callback func(blob.Descriptor) error) error {
+			return callback(blob.Key("key"))
+		},
+		openReader: func(context.Context, blob.Descriptor) (io.ReadCloser, storedMetadata, error) {
+			return io.NopCloser(strings.NewReader(payload)), storedMetadata{
+				Metadata:          want,
+				Stat:              blob.Stat{Size: int64(len(payload))},
+				MetadataAvailable: true,
+			}, nil
+		},
+	}
+	var archive bytes.Buffer
+	require.NoError(t, writeBackup(
+		context.Background(),
+		&archive,
+		source,
+		testStoreFlags("source"),
+		nil,
+	))
+
+	var restored blob.Metadata
+	destination := &stubObjectStore{
+		put: func(
+			ctx context.Context,
+			_ blob.Descriptor,
+			reader io.Reader,
+			metadata blob.Metadata,
+			_ time.Time,
+			_ int64,
+		) (int64, error) {
+			restored = metadata
+			return copyContext(ctx, io.Discard, reader)
+		},
+	}
+	require.NoError(t, restoreArchive(
+		context.Background(),
+		bytes.NewReader(archive.Bytes()),
+		destination,
+		"payload",
+		nil,
+	))
+
+	assert.Equal(t, want, restored)
+}
+
+func TestSelfServeMetadataKeepsOnlyPortableHeaders(t *testing.T) {
+	metadata := blob.Metadata{
+		Headers: http.Header{
+			"Cache-Control":       {"private"},
+			"Content-Disposition": {"attachment; filename=item.txt"},
+			"Content-Type":        {"text/plain"},
+			"Expires":             {"Thu, 30 Jul 2026 20:00:00 GMT"},
+			"X-Amz-Meta-Team":     {"storage"},
+			"X-Goog-Meta-Project": {"enkit"},
+		},
+	}
+
+	filtered := selfServeMetadata(metadata)
+
+	assert.Equal(t, blob.Metadata{
+		Headers: http.Header{
+			"Cache-Control":       {"private"},
+			"Content-Disposition": {"attachment; filename=item.txt"},
+			"Content-Type":        {"text/plain"},
+			"Expires":             {"Thu, 30 Jul 2026 20:00:00 GMT"},
+		},
+	}, filtered)
 }
 
 func TestBackupRejectsUnknownSizeWithoutReadingPayload(t *testing.T) {
@@ -350,7 +459,7 @@ func TestRestoreRejectsArchiveWithoutSummary(t *testing.T) {
 	tw := tar.NewWriter(&archive)
 	require.NoError(t, writeTarJSON(tw, "format.json", archiveFormat{
 		Type:      "enkit_blob_backup",
-		Version:   1,
+		Version:   archiveFormatVersion,
 		CreatedAt: time.Now().UTC(),
 		App:       "app",
 	}))
@@ -371,7 +480,7 @@ func TestRestoreRejectsTruncatedArchive(t *testing.T) {
 	tw := tar.NewWriter(&archive)
 	require.NoError(t, writeTarJSON(tw, "format.json", archiveFormat{
 		Type:      "enkit_blob_backup",
-		Version:   1,
+		Version:   archiveFormatVersion,
 		CreatedAt: time.Now().UTC(),
 		App:       "app",
 	}))
@@ -395,7 +504,7 @@ func TestRestoreRejectsCorruptPayloadBeforePutCompletes(t *testing.T) {
 	tw := tar.NewWriter(&archive)
 	require.NoError(t, writeTarJSON(tw, "format.json", archiveFormat{
 		Type:      "enkit_blob_backup",
-		Version:   1,
+		Version:   archiveFormatVersion,
 		CreatedAt: time.Now().UTC(),
 		App:       "app",
 	}))
@@ -436,6 +545,28 @@ func TestRestoreRejectsCorruptPayloadBeforePutCompletes(t *testing.T) {
 	assert.ErrorContains(t, err, "checksum does not match")
 }
 
+func TestRestoreRejectsVersionOneArchive(t *testing.T) {
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	require.NoError(t, writeTarJSON(tw, "format.json", archiveFormat{
+		Type:      "enkit_blob_backup",
+		Version:   1,
+		CreatedAt: time.Now().UTC(),
+		App:       "app",
+	}))
+	require.NoError(t, tw.Close())
+
+	err := restoreArchive(
+		context.Background(),
+		bytes.NewReader(archive.Bytes()),
+		&stubObjectStore{},
+		"payload",
+		nil,
+	)
+
+	assert.ErrorContains(t, err, "unsupported blob backup format")
+}
+
 func TestExactSizeReaderRejectsMismatchedInput(t *testing.T) {
 	for _, test := range []struct {
 		name     string
@@ -464,6 +595,32 @@ func TestExactSizeReaderRejectsMismatchedInput(t *testing.T) {
 	}
 }
 
+func TestRemoteOpenReaderCapturesS3MetadataHeaders(t *testing.T) {
+	expires := time.Date(2030, time.January, 2, 3, 4, 5, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/octet-stream")
+		writer.Header().Set("Expires", expires.Format(http.TimeFormat))
+		writer.Header().Set("X-Amz-Meta-Team", "storage")
+		_, _ = io.WriteString(writer, "payload")
+	}))
+	defer server.Close()
+	download, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	store := &remoteObjectStore{
+		store:  &downloadURLStore{download: download},
+		client: server.Client(),
+	}
+
+	reader, state, err := store.OpenReader(context.Background(), blob.Key("key"))
+	require.NoError(t, err)
+	body, readErr := io.ReadAll(reader)
+	require.NoError(t, errors.Join(readErr, reader.Close()))
+
+	assert.Equal(t, "payload", string(body))
+	assert.Equal(t, expires.Format(http.TimeFormat), state.Metadata.Headers.Get("Expires"))
+	assert.Equal(t, "storage", state.Metadata.Headers.Get("X-Amz-Meta-Team"))
+}
+
 func TestRemotePutUsesFixedLengthHTTPRequests(t *testing.T) {
 	for _, payload := range []string{"", "payload"} {
 		t.Run(fmt.Sprintf("size-%d", len(payload)), func(t *testing.T) {
@@ -488,15 +645,18 @@ func TestRemotePutUsesFixedLengthHTTPRequests(t *testing.T) {
 
 			upload, err := url.Parse(server.URL)
 			require.NoError(t, err)
+			uploadStore := &uploadURLStore{upload: upload}
 			store := &remoteObjectStore{
-				store:  &uploadURLStore{upload: upload},
+				store:  uploadStore,
 				client: server.Client(),
 			}
 			written, err := store.Put(
 				context.Background(),
 				blob.Key("key"),
 				strings.NewReader(payload),
-				blob.Metadata{},
+				blob.Metadata{Headers: http.Header{
+					"X-Amz-Meta-Team": {"storage"},
+				}},
 				time.Time{},
 				int64(len(payload)),
 			)
@@ -508,6 +668,7 @@ func TestRemotePutUsesFixedLengthHTTPRequests(t *testing.T) {
 			assert.Empty(t, request.transferEncoding)
 			assert.Equal(t, payload, request.payload)
 			assert.Equal(t, int64(len(payload)), written)
+			assert.Equal(t, "storage", uploadStore.headers.Get("X-Amz-Meta-Team"))
 		})
 	}
 }
@@ -536,11 +697,29 @@ type stubObjectStore struct {
 
 type uploadURLStore struct {
 	blob.Store
-	upload *url.URL
+	upload  *url.URL
+	headers http.Header
 }
 
-func (s *uploadURLStore) UploadURL(blob.Descriptor, ...blob.TransferOption) (*url.URL, error) {
-	return s.upload, nil
+func (s *uploadURLStore) UploadURL(
+	_ blob.Descriptor,
+	mods ...blob.UploadModifier,
+) (*url.URL, http.Header, error) {
+	opts := &blob.UploadOptions{Headers: http.Header{}}
+	if err := blob.UploadModifiers(mods).Apply(opts); err != nil {
+		return nil, nil, err
+	}
+	s.headers = opts.Headers.Clone()
+	return s.upload, s.headers.Clone(), nil
+}
+
+type downloadURLStore struct {
+	blob.Store
+	download *url.URL
+}
+
+func (s *downloadURLStore) DownloadURL(blob.Descriptor, ...blob.DownloadModifier) (*url.URL, error) {
+	return s.download, nil
 }
 
 func (s *stubObjectStore) List(ctx context.Context, callback func(blob.Descriptor) error) error {
