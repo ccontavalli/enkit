@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"github.com/ccontavalli/enkit/lib/cache"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
-	"github.com/ccontavalli/enkit/lib/config/remote"
+	"github.com/ccontavalli/enkit/lib/config/webdav"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp/downloader"
 	"github.com/ccontavalli/enkit/lib/khttp/kcache"
@@ -120,7 +120,7 @@ type options struct {
 
 	// Options set when performing TXT DNS queries to discover the endpoint to fetch the configuration from.
 	// Those DNS options do not affect normal resolution of DNS queries.
-	dnso remote.DNSModifiers
+	dnso webdav.DNSModifiers
 
 	// Our beloved logging framework.
 	log logger.Logger
@@ -147,7 +147,7 @@ func DefaultOptions() *options {
 
 type Modifier func(*options) error
 
-func WithDNSOptions(mods ...remote.DNSModifier) Modifier {
+func WithDNSOptions(mods ...webdav.DNSModifier) Modifier {
 	return func(o *options) error {
 		o.dnso = append(o.dnso, mods...)
 		return nil
@@ -241,7 +241,7 @@ func (mods Modifiers) Apply(o *options) {
 
 type Flags struct {
 	Downloader     *downloader.Flags
-	DNS            *remote.DNSFlags
+	DNS            *webdav.DNSFlags
 	RecursionLimit int
 }
 
@@ -249,7 +249,7 @@ func DefaultFlags() *Flags {
 	options := DefaultOptions()
 	flags := &Flags{
 		Downloader:     downloader.DefaultFlags(),
-		DNS:            remote.DefaultDNSFlags(),
+		DNS:            webdav.DefaultDNSFlags(),
 		RecursionLimit: options.recursionLimit,
 	}
 
@@ -276,7 +276,7 @@ func FromFlags(fl *Flags) Modifier {
 			return nil
 		}
 		o.dlo = append(o.dlo, downloader.FromFlags(fl.Downloader))
-		o.dnso = append(o.dnso, remote.FromDNSFlags(fl.DNS))
+		o.dnso = append(o.dnso, webdav.FromDNSFlags(fl.DNS))
 		o.recursionLimit = fl.RecursionLimit
 		return nil
 	}
@@ -307,16 +307,16 @@ func NewConfigAugmenterFromDNS(cs cache.Store, domain string, binary string, mod
 		return nil, err
 	}
 
-	dns := remote.NewDNS(domain, append([]remote.DNSModifier{remote.WithLogger(options.log)}, options.dnso...)...)
+	dns := webdav.NewDNS(domain, append([]webdav.DNSModifier{webdav.WithLogger(options.log)}, options.dnso...)...)
 	eps, errs := dns.GetEndpoints()
 	if len(eps) <= 0 {
 		// try fallback endpoint
-		var ep remote.Endpoint
+		var ep webdav.Endpoint
 		err := marshal.UnmarshalFile(fallback, &ep)
 		if err != nil {
 			return nil, multierror.NewOr(errs, fmt.Errorf("no endpoints for domain '%s' could be detected - configure TXT records for %s? No connectivity?", domain, dns.Name()))
 		}
-		eps = []remote.Endpoint{ep}
+		eps = []webdav.Endpoint{ep}
 	}
 
 	type Options struct {

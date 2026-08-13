@@ -14,7 +14,7 @@ go_library(
     deps = [
         "//lib/cache",
         "//lib/config/marshal",
-        "//lib/config/remote",
+        "//lib/config/webdav",
         "//lib/karchive",
         "//lib/kflags",
         "//lib/khttp/downloader",

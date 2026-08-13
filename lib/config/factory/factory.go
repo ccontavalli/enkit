@@ -20,8 +20,8 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/datastore"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
-	"github.com/ccontavalli/enkit/lib/config/remote"
 	"github.com/ccontavalli/enkit/lib/config/sqlite"
+	"github.com/ccontavalli/enkit/lib/config/webdav"
 	"github.com/ccontavalli/enkit/lib/kflags"
 )
 
@@ -34,7 +34,7 @@ const (
 type Flags struct {
 	// StoreType determines the backend and optional format to use.
 	// Examples: "directory:toml", "directory:multi", "memory:json",
-	// "bbolt:json", "crypto:directory:toml".
+	// "bbolt:json", "webdav:json", "crypto:directory:toml".
 	StoreType string
 	// Atomic enables backend support for atomic descriptors. All clients sharing
 	// one persistent backend must use the same setting.
@@ -47,8 +47,8 @@ type Flags struct {
 	SQLite *sqlite.Flags
 	// Bbolt holds bbolt-specific configuration.
 	Bbolt *bbolt.Flags
-	// Remote holds WebDAV-specific configuration.
-	Remote *remote.Flags
+	// WebDAV holds WebDAV-specific configuration.
+	WebDAV *webdav.Flags
 	// Crypt holds cryptstore-specific configuration used when StoreType has a
 	// "crypto:" prefix.
 	Crypt *cryptstore.Flags
@@ -65,7 +65,7 @@ func DefaultFlags() *Flags {
 		Bbolt:     bbolt.DefaultFlags(),
 		Datastore: datastore.DefaultFlags(),
 		Directory: directory.DefaultFlags(),
-		Remote:    remote.DefaultFlags(),
+		WebDAV:    webdav.DefaultFlags(),
 		Crypt:     cryptstore.DefaultFlags(),
 	}
 }
@@ -126,7 +126,7 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	f.Bbolt.Register(set, prefix)
 	f.Datastore.Register(set, prefix)
 	f.Directory.Register(set, prefix)
-	f.Remote.Register(set, prefix)
+	f.WebDAV.Register(set, prefix)
 	if f.Crypt == nil {
 		f.Crypt = cryptstore.DefaultFlags()
 	}

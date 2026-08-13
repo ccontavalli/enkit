@@ -184,17 +184,17 @@
         },
         {
           "targetConfigured": {
-            "label": "//lib/config/remote:go_default_library"
+            "label": "//lib/config/webdav:go_default_library"
           }
         },
         {
           "targetConfigured": {
-            "label": "//lib/config/remote:remote"
+            "label": "//lib/config/webdav:webdav"
           }
         },
         {
           "targetConfigured": {
-            "label": "//lib/config/remote:remote_test"
+            "label": "//lib/config/webdav:webdav_test"
           }
         },
         {
@@ -762,13 +762,13 @@
     "buildEvent": {
       "id": {
         "targetConfigured": {
-          "label": "//lib/config/remote:go_default_library"
+          "label": "//lib/config/webdav:go_default_library"
         }
       },
       "children": [
         {
           "targetCompleted": {
-            "label": "//lib/config/remote:go_default_library",
+            "label": "//lib/config/webdav:go_default_library",
             "configuration": {
               "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
             }
@@ -789,13 +789,13 @@
     "buildEvent": {
       "id": {
         "targetConfigured": {
-          "label": "//lib/config/remote:remote"
+          "label": "//lib/config/webdav:webdav"
         }
       },
       "children": [
         {
           "targetCompleted": {
-            "label": "//lib/config/remote:remote",
+            "label": "//lib/config/webdav:webdav",
             "configuration": {
               "id": "6108004a910e0765fd3d37cdfbc0ce944f041291d9159cceeceb1098fd13dbc8"
             }
@@ -816,13 +816,13 @@
     "buildEvent": {
       "id": {
         "targetConfigured": {
-          "label": "//lib/config/remote:remote_test"
+          "label": "//lib/config/webdav:webdav_test"
         }
       },
       "children": [
         {
           "targetCompleted": {
-            "label": "//lib/config/remote:remote_test",
+            "label": "//lib/config/webdav:webdav_test",
             "configuration": {
               "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
             }
@@ -1659,7 +1659,7 @@
               "k8-fastbuild",
               "bin"
             ],
-            "name": "lib/config/remote/remote.a",
+            "name": "lib/config/webdav/webdav.a",
             "digest": "1f1ce323fdd0ed0fa4eff22065e95276281a2340837e184276d5e118ea508c0e",
             "length": "240282"
           }
@@ -1676,7 +1676,7 @@
     "buildEvent": {
       "id": {
         "targetCompleted": {
-          "label": "//lib/config/remote:remote",
+          "label": "//lib/config/webdav:webdav",
           "configuration": {
             "id": "6108004a910e0765fd3d37cdfbc0ce944f041291d9159cceeceb1098fd13dbc8"
           }
@@ -1701,7 +1701,7 @@
               "k8-fastbuild",
               "bin"
             ],
-            "name": "lib/config/remote/remote.a",
+            "name": "lib/config/webdav/webdav.a",
             "digest": "1f1ce323fdd0ed0fa4eff22065e95276281a2340837e184276d5e118ea508c0e",
             "length": "240282"
           }
@@ -1718,7 +1718,7 @@
     "buildEvent": {
       "id": {
         "targetCompleted": {
-          "label": "//lib/config/remote:go_default_library",
+          "label": "//lib/config/webdav:go_default_library",
           "configuration": {
             "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
           }
@@ -1743,7 +1743,7 @@
               "k8-fastbuild",
               "bin"
             ],
-            "name": "lib/config/remote/remote.a",
+            "name": "lib/config/webdav/webdav.a",
             "digest": "1f1ce323fdd0ed0fa4eff22065e95276281a2340837e184276d5e118ea508c0e",
             "length": "240282"
           }
@@ -2583,7 +2583,7 @@
               "k8-fastbuild",
               "bin"
             ],
-            "name": "lib/config/remote/remote_test_/remote_test",
+            "name": "lib/config/webdav/webdav_test_/webdav_test",
             "digest": "93044b700da076dfc3efc166ac222ecd141d69c622aeb292da99a3443b66255e",
             "length": "4153677"
           }
@@ -2600,7 +2600,7 @@
     "buildEvent": {
       "id": {
         "targetCompleted": {
-          "label": "//lib/config/remote:remote_test",
+          "label": "//lib/config/webdav:webdav_test",
           "configuration": {
             "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
           }
@@ -2609,7 +2609,7 @@
       "children": [
         {
           "testResult": {
-            "label": "//lib/config/remote:remote_test",
+            "label": "//lib/config/webdav:webdav_test",
             "configuration": {
               "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
             },
@@ -2620,7 +2620,7 @@
         },
         {
           "testSummary": {
-            "label": "//lib/config/remote:remote_test",
+            "label": "//lib/config/webdav:webdav_test",
             "configuration": {
               "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
             }
@@ -2646,7 +2646,7 @@
               "k8-fastbuild",
               "bin"
             ],
-            "name": "lib/config/remote/remote_test_/remote_test",
+            "name": "lib/config/webdav/webdav_test_/webdav_test",
             "digest": "93044b700da076dfc3efc166ac222ecd141d69c622aeb292da99a3443b66255e",
             "length": "4153677"
           }
@@ -2788,7 +2788,7 @@
     "buildEvent": {
       "id": {
         "testResult": {
-          "label": "//lib/config/remote:remote_test",
+          "label": "//lib/config/webdav:webdav_test",
           "configuration": {
             "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
           },
@@ -2821,7 +2821,7 @@
     "buildEvent": {
       "id": {
         "testSummary": {
-          "label": "//lib/config/remote:remote_test",
+          "label": "//lib/config/webdav:webdav_test",
           "configuration": {
             "id": "5ed1b81fd3336c29b5c9f3f8cc2d4e1dfc9a8cf49b97257708c8a1e539c9ddf3"
           }

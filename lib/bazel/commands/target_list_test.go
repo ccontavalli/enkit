@@ -129,20 +129,20 @@ func TestTargetStatusFromBuildEvents(t *testing.T) {
 						rule:   "go_test",
 						isTest: true,
 					},
-					"//lib/config/remote:go_default_library": {
-						name:   "//lib/config/remote:go_default_library",
+					"//lib/config/webdav:go_default_library": {
+						name:   "//lib/config/webdav:go_default_library",
 						status: bespb.TestStatus_PASSED,
 						rule:   "alias",
 						isTest: false,
 					},
-					"//lib/config/remote:remote": {
-						name:   "//lib/config/remote:remote",
+					"//lib/config/webdav:webdav": {
+						name:   "//lib/config/webdav:webdav",
 						status: bespb.TestStatus_PASSED,
 						rule:   "go_library",
 						isTest: false,
 					},
-					"//lib/config/remote:remote_test": {
-						name:   "//lib/config/remote:remote_test",
+					"//lib/config/webdav:webdav_test": {
+						name:   "//lib/config/webdav:webdav_test",
 						status: bespb.TestStatus_PASSED,
 						rule:   "go_test",
 						isTest: true,
