@@ -16,8 +16,8 @@ go_library(
         "//lib/config/directory",
         "//lib/config/marshal",
         "//lib/config/memory",
-        "//lib/config/remote",
         "//lib/config/sqlite",
+        "//lib/config/webdav",
         "//lib/kflags",
     ],
 )

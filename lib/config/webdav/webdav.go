@@ -1,5 +1,5 @@
-// A config Store able to load and store configs via simple HTTP requests.
-package remote
+// Package webdav provides config storage over WebDAV.
+package webdav
 
 import (
 	"bytes"
@@ -244,21 +244,21 @@ func (d *DNS) GetEndpoints() ([]Endpoint, []error) {
 	return endpoints, errs
 }
 
-func (d *DNS) Open(app string, namespaces ...string) (*Remote, error) {
+func (d *DNS) Open(app string, namespaces ...string) (*Loader, error) {
 	if err := config.ValidateScope(app, namespaces...); err != nil {
 		return nil, err
 	}
 	endpoints, errs := d.GetEndpoints()
 
 	if len(endpoints) > 0 {
-		http, err := NewHTTP(endpoints)
+		workspace, err := New(endpoints)
 		if err != nil {
 			return nil, multierror.New(append(errs, err))
 		}
 		for _, e := range errs {
 			d.log.Infof("endpoint ignored due to error: %s", e)
 		}
-		return http.openRemote(app, namespaces...)
+		return workspace.openLoader(app, namespaces...)
 	}
 
 	return nil, multierror.NewOr(errs, &NotFoundError{Record: d.Name()})
@@ -281,13 +281,13 @@ func DefaultFlags() *Flags {
 }
 
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
-	set.StringArrayVar(&f.URLs, prefix+"config-store-remote-url", f.URLs, "WebDAV config endpoint URL (repeatable)")
-	set.DurationVar(&f.Timeout, prefix+"config-store-remote-timeout", f.Timeout, "WebDAV config request timeout")
+	set.StringArrayVar(&f.URLs, prefix+"config-store-webdav-url", f.URLs, "WebDAV config endpoint URL (repeatable)")
+	set.DurationVar(&f.Timeout, prefix+"config-store-webdav-timeout", f.Timeout, "WebDAV config request timeout")
 	return f
 }
 
 // NewFromFlags constructs a WebDAV workspace from flags.
-func NewFromFlags(flags *Flags, mods ...HTTPModifier) (*HTTP, error) {
+func NewFromFlags(flags *Flags, mods ...Modifier) (*Workspace, error) {
 	if flags == nil {
 		flags = DefaultFlags()
 	}
@@ -295,29 +295,32 @@ func NewFromFlags(flags *Flags, mods ...HTTPModifier) (*HTTP, error) {
 	for _, raw := range flags.URLs {
 		parsed, err := url.Parse(raw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid remote URL %q: %w", raw, err)
+			return nil, fmt.Errorf("invalid WebDAV URL %q: %w", raw, err)
 		}
 		endpoints = append(endpoints, Endpoint{URL: parsed, Timeout: flags.Timeout})
 	}
-	return NewHTTP(endpoints, mods...)
+	return New(endpoints, mods...)
 }
 
-type HTTP struct {
+// Workspace opens WebDAV-backed config loaders and namespace explorers.
+type Workspace struct {
 	endpoints []Endpoint
 	atomic    bool
 }
 
-type HTTPModifier func(*HTTP)
+// Modifier configures a Workspace.
+type Modifier func(*Workspace)
 
 // WithAtomic enables or disables ETag-based atomic descriptor operations.
 // They are enabled by default.
-func WithAtomic(enabled bool) HTTPModifier {
-	return func(http *HTTP) {
-		http.atomic = enabled
+func WithAtomic(enabled bool) Modifier {
+	return func(workspace *Workspace) {
+		workspace.atomic = enabled
 	}
 }
 
-func NewHTTP(endpoints []Endpoint, mods ...HTTPModifier) (*HTTP, error) {
+// New returns a WebDAV workspace using endpoints.
+func New(endpoints []Endpoint, mods ...Modifier) (*Workspace, error) {
 	if len(endpoints) <= 0 {
 		return nil, fmt.Errorf("at least one endpoint must be specified")
 	}
@@ -328,7 +331,7 @@ func NewHTTP(endpoints []Endpoint, mods ...HTTPModifier) (*HTTP, error) {
 		}
 	}
 
-	result := &HTTP{endpoints: endpoints, atomic: true}
+	result := &Workspace{endpoints: endpoints, atomic: true}
 	for _, mod := range mods {
 		if mod != nil {
 			mod(result)
@@ -337,42 +340,42 @@ func NewHTTP(endpoints []Endpoint, mods ...HTTPModifier) (*HTTP, error) {
 	return result, nil
 }
 
-type Remote struct {
-	http *HTTP
-	path string
+type Loader struct {
+	workspace *Workspace
+	path      string
 }
 
-func (u *HTTP) Open(app string, namespaces ...string) (config.Loader, error) {
-	return u.openRemote(app, namespaces...)
+func (u *Workspace) Open(app string, namespaces ...string) (config.Loader, error) {
+	return u.openLoader(app, namespaces...)
 }
 
-func (u *HTTP) openRemote(app string, namespaces ...string) (*Remote, error) {
+func (u *Workspace) openLoader(app string, namespaces ...string) (*Loader, error) {
 	if err := config.ValidateScope(app, namespaces...); err != nil {
 		return nil, err
 	}
-	remotePath, err := encodeRemotePath(append([]string{app}, namespaces...)...)
+	encodedPath, err := encodePath(append([]string{app}, namespaces...)...)
 	if err != nil {
 		return nil, err
 	}
-	return &Remote{http: u, path: remotePath}, nil
+	return &Loader{workspace: u, path: encodedPath}, nil
 }
 
-func (u *HTTP) Explore(app string, namespaces ...string) (config.Explorer, error) {
+func (u *Workspace) Explore(app string, namespaces ...string) (config.Explorer, error) {
 	if err := config.ValidateScope(app, namespaces...); err != nil {
 		return nil, err
 	}
-	remotePath, err := encodeRemotePath(append([]string{app}, namespaces...)...)
+	encodedPath, err := encodePath(append([]string{app}, namespaces...)...)
 	if err != nil {
 		return nil, err
 	}
-	return &explorator{http: u, path: remotePath, base: append([]string(nil), namespaces...)}, nil
+	return &explorator{workspace: u, path: encodedPath, base: append([]string(nil), namespaces...)}, nil
 }
 
-func (u *HTTP) ParsePath(value string) (config.ParsedPath, error) {
+func (u *Workspace) ParsePath(value string) (config.ParsedPath, error) {
 	return config.DefaultParsePath(value)
 }
 
-func (u *HTTP) Close() error { return nil }
+func (u *Workspace) Close() error { return nil }
 
 type atomicDescriptor struct {
 	config.AtomicDescriptorBase
@@ -401,14 +404,14 @@ type propfindMultiStatus struct {
 	Responses []propfindResponse `xml:"response"`
 }
 
-type remoteEntry struct {
+type entry struct {
 	name       string
 	collection bool
 }
 
 func endpointURL(endpoint Endpoint, relative string) url.URL {
 	result := *endpoint.URL
-	result.Path = appendRemotePath(result.Path, relative)
+	result.Path = appendPath(result.Path, relative)
 	result.RawPath = ""
 	return result
 }
@@ -469,7 +472,7 @@ func writeEndpoint(endpoint Endpoint, upath string, data []byte, headers http.He
 	}
 }
 
-var errMissingCollection = fmt.Errorf("remote collection does not exist")
+var errMissingCollection = fmt.Errorf("WebDAV collection does not exist")
 
 func ReadEndpoint(endpoint Endpoint, upath string) ([]byte, error) {
 	data, _, err := readEndpoint(endpoint, upath)
@@ -523,7 +526,7 @@ func ensureCollections(endpoint Endpoint, relative string) error {
 	return nil
 }
 
-func propfindEndpoint(endpoint Endpoint, upath string) ([]remoteEntry, error) {
+func propfindEndpoint(endpoint Endpoint, upath string) ([]entry, error) {
 	body := strings.NewReader(`<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>`)
 	resp, err := endpointRequest(endpoint, "PROPFIND", upath, body, http.Header{"Depth": []string{"1"}, "Content-Type": []string{"application/xml"}})
 	if err != nil {
@@ -538,7 +541,7 @@ func propfindEndpoint(endpoint Endpoint, upath string) ([]remoteEntry, error) {
 		return nil, err
 	}
 	requestPath := strings.TrimSuffix(endpointURL(endpoint, upath).Path, "/")
-	entries := make([]remoteEntry, 0, len(multi.Responses))
+	entries := make([]entry, 0, len(multi.Responses))
 	for _, item := range multi.Responses {
 		parsed, err := url.Parse(item.Href)
 		if err != nil {
@@ -559,17 +562,17 @@ func propfindEndpoint(endpoint Endpoint, upath string) ([]remoteEntry, error) {
 				collection = true
 			}
 		}
-		entries = append(entries, remoteEntry{name: logical, collection: collection})
+		entries = append(entries, entry{name: logical, collection: collection})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].name < entries[j].name })
 	return entries, nil
 }
 
-func (u *HTTP) listEntries(remotePath string) ([]remoteEntry, error) {
+func (u *Workspace) listEntries(encodedPath string) ([]entry, error) {
 	var failures []error
 	notFound := 0
 	for _, endpoint := range u.endpoints {
-		entries, err := propfindEndpoint(endpoint, remotePath)
+		entries, err := propfindEndpoint(endpoint, encodedPath)
 		if err == nil {
 			return entries, nil
 		}
@@ -584,12 +587,12 @@ func (u *HTTP) listEntries(remotePath string) ([]remoteEntry, error) {
 	return nil, multierror.New(failures)
 }
 
-func (r *Remote) List(mods ...config.ListModifier) ([]string, error) {
+func (r *Loader) List(mods ...config.ListModifier) ([]string, error) {
 	opts := &config.ListOptions{}
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
-	entries, err := r.http.listEntries(r.path)
+	entries, err := r.workspace.listEntries(r.path)
 	if err != nil {
 		return nil, err
 	}
@@ -602,20 +605,20 @@ func (r *Remote) List(mods ...config.ListModifier) ([]string, error) {
 	return opts.FinalizeKeys(r.Read, keys, 0)
 }
 
-func (r *Remote) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
+func (r *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
 	name := desc.Key()
 	atomic := config.IsAtomic(desc)
-	if atomic && (!r.http.atomic || len(r.http.endpoints) != 1) {
+	if atomic && (!r.workspace.atomic || len(r.workspace.endpoints) != 1) {
 		return nil, nil, config.ErrAtomicUnsupported
 	}
-	encodedName, err := encodeRemotePath(name)
+	encodedName, err := encodePath(name)
 	if err != nil {
 		return nil, nil, err
 	}
-	remotePath := appendRemotePath(r.path, encodedName)
+	objectPath := appendPath(r.path, encodedName)
 	errs := []error{}
-	for _, endpoint := range r.http.endpoints {
-		data, etag, err := readEndpoint(endpoint, remotePath)
+	for _, endpoint := range r.workspace.endpoints {
+		data, etag, err := readEndpoint(endpoint, objectPath)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -640,7 +643,7 @@ func strongETag(etag string) bool {
 	return etag != "" && !strings.HasPrefix(strings.ToUpper(etag), "W/")
 }
 
-func (r *Remote) Write(desc config.Descriptor, data []byte) error {
+func (r *Loader) Write(desc config.Descriptor, data []byte) error {
 	observed, hasObservation := desc.(*atomicDescriptor)
 	atomic := config.IsAtomic(desc)
 	headers := http.Header{}
@@ -650,20 +653,20 @@ func (r *Remote) Write(desc config.Descriptor, data []byte) error {
 		headers.Set("If-None-Match", "*")
 	}
 	name := desc.Key()
-	if atomic && (!r.http.atomic || len(r.http.endpoints) != 1) {
+	if atomic && (!r.workspace.atomic || len(r.workspace.endpoints) != 1) {
 		return config.ErrAtomicUnsupported
 	}
-	encodedName, err := encodeRemotePath(name)
+	encodedName, err := encodePath(name)
 	if err != nil {
 		return err
 	}
-	remotePath := appendRemotePath(r.path, encodedName)
+	objectPath := appendPath(r.path, encodedName)
 	errs := []error{}
-	for _, endpoint := range r.http.endpoints {
-		err := writeEndpoint(endpoint, remotePath, data, headers, name)
+	for _, endpoint := range r.workspace.endpoints {
+		err := writeEndpoint(endpoint, objectPath, data, headers, name)
 		if errors.Is(err, errMissingCollection) {
 			if err = ensureCollections(endpoint, r.path); err == nil {
-				err = writeEndpoint(endpoint, remotePath, data, headers, name)
+				err = writeEndpoint(endpoint, objectPath, data, headers, name)
 			}
 		}
 		if headers.Get("If-Match") != "" && errors.Is(err, os.ErrNotExist) {
@@ -678,27 +681,27 @@ func (r *Remote) Write(desc config.Descriptor, data []byte) error {
 	return multierror.New(errs)
 }
 
-func (r *Remote) Delete(desc config.Descriptor) error {
+func (r *Loader) Delete(desc config.Descriptor) error {
 	observed, hasObservation := desc.(*atomicDescriptor)
 	atomic := config.IsAtomic(desc)
 	headers := http.Header{}
 	if hasObservation {
 		headers.Set("If-Match", observed.etag)
 	}
-	if atomic && (!r.http.atomic || len(r.http.endpoints) != 1) {
+	if atomic && (!r.workspace.atomic || len(r.workspace.endpoints) != 1) {
 		return config.ErrAtomicUnsupported
 	}
 	if atomic && !hasObservation {
 		return config.ErrInvalidAtomicDescriptor
 	}
-	encodedName, err := encodeRemotePath(desc.Key())
+	encodedName, err := encodePath(desc.Key())
 	if err != nil {
 		return err
 	}
-	remotePath := appendRemotePath(r.path, encodedName)
+	objectPath := appendPath(r.path, encodedName)
 	failures := []error{}
-	for _, endpoint := range r.http.endpoints {
-		err := deleteEndpoint(endpoint, remotePath, headers, desc.Key())
+	for _, endpoint := range r.workspace.endpoints {
+		err := deleteEndpoint(endpoint, objectPath, headers, desc.Key())
 		if atomic && errors.Is(err, os.ErrNotExist) {
 			err = config.ErrConflict
 		}
@@ -710,12 +713,12 @@ func (r *Remote) Delete(desc config.Descriptor) error {
 	return multierror.New(failures)
 }
 
-func (r *Remote) Close() error { return nil }
+func (r *Loader) Close() error { return nil }
 
 type explorator struct {
-	http *HTTP
-	path string
-	base []string
+	workspace *Workspace
+	path      string
+	base      []string
 }
 
 func (e *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, error) {
@@ -726,7 +729,7 @@ func (e *explorator) List(mods ...config.ListModifier) ([]config.Descriptor, err
 	if opts.Unmarshal != nil || opts.Data != nil {
 		return nil, fmt.Errorf("namespace list does not support data")
 	}
-	entries, err := e.http.listEntries(e.path)
+	entries, err := e.workspace.listEntries(e.path)
 	if err != nil {
 		return nil, err
 	}
@@ -744,13 +747,13 @@ func (e *explorator) Delete(desc config.Descriptor) error {
 	if len(components) == 0 {
 		return fmt.Errorf("namespace descriptor is required")
 	}
-	encoded, err := encodeRemotePath(components[len(e.base):]...)
+	encoded, err := encodePath(components[len(e.base):]...)
 	if err != nil {
 		return err
 	}
-	target := appendRemotePath(e.path, encoded)
+	target := appendPath(e.path, encoded)
 	failures := []error{}
-	for _, endpoint := range e.http.endpoints {
+	for _, endpoint := range e.workspace.endpoints {
 		if err := deleteEndpoint(endpoint, target, nil, ""); err != nil {
 			failures = append(failures, err)
 		}
@@ -760,13 +763,13 @@ func (e *explorator) Delete(desc config.Descriptor) error {
 
 func (e *explorator) Close() error { return nil }
 
-func encodeRemotePath(components ...string) (string, error) {
+func encodePath(components ...string) (string, error) {
 	codec := config.DefaultKeyCodec()
 	encoded := make([]string, len(components))
 	for i, component := range components {
 		value, err := codec.Encode(component)
 		if err != nil {
-			return "", fmt.Errorf("encode remote path component %d: %w", i, err)
+			return "", fmt.Errorf("encode WebDAV path component %d: %w", i, err)
 		}
 		// URL path processors may normalize exact dot segments even when no
 		// logical slash was present, so keep their physical form unambiguous.
@@ -781,7 +784,7 @@ func encodeRemotePath(components ...string) (string, error) {
 	return strings.Join(encoded, "/"), nil
 }
 
-func appendRemotePath(base string, relative string) string {
+func appendPath(base string, relative string) string {
 	if relative == "" {
 		return base
 	}
