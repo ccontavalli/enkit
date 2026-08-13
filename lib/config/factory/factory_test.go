@@ -11,6 +11,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/cryptstore"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/sqlite"
+	"github.com/ccontavalli/enkit/lib/config/webdav"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -88,6 +89,20 @@ func TestNewUnknownStore(t *testing.T) {
 	_, err := NewStore(testRng(), FromFlags(flags))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown config store type")
+}
+
+func TestNewWebDAVLoader(t *testing.T) {
+	flags := DefaultFlags()
+	flags.StoreType = "webdav"
+	flags.WebDAV = &webdav.Flags{URLs: []string{"https://config.example.com"}}
+
+	workspace, err := NewLoader(testRng(), FromFlags(flags))
+	assert.NoError(t, err)
+	assert.IsType(t, &webdav.Workspace{}, workspace)
+
+	flags.StoreType = "remote"
+	_, err = NewLoader(testRng(), FromFlags(flags))
+	assert.Error(t, err)
 }
 
 func TestNewSQLiteStore(t *testing.T) {

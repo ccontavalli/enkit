@@ -12,8 +12,8 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/config/memory"
-	"github.com/ccontavalli/enkit/lib/config/remote"
 	"github.com/ccontavalli/enkit/lib/config/sqlite"
+	"github.com/ccontavalli/enkit/lib/config/webdav"
 )
 
 // NewStore creates and returns a new config.StoreWorkspace based on the provided modifiers.
@@ -57,7 +57,7 @@ func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 		}
 		// fallthrough
 		fallthrough
-	case "directory", "bbolt", "sqlite", "remote":
+	case "directory", "bbolt", "sqlite", "webdav":
 		loaderWorkspace, err := newLoaderWorkspace(opts, backend)
 		if err != nil {
 			return nil, err
@@ -124,8 +124,8 @@ func newLoaderWorkspace(opts *Options, backend string) (config.LoaderWorkspace, 
 		return bbolt.New(bbolt.FromFlags(opts.Flags.Bbolt), bbolt.WithAtomic(atomic), bbolt.WithRng(opts.Rng))
 	case "sqlite":
 		return sqlite.New(sqlite.FromFlags(opts.Flags.SQLite), sqlite.WithAtomic(atomic), sqlite.WithRng(opts.Rng))
-	case "remote":
-		return remote.NewFromFlags(opts.Flags.Remote, remote.WithAtomic(atomic))
+	case "webdav":
+		return webdav.NewFromFlags(opts.Flags.WebDAV, webdav.WithAtomic(atomic))
 	default:
 		return nil, fmt.Errorf("unknown loader backend: %s", backend)
 	}

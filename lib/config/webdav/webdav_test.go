@@ -1,4 +1,4 @@
-package remote
+package webdav
 
 import (
 	"fmt"
@@ -91,13 +91,13 @@ func (h *conditionalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func TestRemoteAtomicConditions(t *testing.T) {
+func TestWebDAVAtomicConditions(t *testing.T) {
 	handler := newConditionalHandler()
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	endpoint, err := url.Parse(server.URL + "/base/")
 	require.NoError(t, err)
-	workspace, err := NewHTTP([]Endpoint{{URL: endpoint}})
+	workspace, err := New([]Endpoint{{URL: endpoint}})
 	require.NoError(t, err)
 	loader, err := workspace.Open("app")
 	require.NoError(t, err)
@@ -131,7 +131,7 @@ func TestRemoteAtomicConditions(t *testing.T) {
 	assert.ErrorIs(t, loader.Delete(config.Atomic(config.Key("item"))), config.ErrInvalidAtomicDescriptor)
 }
 
-func TestRemoteListDataDescriptorMatchesAtomicCapability(t *testing.T) {
+func TestWebDAVListDataDescriptorMatchesAtomicCapability(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		t.Run(fmt.Sprintf("atomic=%t", enabled), func(t *testing.T) {
 			handler := newConditionalHandler()
@@ -151,7 +151,7 @@ func TestRemoteListDataDescriptorMatchesAtomicCapability(t *testing.T) {
 
 			endpoint, err := url.Parse(server.URL + "/base/")
 			require.NoError(t, err)
-			workspace, err := NewHTTP([]Endpoint{{URL: endpoint}}, WithAtomic(enabled))
+			workspace, err := New([]Endpoint{{URL: endpoint}}, WithAtomic(enabled))
 			require.NoError(t, err)
 			loader, err := workspace.Open("app")
 			require.NoError(t, err)
@@ -180,21 +180,21 @@ func TestRemoteListDataDescriptorMatchesAtomicCapability(t *testing.T) {
 	}
 }
 
-func TestRemoteAtomicRequiresOneEndpointAndStrongETag(t *testing.T) {
+func TestWebDAVAtomicRequiresOneEndpointAndStrongETag(t *testing.T) {
 	handler := newConditionalHandler()
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	endpoint, err := url.Parse(server.URL + "/")
 	require.NoError(t, err)
 
-	multiple, err := NewHTTP([]Endpoint{{URL: endpoint}, {URL: endpoint}})
+	multiple, err := New([]Endpoint{{URL: endpoint}, {URL: endpoint}})
 	require.NoError(t, err)
 	loader, err := multiple.Open("app")
 	require.NoError(t, err)
 	_, _, err = loader.Read(config.Atomic(config.Key("item")))
 	assert.ErrorIs(t, err, config.ErrAtomicUnsupported)
 
-	single, err := NewHTTP([]Endpoint{{URL: endpoint}})
+	single, err := New([]Endpoint{{URL: endpoint}})
 	require.NoError(t, err)
 	loader, err = single.Open("app")
 	require.NoError(t, err)
@@ -223,7 +223,7 @@ func TestReadEndpointKeepsRequestAliveWhileReadingBody(t *testing.T) {
 	assert.Equal(t, []byte("payload"), data)
 }
 
-func TestRemoteWebDAVListExploreAndDelete(t *testing.T) {
+func TestWebDAVListExploreAndDelete(t *testing.T) {
 	deleted := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -245,7 +245,7 @@ func TestRemoteWebDAVListExploreAndDelete(t *testing.T) {
 	defer server.Close()
 	endpoint, err := url.Parse(server.URL + "/base/")
 	require.NoError(t, err)
-	workspace, err := NewHTTP([]Endpoint{{URL: endpoint}})
+	workspace, err := New([]Endpoint{{URL: endpoint}})
 	require.NoError(t, err)
 	loader, err := workspace.Open("app")
 	require.NoError(t, err)
@@ -263,14 +263,14 @@ func TestRemoteWebDAVListExploreAndDelete(t *testing.T) {
 	assert.Equal(t, "/base/app/child", <-deleted)
 }
 
-func TestRemoteWebDAVMissingCollectionsListEmpty(t *testing.T) {
+func TestWebDAVMissingCollectionsListEmpty(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer server.Close()
 	endpoint, err := url.Parse(server.URL + "/base/")
 	require.NoError(t, err)
-	workspace, err := NewHTTP([]Endpoint{{URL: endpoint}})
+	workspace, err := New([]Endpoint{{URL: endpoint}})
 	require.NoError(t, err)
 
 	loader, err := workspace.Open("app")
@@ -286,14 +286,14 @@ func TestRemoteWebDAVMissingCollectionsListEmpty(t *testing.T) {
 	assert.Empty(t, namespaces)
 }
 
-type capturedRemoteRequest struct {
+type capturedRequest struct {
 	method string
 	path   string
 	body   string
 }
 
-func TestRemotePathsPreserveLogicalComponents(t *testing.T) {
-	requests := make(chan capturedRemoteRequest, 8)
+func TestWebDAVPathsPreserveLogicalComponents(t *testing.T) {
+	requests := make(chan capturedRequest, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -301,7 +301,7 @@ func TestRemotePathsPreserveLogicalComponents(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		requests <- capturedRemoteRequest{method: r.Method, path: r.URL.Path, body: string(body)}
+		requests <- capturedRequest{method: r.Method, path: r.URL.Path, body: string(body)}
 		_, err = w.Write([]byte("response"))
 		if err != nil {
 			t.Errorf("write response: %v", err)
@@ -311,7 +311,7 @@ func TestRemotePathsPreserveLogicalComponents(t *testing.T) {
 
 	endpointURL, err := url.Parse(server.URL + "/base/")
 	require.NoError(t, err)
-	client, err := NewHTTP([]Endpoint{{URL: endpointURL}})
+	client, err := New([]Endpoint{{URL: endpointURL}})
 	require.NoError(t, err)
 
 	tests := []struct {
@@ -354,14 +354,14 @@ func TestRemotePathsPreserveLogicalComponents(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			remote, err := client.Open(tc.app, tc.namespace...)
+			loader, err := client.Open(tc.app, tc.namespace...)
 			require.NoError(t, err)
 			if tc.writeValue == "" {
-				_, data, err := remote.Read(config.Key(tc.key))
+				_, data, err := loader.Read(config.Key(tc.key))
 				require.NoError(t, err)
 				assert.Equal(t, []byte("response"), data)
 			} else {
-				require.NoError(t, remote.Write(config.Key(tc.key), []byte(tc.writeValue)))
+				require.NoError(t, loader.Write(config.Key(tc.key), []byte(tc.writeValue)))
 			}
 			request := <-requests
 			assert.Equal(t, tc.wantPath, request.path)
@@ -375,7 +375,7 @@ func TestRemotePathsPreserveLogicalComponents(t *testing.T) {
 	}
 }
 
-func TestRemoteEndpointBasePathWithoutTrailingSlash(t *testing.T) {
+func TestWebDAVEndpointBasePathWithoutTrailingSlash(t *testing.T) {
 	requests := make(chan string, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.URL.Path
@@ -385,11 +385,11 @@ func TestRemoteEndpointBasePathWithoutTrailingSlash(t *testing.T) {
 
 	endpointURL, err := url.Parse(server.URL + "/base")
 	require.NoError(t, err)
-	client, err := NewHTTP([]Endpoint{{URL: endpointURL}})
+	client, err := New([]Endpoint{{URL: endpointURL}})
 	require.NoError(t, err)
-	remote, err := client.Open("app")
+	loader, err := client.Open("app")
 	require.NoError(t, err)
-	_, _, err = remote.Read(config.Key("key"))
+	_, _, err = loader.Read(config.Key("key"))
 	require.NoError(t, err)
 	assert.Equal(t, "/base/app/key", <-requests)
 }

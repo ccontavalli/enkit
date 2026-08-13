@@ -1,9 +1,9 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
-    name = "remote",
-    srcs = ["remote.go"],
-    importpath = "github.com/ccontavalli/enkit/lib/config/remote",
+    name = "webdav",
+    srcs = ["webdav.go"],
+    importpath = "github.com/ccontavalli/enkit/lib/config/webdav",
     visibility = ["//visibility:public"],
     deps = [
         "//lib/config",
@@ -16,9 +16,9 @@ go_library(
 )
 
 go_test(
-    name = "remote_test",
-    srcs = ["remote_test.go"],
-    embed = [":remote"],
+    name = "webdav_test",
+    srcs = ["webdav_test.go"],
+    embed = [":webdav"],
     deps = [
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
