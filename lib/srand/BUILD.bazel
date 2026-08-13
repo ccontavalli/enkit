@@ -9,6 +9,9 @@ go_library(
 
 go_test(
     name = "srand_test",
-    srcs = ["random_test.go"],
+    srcs = [
+        "random_benchmark_test.go",
+        "random_test.go",
+    ],
     embed = [":srand"],
 )
