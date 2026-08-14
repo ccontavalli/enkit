@@ -1,0 +1,33 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//visibility:public"])
+
+go_library(
+    name = "authorization",
+    srcs = [
+        "authorization.go",
+        "destination.go",
+        "flags.go",
+    ],
+    importpath = "github.com/ccontavalli/enkit/lib/oauth/authorization",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/kflags",
+        "//lib/oauth",
+    ],
+)
+
+go_test(
+    name = "authorization_test",
+    srcs = [
+        "authorization_example_test.go",
+        "authorization_test.go",
+    ],
+    embed = [":authorization"],
+    deps = [
+        "//lib/kflags",
+        "//lib/oauth",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)
