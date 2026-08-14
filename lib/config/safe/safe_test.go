@@ -1,6 +1,7 @@
 package safe_test
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config"
@@ -46,7 +47,9 @@ func (t testWorkspace) Close() error {
 }
 
 func TestWrapWorkspaceStoreClose(t *testing.T) {
-	ws := safe.WrapWorkspace(memory.NewRaw())
+	raw, err := memory.NewRaw(memory.WithRng(rand.New(rand.NewSource(1))))
+	require.NoError(t, err)
+	ws := safe.WrapWorkspace(raw)
 	store, err := ws.Open("app", "ns")
 	require.NoError(t, err)
 	require.NoError(t, store.Close())

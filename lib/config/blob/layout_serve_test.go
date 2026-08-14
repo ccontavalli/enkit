@@ -14,7 +14,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
-	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,7 +27,7 @@ func TestNewLayoutServeWorkspaceHeaderUploadDownload(t *testing.T) {
 	workspace, err := NewLayoutServeWorkspace(
 		mux.HandleFunc,
 		baseURL,
-		WithLayoutServePayloadWorkspace(WrapLoaderWorkspace(memory.NewMarshal())),
+		WithLayoutServePayloadWorkspace(WrapLoaderWorkspace(memoryWorkspaceTest())),
 	)
 	require.NoError(t, err)
 	defer workspace.Close()
@@ -56,8 +55,8 @@ func TestNewLayoutServeWorkspaceHeaderUploadDownload(t *testing.T) {
 }
 
 func TestNewLayoutServeWorkspaceSidecarUsesMetadataNamespace(t *testing.T) {
-	payloadRaw := memory.NewMarshal()
-	metadataRaw := memory.NewMarshal()
+	payloadRaw := memoryWorkspaceTest()
+	metadataRaw := memoryWorkspaceTest()
 	metadata := config.NewSimple(metadataRaw, marshal.Json)
 
 	mux := http.NewServeMux()
@@ -127,7 +126,7 @@ func ExampleNewLayoutServeWorkspace() {
 	workspace, err := NewLayoutServeWorkspace(
 		mux.HandleFunc,
 		baseURL,
-		WithLayoutServePayloadWorkspace(WrapLoaderWorkspace(memory.NewMarshal())),
+		WithLayoutServePayloadWorkspace(WrapLoaderWorkspace(memoryWorkspaceTest())),
 	)
 	if err != nil {
 		panic(err)
@@ -228,8 +227,8 @@ func ExampleNewLayoutServeWorkspace_sidecar() {
 	if err != nil {
 		panic(err)
 	}
-	payload := memory.NewMarshal()
-	metadata := config.NewSimple(memory.NewMarshal(), marshal.Json)
+	payload := memoryWorkspaceTest()
+	metadata := config.NewSimple(memoryWorkspaceTest(), marshal.Json)
 	workspace, err := NewLayoutServeWorkspace(
 		mux.HandleFunc,
 		baseURL,

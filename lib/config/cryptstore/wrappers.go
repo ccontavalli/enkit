@@ -2,6 +2,7 @@ package cryptstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/ccontavalli/enkit/lib/config"
@@ -50,27 +51,44 @@ type loaderWrap struct {
 	options
 }
 
-func (w *loaderWrap) List(mods ...config.ListModifier) ([]string, error) {
-	return listDecodedKeys(w, w.loader.List, w.keyCodec, mods...)
+type loaderAtomicDescriptor struct {
+	config.AtomicDescriptorBase
+	key string
 }
 
-func (w *loaderWrap) Read(name string) ([]byte, error) {
+func (d *loaderAtomicDescriptor) Key() string { return d.key }
+
+func (w *loaderWrap) List(mods ...config.ListModifier) ([]string, error) {
+	return listDecodedKeys(w.Read, w.loader.List, w.keyCodec, mods...)
+}
+
+func (w *loaderWrap) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
+	name := desc.Key()
 	encoded, err := w.keyCodec.Encode(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ciphertext, err := w.loader.Read(encoded)
+	underlying := config.ForwardAtomic(desc, config.Key(encoded))
+	loaded, ciphertext, err := w.loader.Read(underlying)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	_, plain, err := w.valueEncoder.Decode(context.Background(), ciphertext)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return plain, nil
+	result := config.Descriptor(config.Key(name))
+	if config.IsAtomic(desc) {
+		result = &loaderAtomicDescriptor{
+			AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: loaded},
+			key:                  name,
+		}
+	}
+	return result, plain, nil
 }
 
-func (w *loaderWrap) Write(name string, data []byte) error {
+func (w *loaderWrap) Write(desc config.Descriptor, data []byte) error {
+	name := desc.Key()
 	encoded, err := w.keyCodec.Encode(name)
 	if err != nil {
 		return err
@@ -79,15 +97,29 @@ func (w *loaderWrap) Write(name string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return w.loader.Write(encoded, ciphertext)
+	err = w.loader.Write(config.ForwardAtomic(desc, config.Key(encoded)), ciphertext)
+	return loaderConflict(err, name)
 }
 
-func (w *loaderWrap) Delete(name string) error {
+func (w *loaderWrap) Delete(desc config.Descriptor) error {
+	name := desc.Key()
 	encoded, err := w.keyCodec.Encode(name)
 	if err != nil {
 		return err
 	}
-	return w.loader.Delete(encoded)
+	err = w.loader.Delete(config.ForwardAtomic(desc, config.Key(encoded)))
+	return loaderConflict(err, name)
+}
+
+func loaderConflict(err error, key string) error {
+	var conflict *config.ConflictError
+	if !errors.As(err, &conflict) || conflict.Current == nil {
+		return err
+	}
+	return &config.ConflictError{Current: &loaderAtomicDescriptor{
+		AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: conflict.Current},
+		key:                  key,
+	}}
 }
 
 func (w *loaderWrap) Close() error {

@@ -13,11 +13,16 @@ import (
 type Backend struct {
 	mu     sync.RWMutex
 	stores map[string]*Store
+	opts   options
 }
 
 // NewRaw returns a new in-memory backend with raw stores.
-func NewRaw() *Backend {
-	return &Backend{stores: make(map[string]*Store)}
+func NewRaw(mods ...Modifier) (*Backend, error) {
+	opts, err := applyOptions(mods...)
+	if err != nil {
+		return nil, err
+	}
+	return &Backend{stores: make(map[string]*Store), opts: opts}, nil
 }
 
 // Open returns a Store for the specified namespace path.
@@ -30,7 +35,7 @@ func (b *Backend) Open(app string, namespace ...string) (config.Store, error) {
 	defer b.mu.Unlock()
 	store, ok := b.stores[key]
 	if !ok {
-		store = NewStore()
+		store = newStore(b.opts)
 		b.stores[key] = store
 	}
 	return store, nil

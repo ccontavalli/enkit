@@ -2,13 +2,30 @@ package bbolt
 
 import (
 	"encoding/json"
+	"errors"
+	"math/rand"
 	"os"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
+	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/stretchr/testify/assert"
 )
+
+func testRng() *rand.Rand { return rand.New(rand.NewSource(1)) }
+
+func TestBoltRequiresRNGOnlyWhenAtomic(t *testing.T) {
+	path := t.TempDir() + "/config.bbolt"
+	db, err := New(WithPath(path))
+	assert.Nil(t, db)
+	assert.ErrorIs(t, err, revision.ErrGeneratorRequired)
+
+	db, err = New(WithPath(path), WithAtomic(false))
+	if assert.NoError(t, err) {
+		assert.NoError(t, db.Close())
+	}
+}
 
 func TestBoltStoreRoundTrip(t *testing.T) {
 	tmp, err := os.CreateTemp("", "config-bbolt-*.db")
@@ -17,7 +34,7 @@ func TestBoltStoreRoundTrip(t *testing.T) {
 	assert.NoError(t, tmp.Close())
 	defer os.Remove(path)
 
-	db, err := New(WithPath(path))
+	db, err := New(WithPath(path), WithRng(testRng()))
 	assert.NoError(t, err)
 	defer db.Close()
 
@@ -62,7 +79,7 @@ func TestBoltStoreJSON(t *testing.T) {
 	assert.NoError(t, tmp.Close())
 	defer os.Remove(path)
 
-	db, err := New(WithPath(path))
+	db, err := New(WithPath(path), WithRng(testRng()))
 	assert.NoError(t, err)
 	defer db.Close()
 
@@ -79,22 +96,104 @@ func TestBoltStoreJSON(t *testing.T) {
 
 	scope, err := storeScope("myapp", "json")
 	assert.NoError(t, err)
-	loader2, err := newLoader(db.db, scope)
+	loader2, err := newLoader(db.db, scope, db.revisions)
 	assert.NoError(t, err)
 
-	data, err := loader2.Read("config." + marshal.Json.Extension())
+	_, data, err := loader2.Read(config.Key("config." + marshal.Json.Extension()))
 	assert.NoError(t, err)
 
 	expected, err := json.Marshal(TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 	assert.Equal(t, expected, data)
 
-	err = loader2.Write("bad."+marshal.Json.Extension(), []byte("{"))
+	err = loader2.Write(config.Key("bad."+marshal.Json.Extension()), []byte("{"))
 	assert.NoError(t, err)
 
 	var loaded TestConfig
-	_, err = store.Unmarshal(config.Key("bad"), &loaded)
+	badDesc, err := store.Unmarshal(config.Key("bad"), &loaded)
 	assert.Error(t, err)
+	assert.Nil(t, badDesc)
+}
+
+func TestAtomicVersionsIncrementPerRecord(t *testing.T) {
+	tmp, err := os.CreateTemp("", "config-bbolt-versions-*.db")
+	assert.NoError(t, err)
+	path := tmp.Name()
+	assert.NoError(t, tmp.Close())
+	defer os.Remove(path)
+
+	db, err := New(WithPath(path), WithRng(testRng()))
+	assert.NoError(t, err)
+	defer db.Close()
+
+	loader, err := db.Open("myapp", "versions")
+	assert.NoError(t, err)
+	assert.NoError(t, loader.Write(config.Key("item"), []byte("first")))
+
+	first, _, err := loader.Read(config.Atomic(config.Key("item")))
+	assert.NoError(t, err)
+	firstVersion := first.(*revision.Descriptor).Revision()
+	assert.NoError(t, loader.Write(first, []byte("second")))
+
+	second, _, err := loader.Read(config.Atomic(config.Key("item")))
+	assert.NoError(t, err)
+	secondVersion := second.(*revision.Descriptor).Revision()
+	expectedSecond := firstVersion.Next()
+	assert.True(t, expectedSecond.Equal(secondVersion))
+	assert.NoError(t, loader.Delete(second))
+
+	assert.NoError(t, loader.Write(config.Atomic(config.Key("item")), []byte("third")))
+	third, _, err := loader.Read(config.Atomic(config.Key("item")))
+	assert.NoError(t, err)
+	assert.False(t, secondVersion.Equal(third.(*revision.Descriptor).Revision()))
+	assert.ErrorIs(t, loader.Write(second, []byte("stale")), config.ErrConflict)
+}
+
+func TestAtomicWriteSerializesCheckAndPut(t *testing.T) {
+	tmp, err := os.CreateTemp("", "config-bbolt-concurrent-*.db")
+	assert.NoError(t, err)
+	path := tmp.Name()
+	assert.NoError(t, tmp.Close())
+	defer os.Remove(path)
+
+	db, err := New(WithPath(path), WithRng(testRng()))
+	assert.NoError(t, err)
+	defer db.Close()
+
+	loader, err := db.Open("myapp", "concurrent")
+	assert.NoError(t, err)
+	assert.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+
+	first, _, err := loader.Read(config.Atomic(config.Key("item")))
+	assert.NoError(t, err)
+	second, _, err := loader.Read(config.Atomic(config.Key("item")))
+	assert.NoError(t, err)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for i, desc := range []config.Descriptor{first, second} {
+		go func(value byte, desc config.Descriptor) {
+			<-start
+			results <- loader.Write(desc, []byte{value})
+		}(byte(i), desc)
+	}
+	close(start)
+
+	successes := 0
+	conflicts := 0
+	for range 2 {
+		err := <-results
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, config.ErrConflict):
+			conflicts++
+		default:
+			t.Errorf("unexpected write error: %v", err)
+		}
+	}
+	assert.Equal(t, 1, successes)
+	assert.Equal(t, 1, conflicts)
 }
 
 func descriptorListContains(descs []config.Descriptor, name string) bool {

@@ -12,6 +12,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/config/memory"
+	"github.com/ccontavalli/enkit/lib/config/remote"
 	"github.com/ccontavalli/enkit/lib/config/sqlite"
 )
 
@@ -24,6 +25,10 @@ func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 	}
 	for _, m := range mods {
 		m(opts)
+	}
+	atomic := opts.Flags.Atomic
+	if opts.Atomic != nil {
+		atomic = *opts.Atomic
 	}
 
 	useCrypto, backend, format, err := parseStoreType(opts.Flags.StoreType)
@@ -38,7 +43,7 @@ func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 		if format != "" {
 			return nil, fmt.Errorf("datastore does not support formats")
 		}
-		ds, err := datastore.New(datastore.FromFlags(opts.Flags.Datastore))
+		ds, err := datastore.New(datastore.FromFlags(opts.Flags.Datastore), datastore.WithAtomic(atomic), datastore.WithRng(opts.Rng))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create datastore: %w", err)
 		}
@@ -48,11 +53,11 @@ func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 			if useCrypto {
 				return nil, fmt.Errorf("crypto wrapper does not support raw config stores: %s", opts.Flags.StoreType)
 			}
-			return memory.NewRaw(), nil
+			return memory.NewRaw(memory.WithAtomic(atomic), memory.WithRng(opts.Rng))
 		}
 		// fallthrough
 		fallthrough
-	case "directory", "bbolt", "sqlite":
+	case "directory", "bbolt", "sqlite", "remote":
 		loaderWorkspace, err := newLoaderWorkspace(opts, backend)
 		if err != nil {
 			return nil, err
@@ -106,15 +111,21 @@ func NewLoader(rng *rand.Rand, mods ...Modifier) (config.LoaderWorkspace, error)
 }
 
 func newLoaderWorkspace(opts *Options, backend string) (config.LoaderWorkspace, error) {
+	atomic := opts.Flags.Atomic
+	if opts.Atomic != nil {
+		atomic = *opts.Atomic
+	}
 	switch backend {
 	case "directory":
-		return directory.New("", directory.FromFlags(opts.Flags.Directory), directory.WithKeyCodec(opts.KeyCodec)), nil
+		return directory.New("", directory.FromFlags(opts.Flags.Directory), directory.WithKeyCodec(opts.KeyCodec), directory.WithAtomic(atomic)), nil
 	case "memory":
-		return memory.NewMarshal(), nil
+		return memory.NewMarshal(memory.WithAtomic(atomic), memory.WithRng(opts.Rng))
 	case "bbolt":
-		return bbolt.New(bbolt.FromFlags(opts.Flags.Bbolt))
+		return bbolt.New(bbolt.FromFlags(opts.Flags.Bbolt), bbolt.WithAtomic(atomic), bbolt.WithRng(opts.Rng))
 	case "sqlite":
-		return sqlite.New(sqlite.FromFlags(opts.Flags.SQLite))
+		return sqlite.New(sqlite.FromFlags(opts.Flags.SQLite), sqlite.WithAtomic(atomic), sqlite.WithRng(opts.Rng))
+	case "remote":
+		return remote.NewFromFlags(opts.Flags.Remote, remote.WithAtomic(atomic))
 	default:
 		return nil, fmt.Errorf("unknown loader backend: %s", backend)
 	}

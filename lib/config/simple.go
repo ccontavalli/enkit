@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -97,7 +98,7 @@ func (ss *SimpleStore) List(mods ...ListModifier) ([]Descriptor, error) {
 			if err != nil {
 				return err
 			}
-			return opts.Unmarshal.UnmarshalAndCall(Key(key), data, ss.marshaller.Unmarshal)
+			return opts.Unmarshal.UnmarshalAndCall(ss.listDescriptor(desc, key), data, ss.marshaller.Unmarshal)
 		}
 	} else if opts.Data != nil {
 		loaderOpts.Data = func(desc Descriptor, data []byte) error {
@@ -107,7 +108,7 @@ func (ss *SimpleStore) List(mods ...ListModifier) ([]Descriptor, error) {
 			if err != nil {
 				return err
 			}
-			return opts.Data(Key(key), data)
+			return opts.Data(ss.listDescriptor(desc, key), data)
 		}
 	} else if opts.Key != nil {
 		loaderOpts.Key = func(desc Descriptor, _ []byte) error {
@@ -139,11 +140,28 @@ func (ss *SimpleStore) List(mods ...ListModifier) ([]Descriptor, error) {
 	return opts.Finalize(ss, descs, OptimizedStartFrom|OptimizedOffsetLimit|OptimizedUnmarshal)
 }
 
+func (ss *SimpleStore) listDescriptor(loaderDesc Descriptor, key string) Descriptor {
+	if IsAtomic(loaderDesc) {
+		return &simpleAtomicDescriptor{
+			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: loaderDesc},
+			key:                  key,
+		}
+	}
+	return Key(key)
+}
+
+type simpleAtomicDescriptor struct {
+	AtomicDescriptorBase
+	key string
+}
+
+func (d *simpleAtomicDescriptor) Key() string { return d.key }
+
 func (ss *SimpleStore) Marshal(desc Descriptor, value interface{}) error {
 	if desc == nil {
 		return fmt.Errorf("API Usage Error - SimpleStore.Marshal must be passed a non-nil descriptor")
 	}
-	key, err := ss.parseDesc(desc)
+	key, err := ss.parseDesc(atomicLogicalDescriptor(desc))
 	if err != nil {
 		return err
 	}
@@ -155,36 +173,47 @@ func (ss *SimpleStore) Marshal(desc Descriptor, value interface{}) error {
 	if err != nil {
 		return err
 	}
-	return ss.loader.Write(name, data)
+	err = ss.loader.Write(ForwardAtomic(desc, Key(name)), data)
+	return simpleConflict(err, key)
 }
 
 func (ss *SimpleStore) Unmarshal(desc Descriptor, value interface{}) (Descriptor, error) {
 	if desc == nil {
 		return nil, fmt.Errorf("API Usage Error - SimpleStore.Unmarshal must be passed a non-nil descriptor")
 	}
-	key, err := ss.parseDesc(desc)
+	key, err := ss.parseDesc(atomicLogicalDescriptor(desc))
 	if err != nil {
-		return Key(desc.Key()), err
+		return nil, err
 	}
 	path, err := ss.pathForKey(key)
 	if err != nil {
-		return Key(key), err
+		return nil, err
 	}
-	data, err := ss.loader.Read(path)
+	loadedDesc, data, err := ss.loader.Read(ForwardAtomic(desc, Key(path)))
 	if err != nil {
-		return Key(key), err
+		return nil, err
+	}
+	result := Descriptor(Key(key))
+	if IsAtomic(desc) {
+		result = &simpleAtomicDescriptor{
+			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: loadedDesc},
+			key:                  key,
+		}
 	}
 	if len(data) <= 0 {
-		return Key(key), nil
+		return result, nil
 	}
-	return Key(key), ss.marshaller.Unmarshal(data, value)
+	if err := ss.marshaller.Unmarshal(data, value); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (ss *SimpleStore) Delete(desc Descriptor) error {
 	if desc == nil {
 		return fmt.Errorf("API Usage Error - SimpleStore.Delete must be passed a non-nil descriptor")
 	}
-	key, err := ss.parseDesc(desc)
+	key, err := ss.parseDesc(atomicLogicalDescriptor(desc))
 	if err != nil {
 		return err
 	}
@@ -192,7 +221,19 @@ func (ss *SimpleStore) Delete(desc Descriptor) error {
 	if err != nil {
 		return err
 	}
-	return ss.loader.Delete(name)
+	err = ss.loader.Delete(ForwardAtomic(desc, Key(name)))
+	return simpleConflict(err, key)
+}
+
+func simpleConflict(err error, key string) error {
+	var conflict *ConflictError
+	if !errors.As(err, &conflict) || conflict.Current == nil {
+		return err
+	}
+	return &ConflictError{Current: &simpleAtomicDescriptor{
+		AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: conflict.Current},
+		key:                  key,
+	}}
 }
 
 func (ss *SimpleStore) Close() error {

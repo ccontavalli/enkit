@@ -13,7 +13,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/bbolt"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
-	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/ccontavalli/enkit/lib/config/sqlite"
 	"github.com/stretchr/testify/assert"
 )
@@ -40,12 +39,12 @@ type explorerFactory struct {
 
 func TestWorkspaceScopeValidation(t *testing.T) {
 	directoryWorkspace := directory.New(t.TempDir())
-	memoryStoreWorkspace := memory.NewRaw()
-	memoryLoaderWorkspace := memory.NewMarshal()
-	boltWorkspace, err := bbolt.New(bbolt.WithPath(filepath.Join(t.TempDir(), "config.bbolt")))
+	memoryStoreWorkspace := memoryRaw(t)
+	memoryLoaderWorkspace := memoryMarshal(t)
+	boltWorkspace, err := bbolt.New(bbolt.WithPath(filepath.Join(t.TempDir(), "config.bbolt")), bbolt.WithRng(configTestRng()))
 	assert.NoError(t, err)
 	defer boltWorkspace.Close()
-	sqliteWorkspace, err := sqlite.New(sqlite.WithPath(filepath.Join(t.TempDir(), "config.db")))
+	sqliteWorkspace, err := sqlite.New(sqlite.WithPath(filepath.Join(t.TempDir(), "config.db")), sqlite.WithRng(configTestRng()))
 	assert.NoError(t, err)
 	defer sqliteWorkspace.Close()
 
@@ -117,19 +116,19 @@ func TestExplorerWithKeyConformance(t *testing.T) {
 		{
 			name: "memory-loader",
 			open: func(t *testing.T) (config.Explorer, func()) {
-				return openLoaderExplorer(t, memory.NewMarshal())
+				return openLoaderExplorer(t, memoryMarshal(t))
 			},
 		},
 		{
 			name: "memory-store",
 			open: func(t *testing.T) (config.Explorer, func()) {
-				return openStoreExplorer(t, memory.NewRaw())
+				return openStoreExplorer(t, memoryRaw(t))
 			},
 		},
 		{
 			name: "bbolt",
 			open: func(t *testing.T) (config.Explorer, func()) {
-				workspace, err := bbolt.New(bbolt.WithPath(filepath.Join(t.TempDir(), "config.bbolt")))
+				workspace, err := bbolt.New(bbolt.WithPath(filepath.Join(t.TempDir(), "config.bbolt")), bbolt.WithRng(configTestRng()))
 				if err != nil {
 					t.Fatalf("open bbolt: %v", err)
 				}
@@ -139,7 +138,7 @@ func TestExplorerWithKeyConformance(t *testing.T) {
 		{
 			name: "sqlite",
 			open: func(t *testing.T) (config.Explorer, func()) {
-				workspace, err := sqlite.New(sqlite.WithPath(filepath.Join(t.TempDir(), "config.db")))
+				workspace, err := sqlite.New(sqlite.WithPath(filepath.Join(t.TempDir(), "config.db")), sqlite.WithRng(configTestRng()))
 				if err != nil {
 					t.Fatalf("open sqlite: %v", err)
 				}
@@ -177,7 +176,7 @@ func openLoaderExplorer(t *testing.T, workspace config.LoaderWorkspace) (config.
 		if err != nil {
 			t.Fatalf("open child %q: %v", child, err)
 		}
-		if err := loader.Write("seed", []byte(child)); err != nil {
+		if err := loader.Write(config.Key("seed"), []byte(child)); err != nil {
 			_ = loader.Close()
 			t.Fatalf("seed child %q: %v", child, err)
 		}
@@ -255,7 +254,7 @@ func TestStoreConformance(t *testing.T) {
 					_ = os.Remove(path)
 					t.Fatalf("close db: %v", err)
 				}
-				db, err := sqlite.New(sqlite.WithPath(path))
+				db, err := sqlite.New(sqlite.WithPath(path), sqlite.WithRng(configTestRng()))
 				if err != nil {
 					_ = os.Remove(path)
 					t.Fatalf("open sqlite: %v", err)
@@ -286,7 +285,7 @@ func TestStoreConformance(t *testing.T) {
 					_ = os.Remove(path)
 					t.Fatalf("close db: %v", err)
 				}
-				db, err := bbolt.New(bbolt.WithPath(path))
+				db, err := bbolt.New(bbolt.WithPath(path), bbolt.WithRng(configTestRng()))
 				if err != nil {
 					_ = os.Remove(path)
 					t.Fatalf("open bbolt: %v", err)
@@ -308,14 +307,14 @@ func TestStoreConformance(t *testing.T) {
 			name: "memory",
 			open: func(t *testing.T) (config.Store, func()) {
 				t.Helper()
-				return memory.NewStore(), func() {}
+				return memoryStore(t), func() {}
 			},
 		},
 		{
 			name: "memory-loader-json",
 			open: func(t *testing.T) (config.Store, func()) {
 				t.Helper()
-				loader := memory.Open()
+				loader := memoryLoader(t)
 				return config.OpenSimple(loader, marshal.Json), func() {}
 			},
 		},

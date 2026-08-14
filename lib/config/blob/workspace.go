@@ -19,9 +19,9 @@ type loaderWorkspaceAdapter struct {
 // workspace while preserving the hierarchy established by Open.
 //
 // Each Open expects the resolved config loader to also implement
-// blob.StreamLoader. This is true for file-backed loaders such as directory and
-// memory, but not guaranteed for all config loader backends. The concrete
-// loader backend owns physical key encoding.
+// config.StreamingLoader. This is true for file-backed loaders such as
+// directory and memory, but not guaranteed for all config loader backends. The
+// concrete loader backend owns physical key encoding.
 func WrapLoaderWorkspace(workspace config.LoaderWorkspace) StreamWorkspace {
 	return &loaderWorkspaceAdapter{workspace: workspace}
 }
@@ -37,13 +37,43 @@ func (w *loaderWorkspaceAdapter) Open(name string, namespace ...string) (StreamL
 	if err != nil {
 		return nil, err
 	}
-	stream, ok := loader.(StreamLoader)
+	stream, ok := loader.(config.StreamingLoader)
 	if !ok {
 		_ = loader.Close()
 		parts := append([]string{name}, namespace...)
-		return nil, fmt.Errorf("loader for %s does not implement blob.StreamLoader", strings.Join(parts, "/"))
+		return nil, fmt.Errorf("loader for %s does not implement config.StreamingLoader", strings.Join(parts, "/"))
 	}
-	return stream, nil
+	return &configStreamAdapter{loader: stream}, nil
+}
+
+type configStreamAdapter struct {
+	loader config.StreamingLoader
+}
+
+// WrapStreamingLoader adapts a descriptor-based config streaming loader to a
+// string-keyed blob streaming loader.
+func WrapStreamingLoader(loader config.StreamingLoader) StreamLoader {
+	return &configStreamAdapter{loader: loader}
+}
+
+func (a *configStreamAdapter) List(mods ...config.ListModifier) ([]string, error) {
+	return a.loader.List(mods...)
+}
+
+func (a *configStreamAdapter) Reader(name string) (io.ReadCloser, error) {
+	return a.loader.Reader(config.Key(name))
+}
+
+func (a *configStreamAdapter) Writer(name string) (config.StreamWriter, error) {
+	return a.loader.Writer(config.Key(name))
+}
+
+func (a *configStreamAdapter) Delete(name string) error {
+	return a.loader.Delete(config.Key(name))
+}
+
+func (a *configStreamAdapter) Close() error {
+	return a.loader.Close()
 }
 
 func (w *loaderWorkspaceAdapter) Close() error {
@@ -182,7 +212,7 @@ func (l *prefixedStreamLoader) List(mods ...config.ListModifier) ([]string, erro
 	// Requested ranges and data callbacks were delegated to the wrapped loader.
 	// Flags for options the caller did not select are ignored by FinalizeKeys.
 	return opts.FinalizeKeys(
-		l,
+		nil,
 		filtered,
 		config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedData,
 	)

@@ -12,7 +12,7 @@
 //
 // For example:
 //
-//	ds, err := datastore.New()
+//	ds, err := datastore.New(WithRng(rng))
 //	if err != nil {
 //	  ...
 //	}
@@ -32,8 +32,12 @@
 //	err, _ := epts.Marshal("server1", parameters)
 //	err, _ := epts.Marshal("server2", parameters)
 //
-// There are two main optional parameters that can be passed to datastore.New:
-// a ContextGenerator, and a KeyInitializer.
+// Atomic operations are enabled by default and require an RNG for initializing
+// per-record revisions. Applications should normally pass a rand.Rand backed by
+// srand.Source; tests can pass a deterministic rand.Rand. No RNG is required
+// when atomic operations are disabled with WithAtomic(false).
+//
+// Other optional parameters include a ContextGenerator and a KeyInitializer.
 //
 // A ContextGenerator returns a new context.Context every time it is invoked.
 // It can be used to set timeouts for operations, implement cancellations, or simply
@@ -46,19 +50,22 @@
 // To pass google options, a KeyInitializer, or ContextGenerator, you can use
 // one of the functional setters with datastore.New(). For example:
 //
-//	ds, err := datastore.New(WithGoogleOptions(opts), WithKeyInitializer(myfunc), WithContextGenerator(mybar))
+//	ds, err := datastore.New(WithRng(rng), WithGoogleOptions(opts), WithKeyInitializer(myfunc), WithContextGenerator(mybar))
 package datastore
 
 import (
-	"cloud.google.com/go/datastore"
 	"context"
 	"fmt"
+	"math/rand"
+	"os"
+	"reflect"
+
+	"cloud.google.com/go/datastore"
 	"github.com/ccontavalli/enkit/lib/config"
+	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
-	"os"
-	"reflect"
 )
 
 // ContextGenerator is a function capable of initializing or generating a context.
@@ -74,6 +81,7 @@ type Datastore struct {
 	Client          *datastore.Client
 	InitializeKey   KeyInitializer
 	GenerateContext ContextGenerator
+	revisions       *revision.Generator
 }
 
 // Close releases any resources owned by the datastore client.
@@ -114,6 +122,8 @@ type options struct {
 
 	initializer KeyInitializer
 	cgenerator  ContextGenerator
+	atomic      bool
+	rng         *rand.Rand
 }
 
 type Modifier func(opt *options) error
@@ -178,6 +188,23 @@ func WithContextGenerator(cgenerator ContextGenerator) Modifier {
 	}
 }
 
+// WithAtomic enables or disables atomic descriptor operations. It is enabled
+// by default.
+func WithAtomic(enabled bool) Modifier {
+	return func(opt *options) error {
+		opt.atomic = enabled
+		return nil
+	}
+}
+
+// WithRng sets the RNG used to initialize per-record revisions.
+func WithRng(rng *rand.Rand) Modifier {
+	return func(opt *options) error {
+		opt.rng = rng
+		return nil
+	}
+}
+
 func (mods Modifiers) Apply(opt *options) error {
 	for _, m := range mods {
 		if err := m(opt); err != nil {
@@ -193,9 +220,17 @@ var DefaultContextGenerator ContextGenerator = func() context.Context {
 }
 
 func New(mods ...Modifier) (*Datastore, error) {
-	opts := options{initializer: DefaultKeyInitializer, cgenerator: DefaultContextGenerator, project: datastore.DetectProjectID}
+	opts := options{initializer: DefaultKeyInitializer, cgenerator: DefaultContextGenerator, project: datastore.DetectProjectID, atomic: true}
 	if err := Modifiers(mods).Apply(&opts); err != nil {
 		return nil, err
+	}
+	var revisions *revision.Generator
+	if opts.atomic {
+		var err error
+		revisions, err = revision.NewGenerator(opts.rng)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	client, err := datastore.NewClient(opts.cgenerator(), opts.project, opts.dsoptions...)
@@ -207,6 +242,7 @@ func New(mods ...Modifier) (*Datastore, error) {
 		Client:          client,
 		InitializeKey:   opts.initializer,
 		GenerateContext: opts.cgenerator,
+		revisions:       revisions,
 	}, nil
 }
 
@@ -219,7 +255,7 @@ func (ds *Datastore) Open(app string, namespaces ...string) (config.Store, error
 		return nil, err
 	}
 
-	return &Storer{Parent: ds, GenerateKey: generator, GenerateContext: ds.GenerateContext}, nil
+	return &Storer{Parent: ds, GenerateKey: generator, GenerateContext: ds.GenerateContext, revisions: ds.revisions}, nil
 }
 
 // Explore returns a store that lists child namespaces under the provided path.
@@ -361,6 +397,68 @@ type Storer struct {
 	Parent          *Datastore
 	GenerateKey     KeyGenerator
 	GenerateContext ContextGenerator
+	revisions       *revision.Generator
+}
+
+const revisionProperty = "__enkit_revision"
+
+func conflict(key string, current revision.Revision) error {
+	return &config.ConflictError{Current: revision.NewDescriptor(config.Key(key), current)}
+}
+
+func saveProperties(value interface{}) (datastore.PropertyList, error) {
+	var properties []datastore.Property
+	var err error
+	if saver, ok := value.(datastore.PropertyLoadSaver); ok {
+		properties, err = saver.Save()
+	} else {
+		properties, err = datastore.SaveStruct(value)
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := make(datastore.PropertyList, 0, len(properties))
+	for _, property := range properties {
+		if property.Name != revisionProperty {
+			result = append(result, property)
+		}
+	}
+	return result, nil
+}
+
+func withRevision(properties datastore.PropertyList, value revision.Revision) datastore.PropertyList {
+	result := append(datastore.PropertyList(nil), properties...)
+	return append(result, datastore.Property{Name: revisionProperty, Value: value.Encode(), NoIndex: true})
+}
+
+func loadProperties(properties datastore.PropertyList, value interface{}) error {
+	data := make([]datastore.Property, 0, len(properties))
+	for _, property := range properties {
+		if property.Name == revisionProperty {
+			continue
+		}
+		data = append(data, property)
+	}
+	var err error
+	if loader, ok := value.(datastore.PropertyLoadSaver); ok {
+		err = loader.Load(data)
+	} else {
+		err = datastore.LoadStruct(value, data)
+	}
+	return err
+}
+
+func propertyRevision(properties datastore.PropertyList) (revision.Revision, error) {
+	for _, property := range properties {
+		if property.Name == revisionProperty {
+			encoded, ok := property.Value.([]byte)
+			if !ok {
+				return revision.Revision{}, fmt.Errorf("invalid datastore config revision type %T", property.Value)
+			}
+			return revision.Decode(encoded)
+		}
+	}
+	return revision.Revision{}, fmt.Errorf("datastore config revision is missing")
 }
 
 func (s *Storer) List(mods ...config.ListModifier) ([]config.Descriptor, error) {
@@ -388,20 +486,6 @@ func (s *Storer) List(mods ...config.ListModifier) ([]config.Descriptor, error) 
 		q = q.Limit(opts.Limit)
 	}
 
-	if opts.Unmarshal != nil {
-		slicePtr := opts.Unmarshal.NewSlice()
-		keys, err := s.Parent.Client.GetAll(s.GenerateContext(), q, slicePtr)
-		if err != nil {
-			return nil, err
-		}
-		for i, key := range keys {
-			item := opts.Unmarshal.SliceItem(slicePtr, i)
-			if err := opts.Unmarshal.Call(config.Key(key.Name), item); err != nil {
-				return nil, err
-			}
-		}
-		return opts.Finalize(s, []config.Descriptor{}, config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedUnmarshal)
-	}
 	callback, needsData := opts.SelectedCallback()
 	if callback != nil && !needsData {
 		iter := s.Parent.Client.Run(s.GenerateContext(), q.KeysOnly())
@@ -429,7 +513,7 @@ func (s *Storer) List(mods ...config.ListModifier) ([]config.Descriptor, error) 
 	for _, key := range keys {
 		result = append(result, config.Key(key.Name))
 	}
-	return opts.Finalize(s, result, config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedUnmarshal)
+	return opts.Finalize(s, result, config.OptimizedStartFrom|config.OptimizedOffsetLimit)
 }
 func (s *Storer) Marshal(descriptor config.Descriptor, value interface{}) error {
 	if reflect.ValueOf(value).Kind() != reflect.Ptr {
@@ -441,16 +525,56 @@ func (s *Storer) Marshal(descriptor config.Descriptor, value interface{}) error 
 	if descriptor == nil {
 		return fmt.Errorf("invalid key: <nil>")
 	}
+	observed, hasObservation := descriptor.(*revision.Descriptor)
 	name := descriptor.Key()
+	atomic := config.IsAtomic(descriptor)
 	key, err := s.GenerateKey(name)
 	if err != nil {
 		return err
 	}
 
-	if _, err := s.Parent.Client.Put(s.GenerateContext(), key, value); err != nil {
+	if atomic && s.revisions == nil {
+		return config.ErrAtomicUnsupported
+	}
+	if s.revisions == nil {
+		_, err := s.Parent.Client.Put(s.GenerateContext(), key, value)
 		return err
 	}
-	return nil
+	properties, err := saveProperties(value)
+	if err != nil {
+		return err
+	}
+
+	_, err = s.Parent.Client.RunInTransaction(s.GenerateContext(), func(tx *datastore.Transaction) error {
+		var current datastore.PropertyList
+		dataErr := tx.Get(key, &current)
+		if dataErr != nil && dataErr != datastore.ErrNoSuchEntity {
+			return dataErr
+		}
+		var next revision.Revision
+		if dataErr == datastore.ErrNoSuchEntity {
+			if hasObservation {
+				return config.ErrConflict
+			}
+			next = s.revisions.New()
+		} else {
+			currentRevision, err := propertyRevision(current)
+			if err != nil {
+				return err
+			}
+			if atomic && !hasObservation {
+				return conflict(name, currentRevision)
+			}
+			if hasObservation && !currentRevision.Equal(observed.Revision()) {
+				return conflict(name, currentRevision)
+			}
+			next = currentRevision.Next()
+		}
+		versioned := withRevision(properties, next)
+		_, err := tx.Put(key, &versioned)
+		return err
+	})
+	return err
 }
 
 func (s *Storer) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
@@ -458,35 +582,107 @@ func (s *Storer) Unmarshal(desc config.Descriptor, value interface{}) (config.De
 		return nil, fmt.Errorf("invalid key: <nil>")
 	}
 	name := desc.Key()
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
 	key, err := s.GenerateKey(name)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := s.Parent.Client.Get(s.GenerateContext(), key, value); err != nil {
+	if atomic && s.revisions == nil {
+		return nil, config.ErrAtomicUnsupported
+	}
+	if s.revisions == nil {
+		if err := s.Parent.Client.Get(s.GenerateContext(), key, value); err != nil {
+			if err == datastore.ErrNoSuchEntity {
+				return nil, os.ErrNotExist
+			}
+			return nil, err
+		}
+		return config.Key(name), nil
+	}
+
+	var properties datastore.PropertyList
+	if !atomic {
+		if err := s.Parent.Client.Get(s.GenerateContext(), key, &properties); err != nil {
+			if err == datastore.ErrNoSuchEntity {
+				return nil, os.ErrNotExist
+			}
+			return nil, err
+		}
+		if err := loadProperties(properties, value); err != nil {
+			return nil, err
+		}
+		return config.Key(name), nil
+	}
+
+	if err := s.Parent.Client.Get(s.GenerateContext(), key, &properties); err != nil {
 		if err == datastore.ErrNoSuchEntity {
 			return nil, os.ErrNotExist
 		}
 		return nil, err
 	}
-	return config.Key(name), nil
+	if err := loadProperties(properties, value); err != nil {
+		return nil, err
+	}
+	current, err := propertyRevision(properties)
+	if err != nil {
+		return nil, err
+	}
+	return revision.NewDescriptor(atomicDesc.Unwrap(), current), nil
 }
 
 func (s *Storer) Delete(descriptor config.Descriptor) error {
 	if descriptor == nil {
 		return fmt.Errorf("invalid key: <nil>")
 	}
+	observed, hasObservation := descriptor.(*revision.Descriptor)
 	name := descriptor.Key()
+	atomic := config.IsAtomic(descriptor)
 	key, err := s.GenerateKey(name)
 	if err != nil {
 		return err
 	}
 
-	if err := s.Parent.Client.Delete(s.GenerateContext(), key); err != nil {
+	if atomic && s.revisions == nil {
+		return config.ErrAtomicUnsupported
+	}
+	if s.revisions == nil {
+		return s.Parent.Client.Delete(s.GenerateContext(), key)
+	}
+	if atomic {
+		if !hasObservation {
+			return config.ErrInvalidAtomicDescriptor
+		}
+		_, err = s.Parent.Client.RunInTransaction(s.GenerateContext(), func(tx *datastore.Transaction) error {
+			var current datastore.PropertyList
+			if err := tx.Get(key, &current); err != nil {
+				if err == datastore.ErrNoSuchEntity {
+					return config.ErrConflict
+				}
+				return err
+			}
+			currentRevision, err := propertyRevision(current)
+			if err != nil {
+				return err
+			}
+			if !currentRevision.Equal(observed.Revision()) {
+				return conflict(name, currentRevision)
+			}
+			return tx.Delete(key)
+		})
 		return err
 	}
-
-	return nil
+	_, err = s.Parent.Client.RunInTransaction(s.GenerateContext(), func(tx *datastore.Transaction) error {
+		var current datastore.PropertyList
+		if err := tx.Get(key, &current); err != nil {
+			if err == datastore.ErrNoSuchEntity {
+				return os.ErrNotExist
+			}
+			return err
+		}
+		return tx.Delete(key)
+	})
+	return err
 }
 
 func (s *Storer) Close() error {

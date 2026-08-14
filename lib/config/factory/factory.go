@@ -20,6 +20,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/datastore"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
+	"github.com/ccontavalli/enkit/lib/config/remote"
 	"github.com/ccontavalli/enkit/lib/config/sqlite"
 	"github.com/ccontavalli/enkit/lib/kflags"
 )
@@ -35,6 +36,9 @@ type Flags struct {
 	// Examples: "directory:toml", "directory:multi", "memory:json",
 	// "bbolt:json", "crypto:directory:toml".
 	StoreType string
+	// Atomic enables backend support for atomic descriptors. All clients sharing
+	// one persistent backend must use the same setting.
+	Atomic bool
 	// Datastore holds Datastore-specific configuration.
 	Datastore *datastore.Flags
 	// Directory holds Directory-specific configuration.
@@ -43,6 +47,8 @@ type Flags struct {
 	SQLite *sqlite.Flags
 	// Bbolt holds bbolt-specific configuration.
 	Bbolt *bbolt.Flags
+	// Remote holds WebDAV-specific configuration.
+	Remote *remote.Flags
 	// Crypt holds cryptstore-specific configuration used when StoreType has a
 	// "crypto:" prefix.
 	Crypt *cryptstore.Flags
@@ -54,10 +60,12 @@ type Flags struct {
 func DefaultFlags() *Flags {
 	return &Flags{
 		StoreType: "directory:toml",
+		Atomic:    true,
 		SQLite:    sqlite.DefaultFlags(),
 		Bbolt:     bbolt.DefaultFlags(),
 		Datastore: datastore.DefaultFlags(),
 		Directory: directory.DefaultFlags(),
+		Remote:    remote.DefaultFlags(),
 		Crypt:     cryptstore.DefaultFlags(),
 	}
 }
@@ -113,10 +121,12 @@ func DefaultAppConfigFlags() *Flags {
 // For example, if prefix is "server-", the flags will be "--server-config-store", etc.
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.StringVar(&f.StoreType, prefix+"config-store", f.StoreType, "Type of config store to use (backend[:format] or crypto:backend[:format])")
+	set.BoolVar(&f.Atomic, prefix+"config-store-atomic", f.Atomic, "Enable atomic config operations")
 	f.SQLite.Register(set, prefix)
 	f.Bbolt.Register(set, prefix)
 	f.Datastore.Register(set, prefix)
 	f.Directory.Register(set, prefix)
+	f.Remote.Register(set, prefix)
 	if f.Crypt == nil {
 		f.Crypt = cryptstore.DefaultFlags()
 	}
@@ -129,6 +139,15 @@ type Options struct {
 	Flags    *Flags
 	Rng      *rand.Rand
 	KeyCodec config.KeyCodec
+	Atomic   *bool
+}
+
+// WithAtomic enables or disables atomic descriptor support in the selected
+// backend, overriding the flag value.
+func WithAtomic(enabled bool) Modifier {
+	return func(o *Options) {
+		o.Atomic = &enabled
+	}
 }
 
 // Modifier is a function that modifies the factory Options.

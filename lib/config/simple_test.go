@@ -163,7 +163,7 @@ func TestSimpleStorePropagatesKeyCodecErrors(t *testing.T) {
 	err = store.Marshal(config.Key("a"), simpleTestConfig{Value: "test"})
 	assert.EqualError(t, err, "encode failed")
 
-	assert.NoError(t, loader.Write("broken.toml", []byte("value = \"test\"")))
+	assert.NoError(t, loader.Write(config.Key("broken.toml"), []byte("value = \"test\"")))
 	store = config.OpenSimpleWithOptions(loader, marshal.Toml, config.WithKeyCodec(failingKeyCodec{decodeErr: errors.New("decode failed")}))
 	_, err = store.List()
 	assert.EqualError(t, err, "decode failed")

@@ -46,10 +46,15 @@ func (s Store[T]) Close() error {
 	return s.Store.Close()
 }
 
-// Get returns the unmarshaled value by key.
+// Get returns the unmarshaled value by key. On error it returns the zero value
+// and a nil descriptor.
 func (s Store[T]) Get(desc config.Descriptor) (T, config.Descriptor, error) {
 	var out T
 	got, err := s.Store.Unmarshal(desc, &out)
+	if err != nil {
+		var zero T
+		return zero, nil, err
+	}
 	return out, got, err
 }
 

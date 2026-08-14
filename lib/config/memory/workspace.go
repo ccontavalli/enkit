@@ -13,11 +13,16 @@ import (
 type Workspace struct {
 	mu    sync.RWMutex
 	paths map[string]*Loader
+	opts  options
 }
 
 // NewMarshal returns a loader workspace backed by in-memory loaders.
-func NewMarshal() *Workspace {
-	return &Workspace{paths: make(map[string]*Loader)}
+func NewMarshal(mods ...Modifier) (*Workspace, error) {
+	opts, err := applyOptions(mods...)
+	if err != nil {
+		return nil, err
+	}
+	return &Workspace{paths: make(map[string]*Loader), opts: opts}, nil
 }
 
 // Open returns a loader for the provided namespace.
@@ -29,7 +34,7 @@ func (m *Workspace) Open(name string, namespace ...string) (config.Loader, error
 	m.mu.Lock()
 	loader, ok := m.paths[key]
 	if !ok {
-		loader = Open()
+		loader = newLoader(m.opts)
 		m.paths[key] = loader
 	}
 	m.mu.Unlock()

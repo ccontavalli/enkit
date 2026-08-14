@@ -6,7 +6,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 )
 
-func listDecodedKeys(loader config.Loader, downstream func(...config.ListModifier) ([]string, error), keyCodec config.KeyCodec, mods ...config.ListModifier) ([]string, error) {
+func listDecodedKeys(read func(config.Descriptor) (config.Descriptor, []byte, error), downstream func(...config.ListModifier) ([]string, error), keyCodec config.KeyCodec, mods ...config.ListModifier) ([]string, error) {
 	opts := &config.ListOptions{}
 	if err := config.ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
@@ -24,14 +24,14 @@ func listDecodedKeys(loader config.Loader, downstream func(...config.ListModifie
 		if err != nil {
 			return nil, err
 		}
-		return opts.FinalizeKeys(loader, nil, 0)
+		return opts.FinalizeKeys(read, nil, 0)
 	}
-	if optimizing, ok := keyCodec.(ListOptimizingKeyCodec); ok {
+	if optimizing, ok := keyCodec.(ListOptimizingKeyCodec); ok && !(callback != nil && needsData) {
 		keys, optimized, err := optimizing.List(downstream, *opts)
 		if err != nil {
 			return nil, err
 		}
-		return opts.FinalizeKeys(loader, keys, optimized)
+		return opts.FinalizeKeys(read, keys, optimized)
 	}
 
 	keys, err := downstream()
@@ -47,5 +47,5 @@ func listDecodedKeys(loader config.Loader, downstream func(...config.ListModifie
 		decoded[i] = decodedKey
 	}
 	sort.Strings(decoded)
-	return opts.FinalizeKeys(loader, decoded, 0)
+	return opts.FinalizeKeys(read, decoded, 0)
 }

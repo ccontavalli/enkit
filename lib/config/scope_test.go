@@ -43,15 +43,15 @@ func (l *scopeTestLoader) List(mods ...config.ListModifier) ([]string, error) {
 	return nil, nil
 }
 
-func (l *scopeTestLoader) Read(name string) ([]byte, error) {
-	return nil, nil
+func (l *scopeTestLoader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
+	return desc, nil, nil
 }
 
-func (l *scopeTestLoader) Write(name string, data []byte) error {
+func (l *scopeTestLoader) Write(desc config.Descriptor, data []byte) error {
 	return nil
 }
 
-func (l *scopeTestLoader) Delete(name string) error {
+func (l *scopeTestLoader) Delete(desc config.Descriptor) error {
 	return nil
 }
 

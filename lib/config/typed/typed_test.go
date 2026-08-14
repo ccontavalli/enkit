@@ -1,6 +1,7 @@
 package typed_test
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config"
@@ -15,7 +16,8 @@ type typedConfig struct {
 }
 
 func TestTypedStoreHelpers(t *testing.T) {
-	ws := memory.NewRaw()
+	ws, err := memory.NewRaw(memory.WithRng(rand.New(rand.NewSource(1))))
+	require.NoError(t, err)
 	store, err := typed.OpenAs[typedConfig](ws, "app", "ns")
 	require.NoError(t, err)
 	defer store.Close()
@@ -43,4 +45,14 @@ func TestTypedStoreHelpers(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"one": true, "two": true}, seen)
+}
+
+func TestGetReturnsZeroAndNilDescriptorOnError(t *testing.T) {
+	raw, err := memory.NewStore(memory.WithRng(rand.New(rand.NewSource(1))))
+	require.NoError(t, err)
+	store := typed.Wrap[typedConfig](raw)
+	value, desc, err := store.Get(config.Key("missing"))
+	require.Error(t, err)
+	assert.Equal(t, typedConfig{}, value)
+	assert.Nil(t, desc)
 }

@@ -4,16 +4,33 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
+	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func testRng() *rand.Rand { return rand.New(rand.NewSource(1)) }
+
+func TestSQLiteRequiresRNGOnlyWhenAtomic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	db, err := New(WithPath(path))
+	assert.Nil(t, db)
+	assert.ErrorIs(t, err, revision.ErrGeneratorRequired)
+
+	db, err = New(WithPath(path), WithAtomic(false))
+	if assert.NoError(t, err) {
+		assert.NoError(t, db.Close())
+	}
+}
 
 func TestSQLiteStoreRoundTrip(t *testing.T) {
 	tmp, err := os.CreateTemp("", "config-sqlite-*.db")
@@ -22,7 +39,7 @@ func TestSQLiteStoreRoundTrip(t *testing.T) {
 	assert.NoError(t, tmp.Close())
 	defer os.Remove(path)
 
-	db, err := New(WithPath(path))
+	db, err := New(WithPath(path), WithRng(testRng()))
 	assert.NoError(t, err)
 	defer db.Close()
 
@@ -54,6 +71,162 @@ func TestSQLiteStoreRoundTrip(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 }
 
+func TestConcurrentOrdinaryWritesIncrementRevision(t *testing.T) {
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
+	require.NoError(t, err)
+	defer db.Close()
+	loader, err := db.Open("app")
+	require.NoError(t, err)
+	defer loader.Close()
+
+	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	first, _, err := loader.Read(config.Atomic(config.Key("item")))
+	require.NoError(t, err)
+	firstRevision := first.(*revision.Descriptor).Revision()
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, value := range [][]byte{[]byte("first"), []byte("second")} {
+		go func(value []byte) {
+			<-start
+			results <- loader.Write(config.Key("item"), value)
+		}(value)
+	}
+	close(start)
+	for range 2 {
+		require.NoError(t, <-results)
+	}
+
+	current, _, err := loader.Read(config.Atomic(config.Key("item")))
+	require.NoError(t, err)
+	want := firstRevision.Next().Next()
+	assert.True(t, want.Equal(current.(*revision.Descriptor).Revision()))
+}
+
+func TestSQLiteStoresRevisionAsInteger(t *testing.T) {
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
+	require.NoError(t, err)
+	defer db.Close()
+	loader, err := db.Open("app")
+	require.NoError(t, err)
+	defer loader.Close()
+
+	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	var storageType string
+	var first int64
+	require.NoError(t, db.db.QueryRow(
+		`SELECT typeof(revision), revision FROM configs WHERE scope = ? AND name = ?`,
+		"app", "item",
+	).Scan(&storageType, &first))
+	assert.Equal(t, "integer", storageType)
+
+	require.NoError(t, loader.Write(config.Key("item"), []byte("updated")))
+	var second int64
+	require.NoError(t, db.db.QueryRow(
+		`SELECT revision FROM configs WHERE scope = ? AND name = ?`,
+		"app", "item",
+	).Scan(&second))
+	assert.Equal(t, first+1, second)
+}
+
+func TestSQLiteRevisionWrapsAsUint64(t *testing.T) {
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
+	require.NoError(t, err)
+	defer db.Close()
+	loader, err := db.Open("app")
+	require.NoError(t, err)
+	defer loader.Close()
+
+	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	setRevision := func(value int64) {
+		_, err := db.db.Exec(
+			`UPDATE configs SET revision = ? WHERE scope = ? AND name = ?`,
+			value, "app", "item",
+		)
+		require.NoError(t, err)
+	}
+	getRevision := func() int64 {
+		var value int64
+		require.NoError(t, db.db.QueryRow(
+			`SELECT revision FROM configs WHERE scope = ? AND name = ?`,
+			"app", "item",
+		).Scan(&value))
+		return value
+	}
+
+	setRevision(revision.MaxInt64)
+	observed, _, err := loader.Read(config.Atomic(config.Key("item")))
+	require.NoError(t, err)
+	require.NoError(t, loader.Write(observed, []byte("atomic")))
+	assert.Equal(t, revision.MinInt64, getRevision())
+
+	setRevision(-1)
+	require.NoError(t, loader.Write(config.Key("item"), []byte("ordinary")))
+	assert.Equal(t, int64(0), getRevision())
+}
+
+func TestConcurrentAtomicWritesHaveOneWinner(t *testing.T) {
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
+	require.NoError(t, err)
+	defer db.Close()
+	loader, err := db.Open("app")
+	require.NoError(t, err)
+	defer loader.Close()
+
+	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	first, _, err := loader.Read(config.Atomic(config.Key("item")))
+	require.NoError(t, err)
+	second, _, err := loader.Read(config.Atomic(config.Key("item")))
+	require.NoError(t, err)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, desc := range []config.Descriptor{first, second} {
+		go func(desc config.Descriptor) {
+			<-start
+			results <- loader.Write(desc, []byte("updated"))
+		}(desc)
+	}
+	close(start)
+
+	successes := 0
+	conflicts := 0
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			successes++
+		case errors.Is(err, config.ErrConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected write error: %v", err)
+		}
+	}
+	assert.Equal(t, 1, successes)
+	assert.Equal(t, 1, conflicts)
+}
+
+func TestSQLiteRejectsSchemaWithoutRevisionColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	opts, err := configuredOptions(WithPath(path))
+	require.NoError(t, err)
+	legacy := sql.OpenDB(newSQLiteConnector(opts))
+	_, err = legacy.Exec(`
+		CREATE TABLE configs (
+			scope TEXT NOT NULL,
+			name TEXT NOT NULL,
+			data BLOB NOT NULL,
+			PRIMARY KEY (scope, name)
+		);
+		INSERT INTO configs (scope, name, data) VALUES ('app', 'item', 'old');
+	`)
+	require.NoError(t, err)
+	require.NoError(t, legacy.Close())
+
+	workspace, err := New(WithPath(path), WithRng(testRng()))
+	assert.Nil(t, workspace)
+	assert.ErrorContains(t, err, "incompatible sqlite config schema")
+}
+
 func TestStoreScopeEncodesEachHierarchyComponent(t *testing.T) {
 	scope, err := storeScope("app/name", "namespace/name")
 	assert.NoError(t, err)
@@ -75,24 +248,24 @@ func TestExplorerKeepsSimilarScopesIsolated(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")))
+			db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
 			require.NoError(t, err)
 			defer db.Close()
 
 			target, err := db.Open(tc.targetApp, "wanted")
 			require.NoError(t, err)
 			defer target.Close()
-			require.NoError(t, target.Write("target", []byte("target")))
+			require.NoError(t, target.Write(config.Key("target"), []byte("target")))
 
 			targetDescendant, err := db.Open(tc.targetApp, "wanted", "nested")
 			require.NoError(t, err)
 			defer targetDescendant.Close()
-			require.NoError(t, targetDescendant.Write("target", []byte("target descendant")))
+			require.NoError(t, targetDescendant.Write(config.Key("target"), []byte("target descendant")))
 
 			collision, err := db.Open(tc.collisionApp, "wanted", "nested")
 			require.NoError(t, err)
 			defer collision.Close()
-			require.NoError(t, collision.Write("collision", []byte("collision")))
+			require.NoError(t, collision.Write(config.Key("collision"), []byte("collision")))
 
 			explorer, err := db.Explore(tc.targetApp)
 			require.NoError(t, err)
@@ -103,11 +276,11 @@ func TestExplorerKeepsSimilarScopesIsolated(t *testing.T) {
 			assert.Equal(t, "wanted", descriptors[0].Key())
 
 			require.NoError(t, explorer.Delete(config.NewNamespaceDescriptor([]string{"wanted"})))
-			_, err = target.Read("target")
+			_, _, err = target.Read(config.Key("target"))
 			assert.ErrorIs(t, err, os.ErrNotExist)
-			_, err = targetDescendant.Read("target")
+			_, _, err = targetDescendant.Read(config.Key("target"))
 			assert.ErrorIs(t, err, os.ErrNotExist)
-			data, err := collision.Read("collision")
+			_, data, err := collision.Read(config.Key("collision"))
 			require.NoError(t, err)
 			assert.Equal(t, []byte("collision"), data)
 		})
@@ -121,7 +294,7 @@ func TestSQLiteStoreJSON(t *testing.T) {
 	assert.NoError(t, tmp.Close())
 	defer os.Remove(path)
 
-	db, err := New(WithPath(path))
+	db, err := New(WithPath(path), WithRng(testRng()))
 	assert.NoError(t, err)
 	defer db.Close()
 
@@ -138,22 +311,23 @@ func TestSQLiteStoreJSON(t *testing.T) {
 
 	scope, err := storeScope("myapp", "json")
 	assert.NoError(t, err)
-	loader2, err := newLoader(db.db, scope)
+	loader2, err := newLoader(db.db, scope, db.revisions)
 	assert.NoError(t, err)
 
-	data, err := loader2.Read("config." + marshal.Json.Extension())
+	_, data, err := loader2.Read(config.Key("config." + marshal.Json.Extension()))
 	assert.NoError(t, err)
 
 	expected, err := json.Marshal(TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 	assert.Equal(t, expected, data)
 
-	err = loader2.Write("bad."+marshal.Json.Extension(), []byte("{"))
+	err = loader2.Write(config.Key("bad."+marshal.Json.Extension()), []byte("{"))
 	assert.NoError(t, err)
 
 	var loaded TestConfig
-	_, err = store.Unmarshal(config.Key("bad"), &loaded)
+	badDesc, err := store.Unmarshal(config.Key("bad"), &loaded)
 	assert.Error(t, err)
+	assert.Nil(t, badDesc)
 }
 
 func TestSQLiteLoaderCloseClosesPreparedStatements(t *testing.T) {
@@ -163,16 +337,16 @@ func TestSQLiteLoaderCloseClosesPreparedStatements(t *testing.T) {
 	assert.NoError(t, tmp.Close())
 	defer os.Remove(path)
 
-	db, err := New(WithPath(path))
+	db, err := New(WithPath(path), WithRng(testRng()))
 	assert.NoError(t, err)
 	defer db.Close()
 
 	loader, err := db.Open("myapp", "close")
 	assert.NoError(t, err)
-	assert.NoError(t, loader.Write("config.json", []byte(`{"value":"hello"}`)))
+	assert.NoError(t, loader.Write(config.Key("config.json"), []byte(`{"value":"hello"}`)))
 	assert.NoError(t, loader.Close())
 
-	_, err = loader.Read("config.json")
+	_, _, err = loader.Read(config.Key("config.json"))
 	assert.Error(t, err)
 }
 
@@ -185,6 +359,7 @@ func TestConnectionPragmasApplyToNewConnections(t *testing.T) {
 
 	db, err := New(
 		WithPath(path),
+		WithRng(testRng()),
 		WithJournalMode(""),
 		WithBusyTimeout(12345),
 		WithSynchronous(" off "),
@@ -237,7 +412,7 @@ func TestStringPragmaValidationRejectsSQLFragments(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.db")
-			db, err := New(WithPath(path), tc.mod)
+			db, err := New(WithPath(path), WithRng(testRng()), tc.mod)
 			if db != nil {
 				_ = db.Close()
 			}
@@ -281,14 +456,14 @@ func assertConnectionPragmas(t *testing.T, ctx context.Context, conn *sql.Conn) 
 }
 
 func TestCheckpointReportsAndTruncatesWAL(t *testing.T) {
-	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")))
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
 	require.NoError(t, err)
 	defer db.Close()
 	loader, err := db.Open("myapp", "checkpoint")
 	require.NoError(t, err)
 	defer loader.Close()
 	for i := 0; i < 100; i++ {
-		require.NoError(t, loader.Write(fmt.Sprintf("key-%03d", i), []byte("value")))
+		require.NoError(t, loader.Write(config.Key(fmt.Sprintf("key-%03d", i)), []byte("value")))
 	}
 	result, err := db.Checkpoint(context.Background(), CheckpointTruncate)
 	require.NoError(t, err)
