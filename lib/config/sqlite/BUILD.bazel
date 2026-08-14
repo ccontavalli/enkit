@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//lib/config",
         "//lib/config/directory",
+        "//lib/config/revision",
         "//lib/kflags",
         "//lib/multierror",
         "@org_modernc_sqlite//:sqlite",
@@ -21,6 +22,7 @@ go_test(
     deps = [
         "//lib/config",
         "//lib/config/marshal",
+        "//lib/config/revision",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

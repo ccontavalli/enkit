@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -23,10 +24,11 @@ type benchConfig struct {
 
 var benchRecordCounts = []int{1, 1000, 10000}
 var benchParallelism = []int{1, 4}
+var benchWriteValues = [...]benchConfig{{Value: "value-0"}, {Value: "value-1"}}
 
 type backend struct {
 	name string
-	open func(tb testing.TB) (config.Store, func(), error)
+	open func(tb testing.TB, atomic bool) (config.Store, func(), error)
 }
 
 type op struct {
@@ -38,15 +40,52 @@ func BenchmarkConfigStore(b *testing.B) {
 	recordCounts := benchIntsFromEnv(b, "ENKIT_CONFIG_BENCH_COUNTS", benchRecordCounts)
 	parallelismValues := benchIntsFromEnv(b, "ENKIT_CONFIG_BENCH_PARALLELISM", benchParallelism)
 
+	for _, atomicEnabled := range []bool{false, true} {
+		b.Run(fmt.Sprintf("atomic-enabled=%t", atomicEnabled), func(b *testing.B) {
+			for _, backend := range benchBackends() {
+				b.Run(backend.name, func(b *testing.B) {
+					for _, operation := range benchOps() {
+						b.Run(operation.name, func(b *testing.B) {
+							for _, count := range recordCounts {
+								b.Run(fmt.Sprintf("n=%d", count), func(b *testing.B) {
+									for _, parallelism := range parallelismValues {
+										b.Run(fmt.Sprintf("p=%d", parallelism), func(b *testing.B) {
+											store, cleanup, err := backend.open(b, atomicEnabled)
+											if err != nil {
+												b.Fatal(err)
+											}
+											defer cleanup()
+
+											keys := benchKeys(count)
+											populateStore(b, store, keys)
+
+											b.ResetTimer()
+											b.SetParallelism(parallelism)
+											operation.run(b, backend, parallelism, store, keys, benchMissingKey)
+										})
+									}
+								})
+							}
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func BenchmarkConfigAtomic(b *testing.B) {
+	recordCounts := benchIntsFromEnv(b, "ENKIT_CONFIG_BENCH_COUNTS", benchRecordCounts)
+	parallelismValues := benchIntsFromEnv(b, "ENKIT_CONFIG_BENCH_PARALLELISM", benchParallelism)
 	for _, backend := range benchBackends() {
 		b.Run(backend.name, func(b *testing.B) {
-			for _, operation := range benchOps() {
+			for _, operation := range benchAtomicOps() {
 				b.Run(operation.name, func(b *testing.B) {
 					for _, count := range recordCounts {
 						b.Run(fmt.Sprintf("n=%d", count), func(b *testing.B) {
 							for _, parallelism := range parallelismValues {
 								b.Run(fmt.Sprintf("p=%d", parallelism), func(b *testing.B) {
-									store, cleanup, err := backend.open(b)
+									store, cleanup, err := backend.open(b, true)
 									if err != nil {
 										b.Fatal(err)
 									}
@@ -63,6 +102,78 @@ func BenchmarkConfigStore(b *testing.B) {
 						})
 					}
 				})
+			}
+		})
+	}
+}
+
+func benchAtomicOps() []op {
+	return []op{
+		{
+			name: "GetPlain",
+			run:  benchGet(false),
+		},
+		{
+			name: "GetAtomic",
+			run:  benchGet(true),
+		},
+		{
+			name: "UpdatePlain",
+			run:  benchUpdate(false),
+		},
+		{
+			name: "UpdateAtomic",
+			run:  benchUpdate(true),
+		},
+	}
+}
+
+func benchGet(useAtomic bool) func(*testing.B, backend, int, config.Store, []string, func(int) string) {
+	return func(b *testing.B, backend backend, parallelism int, store config.Store, keys []string, miss func(int) string) {
+		var counter uint64
+		b.RunParallel(func(pb *testing.PB) {
+			var value benchConfig
+			for pb.Next() {
+				index := int(atomic.AddUint64(&counter, 1)-1) % len(keys)
+				desc := config.Descriptor(config.Key(keys[index]))
+				if useAtomic {
+					desc = config.Atomic(desc)
+				}
+				if _, err := store.Unmarshal(desc, &value); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func benchUpdate(useAtomic bool) func(*testing.B, backend, int, config.Store, []string, func(int) string) {
+	return func(b *testing.B, backend backend, parallelism int, store config.Store, keys []string, miss func(int) string) {
+		var counter uint64
+		b.RunParallel(func(pb *testing.PB) {
+			var value benchConfig
+			for pb.Next() {
+				key := keys[int(atomic.AddUint64(&counter, 1)-1)%len(keys)]
+				for {
+					desc := config.Descriptor(config.Key(key))
+					if useAtomic {
+						desc = config.Atomic(desc)
+					}
+					observed, err := store.Unmarshal(desc, &value)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if !useAtomic {
+						observed = config.Key(key)
+					}
+					err = store.Marshal(observed, value)
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, config.ErrConflict) {
+						b.Fatal(err)
+					}
+				}
 			}
 		})
 	}
@@ -189,7 +300,8 @@ func benchOps() []op {
 				if strings.HasPrefix(backend.name, "sqlite") {
 					for i := 0; i < b.N; i++ {
 						index := i % len(keys)
-						if err := store.Marshal(config.Key(keys[index]), benchConfig{Value: "value"}); err != nil {
+						value := benchWriteValues[(i/len(keys))%len(benchWriteValues)]
+						if err := store.Marshal(config.Key(keys[index]), value); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -199,8 +311,10 @@ func benchOps() []op {
 				var counter uint64
 				b.RunParallel(func(pb *testing.PB) {
 					for pb.Next() {
-						index := int(atomic.AddUint64(&counter, 1)-1) % len(keys)
-						if err := storeMarshalWithRetry(backend.name, store, keys[index]); err != nil {
+						sequence := atomic.AddUint64(&counter, 1) - 1
+						index := int(sequence) % len(keys)
+						value := benchWriteValues[(sequence/uint64(len(keys)))%uint64(len(benchWriteValues))]
+						if err := storeMarshalWithRetry(backend.name, store, keys[index], value); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -240,18 +354,18 @@ func benchMemoryBackends() []backend {
 	return []backend{
 		{
 			name: "memory-simple-json",
-			open: func(tb testing.TB) (config.Store, func(), error) {
+			open: func(tb testing.TB, atomic bool) (config.Store, func(), error) {
 				tb.Helper()
-				loader := memory.Open()
+				loader := memoryLoader(tb, memory.WithAtomic(atomic))
 				store := config.OpenSimple(loader, marshal.Json)
 				return store, func() {}, nil
 			},
 		},
 		{
 			name: "memory-store",
-			open: func(tb testing.TB) (config.Store, func(), error) {
+			open: func(tb testing.TB, atomic bool) (config.Store, func(), error) {
 				tb.Helper()
-				store := memory.NewStore()
+				store := memoryStore(tb, memory.WithAtomic(atomic))
 				return store, func() {}, nil
 			},
 		},
@@ -273,14 +387,15 @@ func benchDirectorySimpleBackends() []backend {
 		m := m
 		backends = append(backends, backend{
 			name: "directory-simple-" + m.name,
-			open: func(tb testing.TB) (config.Store, func(), error) {
+			open: func(tb testing.TB, atomic bool) (config.Store, func(), error) {
 				tb.Helper()
 				dir, err := os.MkdirTemp("", "config-bench-dir")
 				if err != nil {
 					return nil, nil, err
 				}
 
-				loader, err := directory.OpenDir(dir, "app", "ns")
+				workspace := directory.New(dir, directory.WithAtomic(atomic))
+				loader, err := workspace.Open("app", "ns")
 				if err != nil {
 					_ = os.RemoveAll(dir)
 					return nil, nil, err
@@ -312,14 +427,15 @@ func benchDirectoryMultiBackends() []backend {
 		m := m
 		backends = append(backends, backend{
 			name: "directory-multi-" + m.name,
-			open: func(tb testing.TB) (config.Store, func(), error) {
+			open: func(tb testing.TB, atomic bool) (config.Store, func(), error) {
 				tb.Helper()
 				dir, err := os.MkdirTemp("", "config-bench-dir")
 				if err != nil {
 					return nil, nil, err
 				}
 
-				loader, err := directory.OpenDir(dir, "app", "ns")
+				workspace := directory.New(dir, directory.WithAtomic(atomic))
+				loader, err := workspace.Open("app", "ns")
 				if err != nil {
 					_ = os.RemoveAll(dir)
 					return nil, nil, err
@@ -340,7 +456,7 @@ func benchSQLiteBackends() []backend {
 	return []backend{
 		{
 			name: "sqlite-store",
-			open: func(tb testing.TB) (config.Store, func(), error) {
+			open: func(tb testing.TB, atomic bool) (config.Store, func(), error) {
 				tb.Helper()
 				tmp, err := os.CreateTemp("", "config-bench-sqlite-*.db")
 				if err != nil {
@@ -354,6 +470,8 @@ func benchSQLiteBackends() []backend {
 
 				db, err := sqlite.New(
 					sqlite.WithPath(path),
+					sqlite.WithAtomic(atomic),
+					sqlite.WithRng(configTestRng()),
 					sqlite.WithJournalMode("WAL"),
 					sqlite.WithSynchronous("NORMAL"),
 					sqlite.WithBusyTimeout(5000),
@@ -387,7 +505,7 @@ func benchBboltBackends() []backend {
 	return []backend{
 		{
 			name: "bbolt",
-			open: func(tb testing.TB) (config.Store, func(), error) {
+			open: func(tb testing.TB, atomic bool) (config.Store, func(), error) {
 				tb.Helper()
 				tmp, err := os.CreateTemp("", "config-bench-bbolt-*.db")
 				if err != nil {
@@ -399,7 +517,7 @@ func benchBboltBackends() []backend {
 					return nil, nil, err
 				}
 
-				db, err := bbolt.New(bbolt.WithPath(path))
+				db, err := bbolt.New(bbolt.WithPath(path), bbolt.WithAtomic(atomic), bbolt.WithRng(configTestRng()))
 				if err != nil {
 					_ = os.Remove(path)
 					return nil, nil, err
@@ -472,8 +590,8 @@ func benchOffsetLimitAt(count int, seed int) (int, int) {
 	return offset, limit
 }
 
-func storeMarshalWithRetry(backendName string, store config.Store, key string) error {
-	err := store.Marshal(config.Key(key), benchConfig{Value: "value"})
+func storeMarshalWithRetry(backendName string, store config.Store, key string, value benchConfig) error {
+	err := store.Marshal(config.Key(key), value)
 	if err == nil || !strings.HasPrefix(backendName, "sqlite") {
 		return err
 	}
@@ -483,7 +601,7 @@ func storeMarshalWithRetry(backendName string, store config.Store, key string) e
 
 	for i := 0; i < 20; i++ {
 		time.Sleep(5 * time.Millisecond)
-		err = store.Marshal(config.Key(key), benchConfig{Value: "value"})
+		err = store.Marshal(config.Key(key), value)
 		if err == nil {
 			return nil
 		}

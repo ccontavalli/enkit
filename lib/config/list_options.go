@@ -1,12 +1,19 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 )
 
 // ListCallback receives each listed descriptor and, when requested, its raw
-// stored data. Key-only callbacks receive nil data.
+// stored data. Data-bearing callbacks receive an AtomicDescriptor when the
+// backend supports atomic operations, and an ordinary descriptor otherwise.
+// Key-only callbacks receive an ordinary descriptor and nil data.
+//
+// Backends may invoke callbacks while holding a transaction or lock. Data is
+// valid for the duration of the callback; callers that retain it must copy it.
+// Re-entering the same store from a callback is not guaranteed to be safe.
 type ListCallback func(Descriptor, []byte) error
 
 type ListOptions struct {
@@ -163,6 +170,9 @@ func WithStartFrom(desc Descriptor) ListModifier {
 	}
 }
 
+// Unmarshal configures a callback to receive each decoded value. When the
+// backend supports atomic operations, the descriptor identifies the exact
+// value passed to the callback.
 func Unmarshal[T any](target *T, fn func(Descriptor, *T) error) ListModifier {
 	return func(opts *ListOptions) error {
 		opts.Unmarshal = NewUnmarshalSpec(target, fn)
@@ -171,7 +181,9 @@ func Unmarshal[T any](target *T, fn func(Descriptor, *T) error) ListModifier {
 }
 
 // WithData configures a callback to receive key and raw data during listing.
-// It is mutually exclusive with WithKey and Unmarshal.
+// When the backend supports atomic operations, the descriptor identifies the
+// exact value passed to the callback. It is mutually exclusive with WithKey
+// and Unmarshal.
 func WithData(fn ListCallback) ListModifier {
 	return func(opts *ListOptions) error {
 		opts.Data = fn
@@ -259,27 +271,36 @@ func (opts *ListOptions) ApplyKeys(keys []string, optimized ListOptimized) []str
 	return keys
 }
 
-// FinalizeKeys applies list options and data callbacks for loaders.
-func (opts *ListOptions) FinalizeKeys(loader Loader, keys []string, optimized ListOptimized) ([]string, error) {
+// FinalizeKeys applies list options and data callbacks using read.
+func (opts *ListOptions) FinalizeKeys(read func(Descriptor) (Descriptor, []byte, error), keys []string, optimized ListOptimized) ([]string, error) {
 	keys = opts.ApplyKeys(keys, optimized)
 	callback, needsData := opts.SelectedCallback()
 	if callback == nil || needsData && optimized&OptimizedData != 0 {
 		return keys, nil
 	}
 	for _, key := range keys {
+		desc := Descriptor(Key(key))
 		var data []byte
 		if needsData {
 			var err error
-			data, err = loader.Read(key)
+			desc, data, err = readListData(read, desc)
 			if err != nil {
 				return nil, err
 			}
 		}
-		if err := callback(Key(key), data); err != nil {
+		if err := callback(desc, data); err != nil {
 			return nil, err
 		}
 	}
 	return []string{}, nil
+}
+
+func readListData(read func(Descriptor) (Descriptor, []byte, error), desc Descriptor) (Descriptor, []byte, error) {
+	loaded, data, err := read(Atomic(desc))
+	if errors.Is(err, ErrAtomicUnsupported) {
+		return read(desc)
+	}
+	return loaded, data, err
 }
 
 // Finalize applies list options and performs unmarshal fallbacks.
@@ -298,10 +319,15 @@ func (opts *ListOptions) Finalize(store Store, descs []Descriptor, optimized Lis
 	if opts.Unmarshal != nil && optimized&OptimizedUnmarshal == 0 {
 		for _, desc := range descs {
 			opts.Unmarshal.ClearTarget()
-			if _, err := store.Unmarshal(desc, opts.Unmarshal.Target()); err != nil {
+			loaded, err := store.Unmarshal(Atomic(desc), opts.Unmarshal.Target())
+			if errors.Is(err, ErrAtomicUnsupported) {
+				opts.Unmarshal.ClearTarget()
+				loaded, err = store.Unmarshal(desc, opts.Unmarshal.Target())
+			}
+			if err != nil {
 				return nil, err
 			}
-			if err := opts.Unmarshal.Call(desc, opts.Unmarshal.Target()); err != nil {
+			if err := opts.Unmarshal.Call(loaded, opts.Unmarshal.Target()); err != nil {
 				return nil, err
 			}
 		}

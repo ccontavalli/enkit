@@ -4,6 +4,8 @@ go_library(
     name = "directory",
     srcs = [
         "backend.go",
+        "flock_other.go",
+        "flock_unix.go",
         "homedir.go",
     ],
     importpath = "github.com/ccontavalli/enkit/lib/config/directory",

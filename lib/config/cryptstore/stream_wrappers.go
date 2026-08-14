@@ -82,7 +82,17 @@ func (w *encryptedStreamWriter) Abort() error {
 }
 
 func (w *streamLoaderWrap) List(mods ...config.ListModifier) ([]string, error) {
-	return listDecodedKeys(w, w.loader.List, w.keyCodec, mods...)
+	read := func(desc config.Descriptor) (config.Descriptor, []byte, error) {
+		if config.IsAtomic(desc) {
+			return nil, nil, config.ErrAtomicUnsupported
+		}
+		data, err := w.Read(desc.Key())
+		if err != nil {
+			return nil, nil, err
+		}
+		return config.Key(desc.Key()), data, nil
+	}
+	return listDecodedKeys(read, w.loader.List, w.keyCodec, mods...)
 }
 
 func (w *streamLoaderWrap) Read(name string) ([]byte, error) {

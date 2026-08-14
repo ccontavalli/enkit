@@ -9,7 +9,6 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
-	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,10 +19,10 @@ type layoutTestMetadata struct {
 }
 
 func TestStreamLayoutListWithKey(t *testing.T) {
-	loader := memory.Open()
-	require.NoError(t, loader.Write("one", []byte("first")))
-	require.NoError(t, loader.Write("two", []byte("second")))
-	layout, err := NewStreamLayout(loader)
+	loader := memoryLoaderTest()
+	require.NoError(t, loader.Write(config.Key("one"), []byte("first")))
+	require.NoError(t, loader.Write(config.Key("two"), []byte("second")))
+	layout, err := NewStreamLayout(WrapStreamingLoader(loader))
 	require.NoError(t, err)
 	var keys []string
 
@@ -39,8 +38,8 @@ func TestStreamLayoutListWithKey(t *testing.T) {
 }
 
 func ExampleNewStreamLayout() {
-	raw := memory.Open()
-	layout, err := NewStreamLayout(raw)
+	raw := memoryLoaderTest()
+	layout, err := NewStreamLayout(WrapStreamingLoader(raw))
 	if err != nil {
 		panic(err)
 	}
@@ -80,8 +79,8 @@ func ExampleNewStreamLayout() {
 }
 
 func ExampleNewHeaderLayout() {
-	raw := memory.Open()
-	layout, err := NewHeaderLayout(raw, nil)
+	raw := memoryLoaderTest()
+	layout, err := NewHeaderLayout(WrapStreamingLoader(raw), nil)
 	if err != nil {
 		panic(err)
 	}
@@ -132,9 +131,9 @@ func ExampleNewHeaderLayout() {
 }
 
 func ExampleNewSidecarLayout() {
-	payloadStore := memory.Open()
-	metadataStore := config.OpenSimple(memory.Open(), marshal.Json)
-	layout, err := NewSidecarLayout(payloadStore, metadataStore)
+	payloadStore := memoryLoaderTest()
+	metadataStore := config.OpenSimple(memoryLoaderTest(), marshal.Json)
+	layout, err := NewSidecarLayout(WrapStreamingLoader(payloadStore), metadataStore)
 	if err != nil {
 		panic(err)
 	}
@@ -185,8 +184,8 @@ func ExampleNewSidecarLayout() {
 }
 
 func TestStreamLayoutPayloadOnly(t *testing.T) {
-	raw := memory.Open()
-	layout, err := NewStreamLayout(raw)
+	raw := memoryLoaderTest()
+	layout, err := NewStreamLayout(WrapStreamingLoader(raw))
 	require.NoError(t, err)
 
 	writer, err := layout.Writer("item")
@@ -211,8 +210,8 @@ func TestStreamLayoutPayloadOnly(t *testing.T) {
 }
 
 func TestHeaderLayoutRoundTripsArbitraryMetadata(t *testing.T) {
-	raw := memory.Open()
-	layout, err := NewHeaderLayout(raw, nil)
+	raw := memoryLoaderTest()
+	layout, err := NewHeaderLayout(WrapStreamingLoader(raw), nil)
 	require.NoError(t, err)
 
 	writer, err := layout.Writer("item")
@@ -223,7 +222,7 @@ func TestHeaderLayoutRoundTripsArbitraryMetadata(t *testing.T) {
 	require.NoError(t, writer.Metadata(&layoutTestMetadata{Name: "example", Rank: 7}))
 	require.NoError(t, writer.Commit())
 
-	stored, err := raw.Read("item")
+	_, stored, err := raw.Read(config.Key("item"))
 	require.NoError(t, err)
 	assert.NotEqual(t, "payload", string(stored[:len("payload")]))
 
@@ -240,8 +239,8 @@ func TestHeaderLayoutRoundTripsArbitraryMetadata(t *testing.T) {
 }
 
 func TestHeaderLayoutPayloadCodecPreservesPayloadRelativeSeeks(t *testing.T) {
-	raw := memory.Open()
-	layout, err := NewHeaderLayout(raw, passThroughPayloadCodec{})
+	raw := memoryLoaderTest()
+	layout, err := NewHeaderLayout(WrapStreamingLoader(raw), passThroughPayloadCodec{})
 	require.NoError(t, err)
 
 	writer, err := layout.Writer("item")
@@ -296,8 +295,8 @@ func TestHeaderLayoutAbortsWriterWhenSeekFails(t *testing.T) {
 }
 
 func TestHeaderLayoutAbortPreservesExistingObject(t *testing.T) {
-	raw := memory.Open()
-	layout, err := NewHeaderLayout(raw, nil)
+	raw := memoryLoaderTest()
+	layout, err := NewHeaderLayout(WrapStreamingLoader(raw), nil)
 	require.NoError(t, err)
 
 	initial, err := layout.Writer("item")
@@ -326,9 +325,9 @@ func TestHeaderLayoutAbortPreservesExistingObject(t *testing.T) {
 }
 
 func TestSidecarLayoutRoundTripsArbitraryMetadata(t *testing.T) {
-	payload := memory.Open()
-	metadata := config.OpenSimple(memory.Open(), marshal.Json)
-	layout, err := NewSidecarLayout(payload, metadata)
+	payload := memoryLoaderTest()
+	metadata := config.OpenSimple(memoryLoaderTest(), marshal.Json)
+	layout, err := NewSidecarLayout(WrapStreamingLoader(payload), metadata)
 	require.NoError(t, err)
 
 	writer, err := layout.Writer("item")
@@ -351,14 +350,14 @@ func TestSidecarLayoutRoundTripsArbitraryMetadata(t *testing.T) {
 	assert.Equal(t, "payload", string(data))
 
 	require.NoError(t, layout.Delete("item"))
-	_, err = payload.Read("item")
+	_, _, err = payload.Read(config.Key("item"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestSidecarLayoutAbortPreservesExistingObject(t *testing.T) {
-	payload := memory.Open()
-	metadataStore := config.OpenSimple(memory.Open(), marshal.Json)
-	layout, err := NewSidecarLayout(payload, metadataStore)
+	payload := memoryLoaderTest()
+	metadataStore := config.OpenSimple(memoryLoaderTest(), marshal.Json)
+	layout, err := NewSidecarLayout(WrapStreamingLoader(payload), metadataStore)
 	require.NoError(t, err)
 
 	initial, err := layout.Writer("item")
@@ -387,9 +386,9 @@ func TestSidecarLayoutAbortPreservesExistingObject(t *testing.T) {
 }
 
 func TestSidecarLayoutMissingMetadataReturnsNotExist(t *testing.T) {
-	payload := memory.Open()
-	metadata := config.OpenSimple(memory.Open(), marshal.Json)
-	layout, err := NewSidecarLayout(payload, metadata)
+	payload := memoryLoaderTest()
+	metadata := config.OpenSimple(memoryLoaderTest(), marshal.Json)
+	layout, err := NewSidecarLayout(WrapStreamingLoader(payload), metadata)
 	require.NoError(t, err)
 
 	writer, err := layout.Writer("item")
@@ -410,12 +409,12 @@ func TestSidecarLayoutMissingMetadataReturnsNotExist(t *testing.T) {
 }
 
 func TestSidecarLayoutCommitRollsBackPayloadWhenMetadataFails(t *testing.T) {
-	payload := memory.Open()
+	payload := memoryLoaderTest()
 	metadata := &failingMarshalStore{
-		Store: config.OpenSimple(memory.Open(), marshal.Json),
+		Store: config.OpenSimple(memoryLoaderTest(), marshal.Json),
 		err:   errors.New("metadata failed"),
 	}
-	layout, err := NewSidecarLayout(payload, metadata)
+	layout, err := NewSidecarLayout(WrapStreamingLoader(payload), metadata)
 	require.NoError(t, err)
 
 	writer, err := layout.Writer("item")
@@ -426,7 +425,7 @@ func TestSidecarLayoutCommitRollsBackPayloadWhenMetadataFails(t *testing.T) {
 
 	err = writer.Commit()
 	require.ErrorIs(t, err, metadata.err)
-	_, err = payload.Read("item")
+	_, _, err = payload.Read(config.Key("item"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 	keys, err := payload.List()
 	require.NoError(t, err)
@@ -436,7 +435,7 @@ func TestSidecarLayoutCommitRollsBackPayloadWhenMetadataFails(t *testing.T) {
 func TestSidecarLayoutCommitDoesNotPublishMetadataWhenPayloadFails(t *testing.T) {
 	payloadErr := errors.New("payload failed")
 	payload := &commitFailingStreamLoader{err: payloadErr}
-	metadata := &recordingMarshalStore{Store: config.OpenSimple(memory.Open(), marshal.Json)}
+	metadata := &recordingMarshalStore{Store: config.OpenSimple(memoryLoaderTest(), marshal.Json)}
 	layout, err := NewSidecarLayout(payload, metadata)
 	require.NoError(t, err)
 

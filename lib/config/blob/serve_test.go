@@ -18,7 +18,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
-	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/khttp/protocol"
@@ -134,7 +133,7 @@ func TestServeStoreUploadDownload(t *testing.T) {
 		return
 	}
 
-	store, err := BuildServeStore(mustHeaderLayout(t, loader), baseURL, WithPrefix("/blobs/"))
+	store, err := BuildServeStore(mustHeaderLayout(t, WrapStreamingLoader(loader)), baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "BuildServeStore")
 	if err != nil {
 		return
@@ -196,8 +195,8 @@ func TestScopedStorePrefixRejectsEmptyHierarchyComponents(t *testing.T) {
 }
 
 func TestServeStoreStreamLayoutPayloadOnlyUploadDownload(t *testing.T) {
-	raw := memory.Open()
-	layout, err := NewStreamLayout(raw)
+	raw := memoryLoaderTest()
+	layout, err := NewStreamLayout(WrapStreamingLoader(raw))
 	assert.NoError(t, err)
 	if err != nil {
 		return
@@ -273,7 +272,7 @@ func TestServeStoreStatHashesPayload(t *testing.T) {
 		return
 	}
 
-	store, err := NewServeStore(mustHeaderLayout(t, loader), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
+	store, err := NewServeStore(mustHeaderLayout(t, WrapStreamingLoader(loader)), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
 		return
@@ -318,7 +317,7 @@ func TestServeStoreListShowsBlobKeys(t *testing.T) {
 		return
 	}
 
-	store, err := NewServeStore(mustHeaderLayout(t, loader), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
+	store, err := NewServeStore(mustHeaderLayout(t, WrapStreamingLoader(loader)), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
 		return
@@ -352,7 +351,7 @@ func TestServeStoreWithStoreOnlyMetadata(t *testing.T) {
 	}
 
 	meta := &storeOnlyMetadata{}
-	store, err := NewServeStore(mustSidecarLayout(t, loader, meta), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
+	store, err := NewServeStore(mustSidecarLayout(t, WrapStreamingLoader(loader), meta), mux.HandleFunc, baseURL, WithPrefix("/blobs/"))
 	assert.NoError(t, err, "NewServeStore")
 	if err != nil {
 		return
@@ -396,15 +395,15 @@ func TestServeStoreWithStoreOnlyMetadata(t *testing.T) {
 }
 
 func TestServeStoreSidecarDownloadIgnoresMissingMetadata(t *testing.T) {
-	payload := memory.Open()
-	metadata := config.OpenSimple(memory.Open(), marshal.Json)
-	layout, err := NewSidecarLayout(payload, metadata)
+	payload := memoryLoaderTest()
+	metadata := config.OpenSimple(memoryLoaderTest(), marshal.Json)
+	layout, err := NewSidecarLayout(WrapStreamingLoader(payload), metadata)
 	assert.NoError(t, err)
 	if err != nil {
 		return
 	}
 
-	writer, err := payload.Writer("item")
+	writer, err := payload.Writer(config.Key("item"))
 	assert.NoError(t, err)
 	if err != nil {
 		return
@@ -439,8 +438,8 @@ func TestServeStoreSidecarDownloadIgnoresMissingMetadata(t *testing.T) {
 }
 
 func TestServeWorkspaceWithStoreOnlyMetadata(t *testing.T) {
-	raw := memory.NewMarshal()
-	metaRaw := memory.NewMarshal()
+	raw := memoryWorkspaceTest()
+	metaRaw := memoryWorkspaceTest()
 	mux := http.NewServeMux()
 
 	baseURL, err := ktest.StartURL(mux)
@@ -494,7 +493,7 @@ func TestServeWorkspaceWithStoreOnlyMetadata(t *testing.T) {
 }
 
 func TestServeWorkspaceSupportsDynamicNamespaces(t *testing.T) {
-	raw := memory.NewMarshal()
+	raw := memoryWorkspaceTest()
 	mux := http.NewServeMux()
 
 	baseURL, err := ktest.StartURL(mux)
@@ -561,7 +560,7 @@ func TestServeWorkspaceSupportsDynamicNamespaces(t *testing.T) {
 }
 
 func TestServeWorkspaceTokenCodecRejectsNamespaceTampering(t *testing.T) {
-	raw := memory.NewMarshal()
+	raw := memoryWorkspaceTest()
 	mux := http.NewServeMux()
 
 	baseURL, err := ktest.StartURL(mux)
@@ -616,7 +615,7 @@ func TestServeWorkspaceTokenCodecRejectsNamespaceTampering(t *testing.T) {
 }
 
 func TestServeWorkspaceCloseLeavesOpenedStoresUsableButHandlersFailClosed(t *testing.T) {
-	raw := memory.NewMarshal()
+	raw := memoryWorkspaceTest()
 	mux := http.NewServeMux()
 
 	baseURL, err := ktest.StartURL(mux)
@@ -677,9 +676,9 @@ func TestServeWorkspaceCloseLeavesOpenedStoresUsableButHandlersFailClosed(t *tes
 }
 
 func TestServeStoreDeleteKeepsSidecarMetadataWhenPayloadDeleteFails(t *testing.T) {
-	raw := memory.Open()
+	raw := memoryLoaderTest()
 	loader := &failingDeleteLoader{
-		StreamLoader: raw,
+		StreamLoader: WrapStreamingLoader(raw),
 		err:          fmt.Errorf("delete failed"),
 	}
 	mux := http.NewServeMux()
@@ -753,7 +752,7 @@ func TestServeStoreTokenCodecIgnoresUnsignedQueryOverrides(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		mustHeaderLayout(t, loader),
+		mustHeaderLayout(t, WrapStreamingLoader(loader)),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
@@ -813,7 +812,7 @@ func TestServeStoreTokenCodecRejectsMissingTokenWithUnsignedQueryOverrides(t *te
 	}
 
 	store, err := NewServeStore(
-		mustHeaderLayout(t, loader),
+		mustHeaderLayout(t, WrapStreamingLoader(loader)),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
@@ -870,7 +869,7 @@ func TestServeStoreTokenParamsCodecBindsClearPathKey(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		mustHeaderLayout(t, loader),
+		mustHeaderLayout(t, WrapStreamingLoader(loader)),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
@@ -925,7 +924,7 @@ func TestServeStoreTokenCodecBindsTransferOperation(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		mustHeaderLayout(t, loader),
+		mustHeaderLayout(t, WrapStreamingLoader(loader)),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
@@ -994,7 +993,7 @@ func TestServeStoreTokenParamsCodecRejectsMissingToken(t *testing.T) {
 	}
 
 	store, err := NewServeStore(
-		mustHeaderLayout(t, loader),
+		mustHeaderLayout(t, WrapStreamingLoader(loader)),
 		mux.HandleFunc,
 		baseURL,
 		WithPrefix("/blobs/"),
@@ -1056,7 +1055,7 @@ func ExampleServeStore() {
 	// nonces per URL. Old URLs remain valid as long as the key stays the same,
 	// so restarting without a persisted key will invalidate old URLs.
 
-	layout, err := NewHeaderLayout(loader, nil)
+	layout, err := NewHeaderLayout(WrapStreamingLoader(loader), nil)
 	if err != nil {
 		return
 	}
@@ -1098,7 +1097,7 @@ func ExampleServeStore_deterministicEncryption() {
 		return
 	}
 
-	layout, err := NewHeaderLayout(loader, nil)
+	layout, err := NewHeaderLayout(WrapStreamingLoader(loader), nil)
 	if err != nil {
 		return
 	}

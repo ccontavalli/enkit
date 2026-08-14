@@ -1,12 +1,21 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/multierror"
+)
+
+const (
+	multiLockSuffix = ".__lock"
+	multiLockRetry  = 10 * time.Millisecond
+	multiLockWait   = 10 * time.Second
 )
 
 type MultiFormat struct {
@@ -100,66 +109,60 @@ func (ss *MultiFormat) List(mods ...ListModifier) ([]Descriptor, error) {
 	if err := ListModifiers(mods).Apply(opts); err != nil {
 		return nil, err
 	}
-	loaderOpts := *opts
-	loaderOpts.Unmarshal = nil
-	loaderOpts.Data = nil
-	loaderOpts.Key = nil
-	if opts.StartFrom != "" {
-		encoded, err := ss.encodeKey(opts.StartFrom)
-		if err != nil {
-			return nil, err
-		}
-		loaderOpts.StartFrom = encoded
-	}
-	if opts.Unmarshal != nil {
-		loaderOpts.Data = func(desc Descriptor, data []byte) error {
-			name := desc.Key()
-			d, err := newMultiDescriptorFromPath(name, ss.marshaller, ss.keyCodec)
-			if err != nil {
-				return err
-			}
-			return opts.Unmarshal.UnmarshalAndCall(d, data, d.m.Unmarshal)
-		}
-	} else if opts.Data != nil {
-		loaderOpts.Data = func(desc Descriptor, data []byte) error {
-			name := desc.Key()
-			d, err := newMultiDescriptorFromPath(name, ss.marshaller, ss.keyCodec)
-			if err != nil {
-				return err
-			}
-			return opts.Data(d, data)
-		}
-	} else if opts.Key != nil {
-		loaderOpts.Key = func(desc Descriptor, _ []byte) error {
-			d, err := newMultiDescriptorFromPath(desc.Key(), ss.marshaller, ss.keyCodec)
-			if err != nil {
-				return err
-			}
-			return opts.Key(d, nil)
-		}
-	}
-	list, err := ss.loader.List(WithListOptions(loaderOpts))
+	list, err := ss.loader.List()
 	if err != nil {
 		return nil, err
 	}
-	if (loaderOpts.Data != nil || loaderOpts.Key != nil) && len(list) == 0 {
-		return []Descriptor{}, nil
-	}
-	descs := make([]Descriptor, len(list))
-	for i, name := range list {
-		descs[i], err = newMultiDescriptorFromPath(name, ss.marshaller, ss.keyCodec)
+	descs := make([]Descriptor, 0, len(list))
+	for _, name := range list {
+		if strings.HasSuffix(name, multiLockSuffix) {
+			continue
+		}
+		desc, err := newMultiDescriptorFromPath(name, ss.marshaller, ss.keyCodec)
 		if err != nil {
 			return nil, err
 		}
+		descs = append(descs, desc)
 	}
-	return opts.Finalize(ss, descs, OptimizedStartFrom|OptimizedOffsetLimit|OptimizedUnmarshal)
+	sort.SliceStable(descs, func(i, j int) bool { return descs[i].Key() < descs[j].Key() })
+	if opts.Data != nil {
+		for _, desc := range opts.Apply(descs, 0) {
+			multi := desc.(*multiDescriptor)
+			path, err := ss.pathForKey(multi.k, multi.m)
+			if err != nil {
+				return nil, err
+			}
+			loaded, data, err := readListData(ss.loader.Read, Key(path))
+			if err != nil {
+				return nil, err
+			}
+			callbackDesc := desc
+			if IsAtomic(loaded) {
+				callbackDesc = &multiAtomicDescriptor{
+					AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: loaded},
+					m:                    multi.m,
+					k:                    multi.k,
+				}
+			}
+			if err := opts.Data(callbackDesc, data); err != nil {
+				return nil, err
+			}
+		}
+		return []Descriptor{}, nil
+	}
+	return opts.Finalize(ss, descs, 0)
 }
 
 func (ss *MultiFormat) Marshal(desc Descriptor, value interface{}) error {
-	name, marshaller, err := ss.parseDesc(desc)
+	if desc == nil {
+		return fmt.Errorf("API Usage Error - MultiFormat.Marshal must be passed a non-nil descriptor")
+	}
+	logical := atomicLogicalDescriptor(desc)
+	name, marshaller, err := ss.parseDesc(logical)
 	if err != nil {
 		return err
 	}
+	logicalCreate := isAtomicRequest(desc) && marshaller == nil
 	if marshaller == nil {
 		marshaller = ss.marshaller[0]
 		name, err = ss.pathForKey(name, marshaller)
@@ -172,7 +175,15 @@ func (ss *MultiFormat) Marshal(desc Descriptor, value interface{}) error {
 	if err != nil {
 		return err
 	}
-	return ss.loader.Write(name, data)
+	loaderDesc := ForwardAtomic(desc, Key(name))
+	return ss.withMutationLock(desc.Key(), IsAtomic(desc), func() error {
+		if logicalCreate {
+			if err := ss.checkLogicalAbsent(desc.Key()); err != nil {
+				return err
+			}
+		}
+		return multiConflict(ss.loader.Write(loaderDesc, data), desc.Key(), marshaller)
+	})
 }
 
 func (ss *MultiFormat) parseDesc(desc Descriptor) (string, marshal.FileMarshaller, error) {
@@ -198,6 +209,12 @@ func (ss *MultiFormat) parseDesc(desc Descriptor) (string, marshal.FileMarshalle
 			return "", nil, err
 		}
 		marshaller = t.m
+	case *multiAtomicDescriptor:
+		name, err = ss.pathForKey(t.k, t.m)
+		if err != nil {
+			return "", nil, err
+		}
+		marshaller = t.m
 	default:
 		return "", nil, fmt.Errorf("API Usage Error - MultiFormat.Marshal passed an unknown descriptor type - %#v", desc)
 	}
@@ -206,40 +223,51 @@ func (ss *MultiFormat) parseDesc(desc Descriptor) (string, marshal.FileMarshalle
 }
 
 func (ss *MultiFormat) Delete(desc Descriptor) error {
-	name, marshaller, err := ss.parseDesc(desc)
+	if desc == nil {
+		return fmt.Errorf("API Usage Error - MultiFormat.Delete must be passed a non-nil descriptor")
+	}
+	logical := atomicLogicalDescriptor(desc)
+	name, marshaller, err := ss.parseDesc(logical)
 	if err != nil {
 		return err
 	}
 
+	if isAtomicRequest(desc) {
+		return ErrInvalidAtomicDescriptor
+	}
 	if marshaller != nil {
-		return ss.loader.Delete(name)
+		return ss.withMutationLock(desc.Key(), IsAtomic(desc), func() error {
+			return multiConflict(ss.loader.Delete(ForwardAtomic(desc, Key(name))), desc.Key(), marshaller)
+		})
 	}
 
-	nonexisting := 0
-	var errors []error
-	for _, marshaller := range ss.marshaller {
-		fullname, err := ss.pathForKey(name, marshaller)
-		if err != nil {
-			errors = append(errors, err)
-			continue
-		}
-		err = ss.loader.Delete(fullname)
-		if err == nil {
-			continue
+	return ss.withMutationLock(desc.Key(), false, func() error {
+		nonexisting := 0
+		var failures []error
+		for _, marshaller := range ss.marshaller {
+			fullname, err := ss.pathForKey(name, marshaller)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			err = ss.loader.Delete(Key(fullname))
+			if err == nil {
+				continue
+			}
+
+			if os.IsNotExist(err) {
+				nonexisting++
+				continue
+			}
+
+			failures = append(failures, fmt.Errorf("could not delete %s: %w", fullname, err))
 		}
 
-		if os.IsNotExist(err) {
-			nonexisting += 1
-			continue
+		if nonexisting == len(ss.marshaller) {
+			return os.ErrNotExist
 		}
-
-		errors = append(errors, fmt.Errorf("could not delete %s: %w", fullname, err))
-	}
-
-	if nonexisting == len(ss.marshaller) {
-		return os.ErrNotExist
-	}
-	return multierror.New(errors)
+		return multierror.New(failures)
+	})
 }
 
 func (ss *MultiFormat) Close() error {
@@ -265,6 +293,88 @@ func (ss *MultiFormat) pathForKey(key string, m marshal.FileMarshaller) (string,
 	return encoded + "." + m.Extension(), nil
 }
 
+func (ss *MultiFormat) withMutationLock(key string, required bool, mutate func() error) (err error) {
+	base, err := ss.pathForKey(key, nil)
+	if err != nil {
+		return err
+	}
+	lockKey := Key(base + multiLockSuffix)
+	deadline := time.Now().Add(multiLockWait)
+	for {
+		err = ss.loader.Write(Atomic(lockKey), nil)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, ErrAtomicUnsupported) {
+			if required {
+				return err
+			}
+			return mutate()
+		}
+		if !errors.Is(err, ErrConflict) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("config: coordination lock %q is still held", lockKey.Key())
+		}
+		time.Sleep(multiLockRetry)
+	}
+
+	lock, _, err := ss.loader.Read(Atomic(lockKey))
+	if err != nil {
+		cleanupErr := ss.loader.Delete(lockKey)
+		if errors.Is(err, ErrAtomicUnsupported) && !required && cleanupErr == nil {
+			return mutate()
+		}
+		return combineMutationErrors(err, cleanupErr)
+	}
+	defer func() {
+		err = combineMutationErrors(err, ss.loader.Delete(lock))
+	}()
+	return mutate()
+}
+
+func combineMutationErrors(operation, cleanup error) error {
+	if operation == nil {
+		return cleanup
+	}
+	if cleanup == nil {
+		return operation
+	}
+	return multierror.New([]error{operation, cleanup})
+}
+
+func (ss *MultiFormat) checkLogicalAbsent(key string) error {
+	for _, marshaller := range ss.marshaller {
+		path, err := ss.pathForKey(key, marshaller)
+		if err != nil {
+			return err
+		}
+		if current, _, err := ss.loader.Read(Atomic(Key(path))); err == nil {
+			return &ConflictError{Current: &multiAtomicDescriptor{
+				AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: current},
+				m:                    marshaller,
+				k:                    key,
+			}}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func multiConflict(err error, key string, marshaller marshal.FileMarshaller) error {
+	var conflict *ConflictError
+	if !errors.As(err, &conflict) || conflict.Current == nil {
+		return err
+	}
+	return &ConflictError{Current: &multiAtomicDescriptor{
+		AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: conflict.Current},
+		m:                    marshaller,
+		k:                    key,
+	}}
+}
+
 // FormatKey returns a descriptor that targets a specific format for a key.
 func FormatKey(key string, m marshal.FileMarshaller) Descriptor {
 	return &multiDescriptor{m: m, k: key}
@@ -279,12 +389,20 @@ func (d *multiDescriptor) Key() string {
 	return d.k
 }
 
+type multiAtomicDescriptor struct {
+	AtomicDescriptorBase
+	m marshal.FileMarshaller
+	k string
+}
+
+func (d *multiAtomicDescriptor) Key() string { return d.k }
+
 func (ss *MultiFormat) Unmarshal(desc Descriptor, value interface{}) (Descriptor, error) {
 	if desc == nil {
 		return nil, fmt.Errorf("API Usage Error - MultiFormat.Unmarshal must be passed a non-nil descriptor")
 	}
-	load := func(m marshal.FileMarshaller, path string) (Descriptor, error) {
-		data, err := ss.loader.Read(path)
+	load := func(m marshal.FileMarshaller, path string, request Descriptor, atomic bool) (Descriptor, error) {
+		loadedDesc, data, err := ss.loader.Read(request)
 		if err != nil {
 			return nil, err
 		}
@@ -293,13 +411,28 @@ func (ss *MultiFormat) Unmarshal(desc Descriptor, value interface{}) (Descriptor
 			return nil, err
 		}
 		descriptor := &multiDescriptor{m: m, k: key}
-		if len(data) <= 0 {
-			return descriptor, nil
+		result := Descriptor(descriptor)
+		if atomic {
+			result = &multiAtomicDescriptor{
+				AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: loadedDesc},
+				m:                    m,
+				k:                    key,
+			}
 		}
-		return descriptor, m.Unmarshal(data, value)
+		if len(data) <= 0 {
+			return result, nil
+		}
+		if err := m.Unmarshal(data, value); err != nil {
+			return nil, err
+		}
+		return result, nil
 	}
 
-	switch t := desc.(type) {
+	requestFor := func(path string) Descriptor {
+		return ForwardAtomic(desc, Key(path))
+	}
+
+	switch t := atomicLogicalDescriptor(desc).(type) {
 	case Key:
 		key := string(t)
 		var err error
@@ -310,18 +443,24 @@ func (ss *MultiFormat) Unmarshal(desc Descriptor, value interface{}) (Descriptor
 			if err != nil {
 				return nil, err
 			}
-			result, err = load(m, path)
+			result, err = load(m, path, requestFor(path), IsAtomic(desc))
 			if err == nil {
 				return result, nil
 			}
 		}
-		return result, err
+		return nil, err
 	case *multiDescriptor:
 		path, err := ss.pathForKey(t.k, t.m)
 		if err != nil {
 			return nil, err
 		}
-		return load(t.m, path)
+		return load(t.m, path, requestFor(path), IsAtomic(desc))
+	case *multiAtomicDescriptor:
+		path, err := ss.pathForKey(t.k, t.m)
+		if err != nil {
+			return nil, err
+		}
+		return load(t.m, path, requestFor(path), true)
 	case RequestedFormatDescriptor:
 		m := marshal.FileMarshallers(ss.marshaller).ByFormat(t.Format())
 		if m == nil {
@@ -331,7 +470,7 @@ func (ss *MultiFormat) Unmarshal(desc Descriptor, value interface{}) (Descriptor
 		if err != nil {
 			return nil, err
 		}
-		return load(m, path)
+		return load(m, path, requestFor(path), IsAtomic(desc))
 	default:
 		return nil, fmt.Errorf("API Usage Error - MultiFormat.Unmarshal passed an unknown descriptor type - %#v", desc)
 	}

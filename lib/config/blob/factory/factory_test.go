@@ -23,6 +23,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func memoryWorkspaceTest(t testing.TB) *memory.Workspace {
+	workspace, err := memory.NewMarshal(memory.WithRng(rand.New(rand.NewSource(1))))
+	require.NoError(t, err)
+	return workspace
+}
+
+func memoryLoaderTest() *memory.Loader {
+	loader, err := memory.Open(memory.WithRng(rand.New(rand.NewSource(1))))
+	if err != nil {
+		panic(err)
+	}
+	return loader
+}
+
 type captureFlagSet struct {
 	bools        map[string]*bool
 	durations    map[string]*time.Duration
@@ -347,7 +361,7 @@ func TestNewSelfServeWorkspaceWithoutFlags(t *testing.T) {
 		testRng(),
 		mux.HandleFunc,
 		WithSelfServeBaseURL(server.URL),
-		WithSelfServePayloadWorkspace(blob.WrapLoaderWorkspace(memory.NewMarshal())),
+		WithSelfServePayloadWorkspace(blob.WrapLoaderWorkspace(memoryWorkspaceTest(t))),
 	)
 	require.NoError(t, err)
 	defer workspace.Close()
@@ -633,7 +647,7 @@ type closeTrackingStreamWorkspace struct {
 }
 
 func (*closeTrackingStreamWorkspace) Open(string, ...string) (blob.StreamLoader, error) {
-	return memory.Open(), nil
+	return blob.WrapStreamingLoader(memoryLoaderTest()), nil
 }
 
 func (w *closeTrackingStreamWorkspace) Close() error {

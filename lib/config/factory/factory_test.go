@@ -270,7 +270,7 @@ func TestNewDirectoryLoaderWithCryptoPrefixAndDeterministicKeys(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, loader)
 
-	assert.NoError(t, loader.Write("test-key", []byte("secret")))
+	assert.NoError(t, loader.Write(config.Key("test-key"), []byte("secret")))
 
 	dirEntries, err := os.ReadDir(filepath.Join(tmpDir, "myapp", "testns"))
 	assert.NoError(t, err)
@@ -283,7 +283,7 @@ func TestNewDirectoryLoaderWithCryptoPrefixAndDeterministicKeys(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"test-key"}, keys)
 
-	got, err := loader.Read("test-key")
+	_, got, err := loader.Read(config.Key("test-key"))
 	assert.NoError(t, err)
 	assert.Equal(t, []byte("secret"), got)
 }

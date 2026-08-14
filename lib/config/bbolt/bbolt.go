@@ -4,7 +4,9 @@
 package bbolt
 
 import (
+	"bytes"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,25 +14,31 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
+	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	bolt "go.etcd.io/bbolt"
 )
 
 type Bolt struct {
-	db *bolt.DB
+	db        *bolt.DB
+	revisions *revision.Generator
 }
 
 type Loader struct {
-	db    *bolt.DB
-	scope []byte
+	db        *bolt.DB
+	scope     []byte
+	revisions *revision.Generator
 }
 
 type options struct {
 	path    string
 	timeout time.Duration
+	atomic  bool
+	rng     *rand.Rand
 }
 
 type Modifier func(*options) error
+type Modifiers []Modifier
 
 // Flags holds configuration options for bbolt stores.
 type Flags struct {
@@ -84,6 +92,23 @@ func WithTimeout(timeout time.Duration) Modifier {
 	}
 }
 
+// WithAtomic enables or disables atomic descriptor operations. It is enabled
+// by default. Every client of one database must use the same setting.
+func WithAtomic(enabled bool) Modifier {
+	return func(o *options) error {
+		o.atomic = enabled
+		return nil
+	}
+}
+
+// WithRng sets the RNG used to initialize per-record revisions.
+func WithRng(rng *rand.Rand) Modifier {
+	return func(o *options) error {
+		o.rng = rng
+		return nil
+	}
+}
+
 // DefaultPath returns the default bbolt database path for an app/namespace.
 func DefaultPath(app string, namespaces ...string) (string, error) {
 	dir, err := directory.GetConfigDir(app, namespaces...)
@@ -95,11 +120,23 @@ func DefaultPath(app string, namespaces ...string) (string, error) {
 
 // New opens a bbolt database.
 func New(mods ...Modifier) (*Bolt, error) {
-	db, err := openDB(mods...)
+	opts := options{atomic: true}
+	if err := Modifiers(mods).Apply(&opts); err != nil {
+		return nil, err
+	}
+	var revisions *revision.Generator
+	if opts.atomic {
+		var err error
+		revisions, err = revision.NewGenerator(opts.rng)
+		if err != nil {
+			return nil, err
+		}
+	}
+	db, err := openDB(opts)
 	if err != nil {
 		return nil, err
 	}
-	return &Bolt{db: db}, nil
+	return &Bolt{db: db, revisions: revisions}, nil
 }
 
 // Close releases the underlying database resources.
@@ -113,7 +150,7 @@ func (b *Bolt) Open(app string, namespaces ...string) (config.Loader, error) {
 	if err != nil {
 		return nil, err
 	}
-	loader, err := newLoader(b.db, scope)
+	loader, err := newLoader(b.db, scope, b.revisions)
 	if err != nil {
 		return nil, err
 	}
@@ -252,11 +289,21 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 			}
 			name := string(key)
 			if callback != nil {
+				desc := config.Descriptor(config.Key(name))
 				var data []byte
 				if needsData {
-					data = value
+					if l.revisions != nil {
+						version, parsedData, err := revision.DecodeData(value)
+						if err != nil {
+							return err
+						}
+						desc = revision.NewDescriptor(config.Key(name), version)
+						data = parsedData
+					} else {
+						data = value
+					}
 				}
-				if err := callback(config.Key(name), data); err != nil {
+				if err := callback(desc, data); err != nil {
 					return err
 				}
 			} else {
@@ -271,14 +318,20 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 		return nil, err
 	}
 	return opts.FinalizeKeys(
-		l,
+		l.Read,
 		names,
 		config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedData,
 	)
 }
 
-func (l *Loader) Read(name string) ([]byte, error) {
+func (l *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
+	name := desc.Key()
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	if atomic && l.revisions == nil {
+		return nil, nil, config.ErrAtomicUnsupported
+	}
 	var result []byte
+	var version revision.Revision
 	err := l.db.View(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(l.scope)
 		if bucket == nil {
@@ -288,33 +341,105 @@ func (l *Loader) Read(name string) ([]byte, error) {
 		if value == nil {
 			return os.ErrNotExist
 		}
+		if l.revisions != nil {
+			parsedVersion, data, err := revision.DecodeData(value)
+			if err != nil {
+				return err
+			}
+			version = parsedVersion
+			result = append([]byte(nil), data...)
+			return nil
+		}
 		result = append([]byte(nil), value...)
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return nil, nil, err
+	}
+	resultDesc := config.Descriptor(config.Key(name))
+	if atomic {
+		resultDesc = revision.NewDescriptor(atomicDesc.Unwrap(), version)
+	}
+	return resultDesc, result, nil
 }
 
-func (l *Loader) Write(name string, data []byte) error {
+func (l *Loader) Write(desc config.Descriptor, data []byte) error {
+	observed, hasObservation := desc.(*revision.Descriptor)
+	name := desc.Key()
+	atomic := config.IsAtomic(desc)
+	if atomic && l.revisions == nil {
+		return config.ErrAtomicUnsupported
+	}
 	return l.db.Update(func(tx *bolt.Tx) error {
 		bucket, err := tx.CreateBucketIfNotExists(l.scope)
 		if err != nil {
 			return err
 		}
-		return bucket.Put([]byte(name), data)
+		key := []byte(name)
+		if l.revisions == nil {
+			return bucket.Put(key, data)
+		}
+		current := bucket.Get(key)
+		var version revision.Revision
+		if current == nil {
+			if hasObservation {
+				return config.ErrConflict
+			}
+			version = l.revisions.New()
+		} else {
+			currentVersion, _, err := revision.DecodeData(current)
+			if err != nil {
+				return err
+			}
+			if atomic && !hasObservation {
+				return conflict(name, currentVersion)
+			}
+			if hasObservation {
+				if !currentVersion.Equal(observed.Revision()) {
+					return conflict(name, currentVersion)
+				}
+			}
+			version = currentVersion.Next()
+		}
+		return bucket.Put(key, revision.EncodeData(version, data))
 	})
 }
 
-func (l *Loader) Delete(name string) error {
+func (l *Loader) Delete(desc config.Descriptor) error {
+	observed, hasObservation := desc.(*revision.Descriptor)
+	name := desc.Key()
+	atomic := config.IsAtomic(desc)
+	if atomic && l.revisions == nil {
+		return config.ErrAtomicUnsupported
+	}
 	return l.db.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(l.scope)
 		if bucket == nil {
 			return os.ErrNotExist
 		}
 		key := []byte(name)
-		if bucket.Get(key) == nil {
+		cursor := bucket.Cursor()
+		found, value := cursor.Seek(key)
+		if !bytes.Equal(found, key) || value == nil {
+			if hasObservation {
+				return config.ErrConflict
+			}
 			return os.ErrNotExist
 		}
-		return bucket.Delete(key)
+		if l.revisions != nil {
+			if hasObservation {
+				currentVersion, _, err := revision.DecodeData(value)
+				if err != nil {
+					return err
+				}
+				if !currentVersion.Equal(observed.Revision()) {
+					return conflict(name, currentVersion)
+				}
+			} else if atomic {
+				return config.ErrInvalidAtomicDescriptor
+			}
+		}
+		return cursor.Delete()
 	})
 }
 
@@ -322,13 +447,16 @@ func (l *Loader) Close() error {
 	return nil
 }
 
-func openDB(mods ...Modifier) (*bolt.DB, error) {
-	opts := options{}
+func (mods Modifiers) Apply(opts *options) error {
 	for _, m := range mods {
-		if err := m(&opts); err != nil {
-			return nil, err
+		if err := m(opts); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+func openDB(opts options) (*bolt.DB, error) {
 	if opts.path == "" {
 		return nil, fmt.Errorf("bbolt path is required")
 	}
@@ -342,7 +470,7 @@ func openDB(mods ...Modifier) (*bolt.DB, error) {
 	return bolt.Open(opts.path, 0660, boltOpts)
 }
 
-func newLoader(db *bolt.DB, scope string) (*Loader, error) {
+func newLoader(db *bolt.DB, scope string, revisions *revision.Generator) (*Loader, error) {
 	scopeBytes := []byte(scope)
 	err := db.Update(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucketIfNotExists(scopeBytes)
@@ -351,7 +479,11 @@ func newLoader(db *bolt.DB, scope string) (*Loader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Loader{db: db, scope: scopeBytes}, nil
+	return &Loader{db: db, scope: scopeBytes, revisions: revisions}, nil
+}
+
+func conflict(key string, version revision.Revision) error {
+	return &config.ConflictError{Current: revision.NewDescriptor(config.Key(key), version)}
 }
 
 func storeScope(app string, namespaces ...string) (string, error) {
