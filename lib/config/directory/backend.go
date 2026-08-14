@@ -19,6 +19,7 @@ type Workspace struct {
 	root       string
 	keyCodec   config.KeyCodec
 	scopeCodec config.KeyCodec
+	atomic     bool
 }
 
 // Flags holds configuration options for directory stores.
@@ -79,6 +80,16 @@ func WithScopeCodec(codec config.KeyCodec) Modifier {
 	}
 }
 
+// WithAtomic enables or disables atomic descriptor operations. Atomic support
+// is enabled by default. All clients accessing the same directory should use
+// the same setting so ordinary mutations cooperate with atomic ones.
+func WithAtomic(enabled bool) Modifier {
+	return func(ws *Workspace) error {
+		ws.atomic = enabled
+		return nil
+	}
+}
+
 // New returns a directory loader workspace rooted at the provided path.
 // If root is empty, the user config directory is used.
 func New(root string, mods ...Modifier) *Workspace {
@@ -86,6 +97,7 @@ func New(root string, mods ...Modifier) *Workspace {
 		root:       normalizeRoot(root),
 		keyCodec:   config.DefaultKeyCodec(),
 		scopeCodec: config.DefaultKeyCodec(),
+		atomic:     true,
 	}
 	for _, mod := range mods {
 		if mod != nil {
@@ -101,7 +113,7 @@ func (d *Workspace) Open(app string, namespaces ...string) (config.Loader, error
 	if err != nil {
 		return nil, err
 	}
-	return &DirectoryStore{path: path, keyCodec: d.keyCodec}, nil
+	return &DirectoryStore{path: path, keyCodec: d.keyCodec, atomic: d.atomic}, nil
 }
 
 // Explore returns an explorer that lists child namespaces.

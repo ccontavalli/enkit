@@ -58,7 +58,39 @@
 // of the standard encoders/decoders provided by go.
 package config
 
-import "io"
+import (
+	"errors"
+	"io"
+)
+
+var (
+	// ErrConflict indicates that an atomic create, update, or delete condition
+	// no longer matches the stored object.
+	ErrConflict error = &ConflictError{}
+	// ErrAtomicUnsupported indicates that the selected backend cannot perform
+	// the requested atomic operation.
+	ErrAtomicUnsupported = errors.New("config: atomic operations are unsupported")
+	// ErrInvalidAtomicDescriptor indicates that an atomic operation requires a
+	// backend observation but was passed only a request descriptor.
+	ErrInvalidAtomicDescriptor = errors.New("config: invalid atomic descriptor")
+)
+
+// ConflictError indicates that an atomic mutation condition failed. Current is
+// set when the backend already observed a descriptor for the current object;
+// callers must not assume that it is always available.
+type ConflictError struct {
+	Current Descriptor
+}
+
+func (e *ConflictError) Error() string {
+	return "config: atomic condition failed"
+}
+
+// Is makes every ConflictError match ErrConflict.
+func (e *ConflictError) Is(target error) bool {
+	_, ok := target.(*ConflictError)
+	return ok
+}
 
 // Represents an entry in a store.
 //
@@ -81,6 +113,78 @@ import "io"
 // mechanics.
 type Descriptor interface {
 	Key() string
+}
+
+// AtomicDescriptor requests or carries atomic state for one object.
+//
+// Atomic descriptor support is EXPERIMENTAL. Its API, guarantees, and backend
+// availability may change.
+//
+// Implementations returned by reads keep their version state private. Unwrap
+// returns the descriptor one layer down; for requests and leaf backends that
+// is the logical descriptor, while wrapper observations return their exact
+// underlying observation.
+type AtomicDescriptor interface {
+	Descriptor
+	Unwrap() Descriptor
+}
+
+// AtomicDescriptorBase supplies the common AtomicDescriptor implementation.
+// Descriptor is the descriptor one layer inward. For requests and leaf backend
+// observations, that is also the logical descriptor. Layered descriptors embed
+// the base and override Key with their own concrete logical fields.
+type AtomicDescriptorBase struct {
+	Descriptor
+}
+
+func (d AtomicDescriptorBase) Unwrap() Descriptor { return d.Descriptor }
+
+// IsAtomic reports whether desc requests or carries atomic state.
+func IsAtomic(desc Descriptor) bool {
+	_, ok := desc.(AtomicDescriptor)
+	return ok
+}
+
+type atomicRequest struct {
+	AtomicDescriptorBase
+}
+
+// ForwardAtomic returns the descriptor a wrapper should pass to its next
+// layer. Atomic requests are applied to target, while observations retain the
+// exact descriptor returned by that layer.
+func ForwardAtomic(desc, target Descriptor) Descriptor {
+	switch atomic := desc.(type) {
+	case *atomicRequest:
+		return Atomic(target)
+	case AtomicDescriptor:
+		return atomic.Unwrap()
+	default:
+		return target
+	}
+}
+
+func atomicLogicalDescriptor(desc Descriptor) Descriptor {
+	if request, ok := desc.(*atomicRequest); ok {
+		return request.Unwrap()
+	}
+	return desc
+}
+
+func isAtomicRequest(desc Descriptor) bool {
+	_, ok := desc.(*atomicRequest)
+	return ok
+}
+
+// Atomic requests an atomic read or a create-if-absent write. A successful
+// atomic read returns a backend-produced descriptor that can be passed to Marshal
+// for an update-if-unchanged or Delete for a delete-if-unchanged. Deleting a
+// request descriptor without first reading it returns ErrInvalidAtomicDescriptor.
+// Atomic is idempotent when desc already carries atomic state.
+func Atomic(desc Descriptor) AtomicDescriptor {
+	if atomic, ok := desc.(AtomicDescriptor); ok {
+		return atomic
+	}
+	return &atomicRequest{AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: desc}}
 }
 
 // Key is a simple Descriptor implementation for flat logical identifiers.
@@ -161,6 +265,7 @@ type Store interface {
 	// Unmarshal returns a descriptor that can be passed back to Marshal to store data into this object.
 	//
 	// In case the config file cannot be found, os.IsNotExist(error) will return true.
+	// If Unmarshal returns an error, the returned descriptor is nil.
 	Unmarshal(descriptor Descriptor, value interface{}) (Descriptor, error)
 
 	// Deletes an object.
@@ -203,19 +308,29 @@ type Loader interface {
 	// their physical representation reserves characters such as '/'.
 	List(mods ...ListModifier) ([]string, error)
 
-	// Read returns the raw stored bytes for a key.
+	// Read returns the exact descriptor and raw stored bytes for an object.
 	//
 	// If the object does not exist, os.IsNotExist(error) will return true.
-	Read(name string) ([]byte, error)
+	// If Read returns an error, both the descriptor and data are nil.
+	Read(descriptor Descriptor) (Descriptor, []byte, error)
 
-	// Write stores raw bytes for a key.
-	Write(name string, data []byte) error
+	// Write stores raw bytes for an object.
+	Write(descriptor Descriptor, data []byte) error
 
 	// Delete removes a stored object.
 	//
 	// If the object does not exist, os.IsNotExist(error) will return true.
-	Delete(name string) error
+	Delete(descriptor Descriptor) error
 
 	// Close releases any resources owned by the loader.
 	Close() error
+}
+
+// StreamingLoader is a Loader that can stream descriptor-addressed values.
+// Atomic descriptors are not supported by Reader or Writer; config atomic
+// operations use Loader.Read and Loader.Write.
+type StreamingLoader interface {
+	Loader
+	Reader(descriptor Descriptor) (io.ReadCloser, error)
+	Writer(descriptor Descriptor) (StreamWriter, error)
 }

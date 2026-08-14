@@ -146,6 +146,36 @@ func TestMultiKeyWithExtension(t *testing.T) {
 	assert.Equal(t, "foo.toml.toml", files[0])
 }
 
+func TestMultiHidesCoordinationKeys(t *testing.T) {
+	loader := memoryLoader(t)
+	store := config.OpenMulti(loader, marshal.Toml)
+	assert.NoError(t, loader.Write(config.Key("a.__lock"), nil))
+	assert.NoError(t, store.Marshal(config.Key("b"), TestConfig{Key: "b"}))
+	assert.NoError(t, store.Marshal(config.Key("item.__lock"), TestConfig{Key: "item"}))
+
+	descs, err := store.List(config.WithLimit(1))
+	assert.NoError(t, err)
+	if assert.Len(t, descs, 1) {
+		assert.Equal(t, "b", descs[0].Key())
+	}
+
+	var callbackKeys []string
+	descs, err = store.List(config.WithLimit(1), config.WithData(func(desc config.Descriptor, _ []byte) error {
+		callbackKeys = append(callbackKeys, desc.Key())
+		return nil
+	}))
+	assert.NoError(t, err)
+	assert.Empty(t, descs)
+	assert.Equal(t, []string{"b"}, callbackKeys)
+
+	descs, err = store.List()
+	assert.NoError(t, err)
+	if assert.Len(t, descs, 2) {
+		assert.Equal(t, "b", descs[0].Key())
+		assert.Equal(t, "item.__lock", descs[1].Key())
+	}
+}
+
 func TestMultiKeyWithColon(t *testing.T) {
 	td, err := ioutil.TempDir("", "test-multi")
 	assert.Nil(t, err)
@@ -186,7 +216,7 @@ func TestMultiPropagatesKeyCodecErrors(t *testing.T) {
 	err = m.Marshal(config.Key("quote"), TestConfig{Key: "k", Value: "v"})
 	assert.ErrorIs(t, err, assert.AnError)
 
-	assert.NoError(t, hd.Write("broken.toml", []byte("Key = \"k\"\nValue = \"v\"\n")))
+	assert.NoError(t, hd.Write(config.Key("broken.toml"), []byte("Key = \"k\"\nValue = \"v\"\n")))
 	m = config.OpenMultiWithOptions(hd, []marshal.FileMarshaller{marshal.Toml}, config.WithKeyCodec(failingKeyCodec{decodeErr: assert.AnError}))
 	_, err = m.List()
 	assert.ErrorIs(t, err, assert.AnError)

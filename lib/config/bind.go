@@ -19,6 +19,9 @@ func (b *StoreBinding) Marshal(value interface{}) error {
 }
 
 func (b *StoreBinding) Unmarshal(value interface{}) error {
-	_, err := b.store.Unmarshal(b.desc, value)
+	desc, err := b.store.Unmarshal(b.desc, value)
+	if err == nil {
+		b.desc = desc
+	}
 	return err
 }

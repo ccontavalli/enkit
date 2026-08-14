@@ -13,7 +13,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/blob"
 	"github.com/ccontavalli/enkit/lib/config/directory"
-	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/stretchr/testify/assert"
@@ -77,8 +76,8 @@ func mustStreamEncoder(t *testing.T) token.StreamEncoder {
 }
 
 func TestStreamLoaderWrapEncryptsAtRest(t *testing.T) {
-	raw := memory.Open()
-	wrapped, err := NewStreamLoader(raw, WithStreamEncoder(mustStreamEncoder(t)))
+	raw := memoryLoaderTest(t)
+	wrapped, err := NewStreamLoader(blob.WrapStreamingLoader(raw), WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
 
 	writer, err := wrapped.Writer("a/b")
@@ -87,7 +86,7 @@ func TestStreamLoaderWrapEncryptsAtRest(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, writer.Commit())
 
-	stored, err := raw.Read("a/b")
+	_, stored, err := raw.Read(config.Key("a/b"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "top-secret")
 
@@ -100,8 +99,8 @@ func TestStreamLoaderWrapEncryptsAtRest(t *testing.T) {
 }
 
 func TestEncryptedStreamLayoutAbortPreservesExistingObject(t *testing.T) {
-	raw := memory.Open()
-	encrypted, err := NewStreamLoader(raw, WithStreamEncoder(mustStreamEncoder(t)))
+	raw := memoryLoaderTest(t)
+	encrypted, err := NewStreamLoader(blob.WrapStreamingLoader(raw), WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
 	layout, err := blob.NewStreamLayout(encrypted)
 	require.NoError(t, err)
@@ -127,8 +126,8 @@ func TestEncryptedStreamLayoutAbortPreservesExistingObject(t *testing.T) {
 }
 
 func TestStreamLoaderWrapPreservesListWithCustomKeyCodec(t *testing.T) {
-	raw := memory.Open()
-	wrapped, err := NewStreamLoader(raw, WithKeyCodec(reverseKeyCodec{}), WithStreamEncoder(mustStreamEncoder(t)))
+	raw := memoryLoaderTest(t)
+	wrapped, err := NewStreamLoader(blob.WrapStreamingLoader(raw), WithKeyCodec(reverseKeyCodec{}), WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
 
 	for _, key := range []string{"a", "b", "c"} {
@@ -145,7 +144,7 @@ func TestStreamLoaderWrapPreservesListWithCustomKeyCodec(t *testing.T) {
 }
 
 func TestStreamWorkspaceWrapOpensEncryptedNamespaces(t *testing.T) {
-	raw := blob.WrapLoaderWorkspace(memory.NewMarshal())
+	raw := blob.WrapLoaderWorkspace(memoryWorkspaceTest(t))
 	wrapped, err := NewStreamWorkspace(raw, WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
 
@@ -171,7 +170,7 @@ func TestServeStoreWithEncryptedStreamLoader(t *testing.T) {
 	raw, err := directory.OpenDir(dir)
 	require.NoError(t, err)
 
-	payload, err := NewStreamLoader(raw, WithStreamEncoder(mustStreamEncoder(t)))
+	payload, err := NewStreamLoader(blob.WrapStreamingLoader(raw), WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
 
 	mux := http.NewServeMux()
@@ -187,7 +186,7 @@ func TestServeStoreWithEncryptedStreamLoader(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders))
 
-	stored, err := raw.Read("item")
+	_, stored, err := raw.Read(config.Key("item"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(stored), "hello world")
 
@@ -209,7 +208,7 @@ func TestHeaderLayoutWithPayloadCodecKeepsMetadataHeaderCleartext(t *testing.T) 
 
 	codec, err := NewPayloadCodec(WithStreamEncoder(mustStreamEncoder(t)))
 	require.NoError(t, err)
-	layout, err := blob.NewHeaderLayout(raw, codec)
+	layout, err := blob.NewHeaderLayout(blob.WrapStreamingLoader(raw), codec)
 	require.NoError(t, err)
 
 	mux := http.NewServeMux()
@@ -222,7 +221,7 @@ func TestHeaderLayoutWithPayloadCodecKeepsMetadataHeaderCleartext(t *testing.T) 
 	require.NoError(t, err)
 	require.NoError(t, doRequest(http.MethodPut, uploadURL, "hello world", uploadHeaders))
 
-	stored, err := raw.Read("item")
+	_, stored, err := raw.Read(config.Key("item"))
 	require.NoError(t, err)
 	assert.Contains(t, string(stored[:16]), "ENKTBLOB")
 	assert.NotContains(t, string(stored), "hello world")

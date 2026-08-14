@@ -20,12 +20,14 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
+	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/multierror"
 	modernsqlite "modernc.org/sqlite"
@@ -36,12 +38,14 @@ CREATE TABLE IF NOT EXISTS configs (
   scope TEXT NOT NULL,
   name TEXT NOT NULL,
   data BLOB NOT NULL,
+  revision INTEGER,
   PRIMARY KEY (scope, name)
 );
 `
 
 type SQLite struct {
-	db *sql.DB
+	db        *sql.DB
+	revisions *revision.Generator
 }
 
 type options struct {
@@ -55,6 +59,8 @@ type options struct {
 	cacheSize    int
 	mmapSize     int
 	tempStore    string
+	atomic       bool
+	rng          *rand.Rand
 }
 
 type Modifier func(*options) error
@@ -219,13 +225,41 @@ func WithTempStore(mode string) Modifier {
 	}
 }
 
+// WithAtomic enables or disables atomic descriptor operations. It is enabled
+// by default.
+func WithAtomic(enabled bool) Modifier {
+	return func(o *options) error {
+		o.atomic = enabled
+		return nil
+	}
+}
+
+// WithRng sets the RNG used to initialize per-record revisions.
+func WithRng(rng *rand.Rand) Modifier {
+	return func(o *options) error {
+		o.rng = rng
+		return nil
+	}
+}
+
 // New opens a SQLite database and ensures the schema is ready.
 func New(mods ...Modifier) (*SQLite, error) {
-	db, err := openDB(mods...)
+	opts, err := configuredOptions(mods...)
 	if err != nil {
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	var revisions *revision.Generator
+	if opts.atomic {
+		revisions, err = revision.NewGenerator(opts.rng)
+		if err != nil {
+			return nil, err
+		}
+	}
+	db, err := openDB(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &SQLite{db: db, revisions: revisions}, nil
 }
 
 // DefaultPath returns the default sqlite database path for an app/namespace.
@@ -248,7 +282,7 @@ func (s *SQLite) Open(app string, namespaces ...string) (config.Loader, error) {
 	if err != nil {
 		return nil, err
 	}
-	loader, err := newLoader(s.db, scope)
+	loader, err := newLoader(s.db, scope, s.revisions)
 	if err != nil {
 		return nil, err
 	}
@@ -365,8 +399,9 @@ func descendantScopeBounds(scope string) (string, string) {
 }
 
 type Loader struct {
-	db    *sql.DB
-	scope string
+	db        *sql.DB
+	scope     string
+	revisions *revision.Generator
 
 	listStmtLimit          *sql.Stmt
 	listStmtStartLimit     *sql.Stmt
@@ -374,7 +409,11 @@ type Loader struct {
 	listDataStmtStartLimit *sql.Stmt
 	readStmt               *sql.Stmt
 	writeStmt              *sql.Stmt
+	createStmt             *sql.Stmt
+	incrementStmt          *sql.Stmt
+	updateAtomicStmt       *sql.Stmt
 	deleteStmt             *sql.Stmt
+	deleteAtomicStmt       *sql.Stmt
 }
 
 func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
@@ -408,10 +447,19 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 		for rows.Next() {
 			var name string
 			var data []byte
-			if err := rows.Scan(&name, &data); err != nil {
+			var storedRevision sql.NullInt64
+			if err := rows.Scan(&name, &data, &storedRevision); err != nil {
 				return nil, err
 			}
-			if err := callback(config.Key(name), data); err != nil {
+			desc := config.Descriptor(config.Key(name))
+			if l.revisions != nil {
+				parsed, err := sqliteRevision(storedRevision)
+				if err != nil {
+					return nil, err
+				}
+				desc = revision.NewDescriptor(config.Key(name), parsed)
+			}
+			if err := callback(desc, data); err != nil {
 				return nil, err
 			}
 		}
@@ -419,7 +467,7 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 			return nil, err
 		}
 		return opts.FinalizeKeys(
-			l,
+			l.Read,
 			nil,
 			config.OptimizedStartFrom|config.OptimizedOffsetLimit|config.OptimizedData,
 		)
@@ -448,25 +496,112 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return opts.FinalizeKeys(l, names, config.OptimizedStartFrom|config.OptimizedOffsetLimit)
+	return opts.FinalizeKeys(l.Read, names, config.OptimizedStartFrom|config.OptimizedOffsetLimit)
 }
 
-func (l *Loader) Read(name string) ([]byte, error) {
-	var data []byte
-	err := l.readStmt.QueryRow(l.scope, name).Scan(&data)
-	if err == sql.ErrNoRows {
-		return nil, os.ErrNotExist
+func (l *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
+	name := desc.Key()
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	if atomic && l.revisions == nil {
+		return nil, nil, config.ErrAtomicUnsupported
 	}
-	return data, err
+	var data []byte
+	var storedRevision sql.NullInt64
+	err := l.readStmt.QueryRow(l.scope, name).Scan(&data, &storedRevision)
+	if err == sql.ErrNoRows {
+		return nil, nil, os.ErrNotExist
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	result := config.Descriptor(config.Key(name))
+	if atomic {
+		parsed, err := sqliteRevision(storedRevision)
+		if err != nil {
+			return nil, nil, err
+		}
+		result = revision.NewDescriptor(atomicDesc.Unwrap(), parsed)
+	}
+	return result, data, nil
 }
 
-func (l *Loader) Write(name string, data []byte) error {
-	_, err := l.writeStmt.Exec(l.scope, name, data)
-	return err
+func (l *Loader) Write(desc config.Descriptor, data []byte) error {
+	observed, hasObservation := desc.(*revision.Descriptor)
+	name := desc.Key()
+	atomic := config.IsAtomic(desc)
+	if hasObservation {
+		if l.revisions == nil {
+			return config.ErrAtomicUnsupported
+		}
+		result, err := l.updateAtomicStmt.Exec(
+			data, revision.MaxInt64, revision.MinInt64, l.scope, name, observed.Revision().Int64(),
+		)
+		return conflictIfUnchanged(result, err)
+	}
+	if atomic {
+		if l.revisions == nil {
+			return config.ErrAtomicUnsupported
+		}
+		result, err := l.createStmt.Exec(l.scope, name, data, l.revisions.New().Int64())
+		return conflictIfUnchanged(result, err)
+	}
+	if l.revisions == nil {
+		_, err := l.writeStmt.Exec(l.scope, name, data)
+		return err
+	}
+	return l.writeUnconditional(name, data)
 }
 
-func (l *Loader) Delete(name string) error {
-	result, err := l.deleteStmt.Exec(l.scope, name)
+func (l *Loader) writeUnconditional(name string, data []byte) error {
+	for {
+		result, err := l.incrementStmt.Exec(
+			data, revision.MaxInt64, revision.MinInt64, l.scope, name,
+		)
+		if err != nil {
+			return err
+		}
+		updated, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if updated == 1 {
+			return nil
+		}
+
+		result, err = l.createStmt.Exec(l.scope, name, data, l.revisions.New().Int64())
+		if err != nil {
+			return err
+		}
+		created, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if created == 1 {
+			return nil
+		}
+	}
+}
+
+func (l *Loader) Delete(desc config.Descriptor) error {
+	observed, hasObservation := desc.(*revision.Descriptor)
+	name := desc.Key()
+	atomic := config.IsAtomic(desc)
+	var result sql.Result
+	var err error
+	if hasObservation {
+		if l.revisions == nil {
+			return config.ErrAtomicUnsupported
+		}
+		result, err = l.deleteAtomicStmt.Exec(l.scope, name, observed.Revision().Int64())
+		return conflictIfUnchanged(result, err)
+	}
+	if atomic {
+		if l.revisions == nil {
+			return config.ErrAtomicUnsupported
+		}
+		return config.ErrInvalidAtomicDescriptor
+	}
+	result, err = l.deleteStmt.Exec(l.scope, name)
 	if err != nil {
 		return err
 	}
@@ -488,8 +623,33 @@ func (l *Loader) Close() error {
 		closeStmt(l.listDataStmtStartLimit),
 		closeStmt(l.readStmt),
 		closeStmt(l.writeStmt),
+		closeStmt(l.createStmt),
+		closeStmt(l.incrementStmt),
+		closeStmt(l.updateAtomicStmt),
 		closeStmt(l.deleteStmt),
+		closeStmt(l.deleteAtomicStmt),
 	})
+}
+
+func sqliteRevision(stored sql.NullInt64) (revision.Revision, error) {
+	if !stored.Valid {
+		return revision.Revision{}, fmt.Errorf("sqlite config revision is missing")
+	}
+	return revision.FromInt64(stored.Int64), nil
+}
+
+func conflictIfUnchanged(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return config.ErrConflict
+	}
+	return nil
 }
 
 func closeStmt(stmt *sql.Stmt) error {
@@ -499,7 +659,7 @@ func closeStmt(stmt *sql.Stmt) error {
 	return stmt.Close()
 }
 
-func openDB(mods ...Modifier) (*sql.DB, error) {
+func configuredOptions(mods ...Modifier) (options, error) {
 	opts := options{
 		journalMode:  "WAL",
 		synchronous:  "NORMAL",
@@ -509,14 +669,15 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 		cacheSize:    -2000,
 		mmapSize:     64 * 1024 * 1024,
 		tempStore:    "MEMORY",
+		atomic:       true,
 	}
 	for _, m := range mods {
 		if err := m(&opts); err != nil {
-			return nil, err
+			return options{}, err
 		}
 	}
 	if opts.dsn == "" {
-		return nil, fmt.Errorf("sqlite dsn is required")
+		return options{}, fmt.Errorf("sqlite dsn is required")
 	}
 	stringPragmas := []struct {
 		name  string
@@ -529,11 +690,14 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 	for _, pragma := range stringPragmas {
 		normalized, err := normalizePragmaValue(pragma.name, *pragma.value)
 		if err != nil {
-			return nil, err
+			return options{}, err
 		}
 		*pragma.value = normalized
 	}
+	return opts, nil
+}
 
+func openDB(opts options) (*sql.DB, error) {
 	db := sql.OpenDB(newSQLiteConnector(opts))
 	if opts.maxOpenConns > 0 {
 		db.SetMaxOpenConns(opts.maxOpenConns)
@@ -550,6 +714,12 @@ func openDB(mods ...Modifier) (*sql.DB, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
+	}
+	var revisionType string
+	err := db.QueryRow(`SELECT type FROM pragma_table_info('configs') WHERE name = 'revision'`).Scan(&revisionType)
+	if err != nil || !strings.EqualFold(revisionType, "INTEGER") {
+		db.Close()
+		return nil, fmt.Errorf("incompatible sqlite config schema: revision column must be INTEGER")
 	}
 	return db, nil
 }
@@ -663,77 +833,37 @@ func (c *sqliteConnector) Driver() driver.Driver {
 	return c.driver
 }
 
-func newLoader(db *sql.DB, scope string) (*Loader, error) {
-	listStmtLimit, err := db.Prepare(`SELECT name FROM configs WHERE scope = ? ORDER BY name LIMIT ? OFFSET ?`)
-	if err != nil {
-		return nil, err
+func newLoader(db *sql.DB, scope string, revisions *revision.Generator) (*Loader, error) {
+	loader := &Loader{db: db, scope: scope, revisions: revisions}
+	statements := []struct {
+		target **sql.Stmt
+		query  string
+	}{
+		{&loader.listStmtLimit, `SELECT name FROM configs WHERE scope = ? ORDER BY name LIMIT ? OFFSET ?`},
+		{&loader.listStmtStartLimit, `SELECT name FROM configs WHERE scope = ? AND name >= ? ORDER BY name LIMIT ? OFFSET ?`},
+		{&loader.listDataStmtLimit, `SELECT name, data, revision FROM configs WHERE scope = ? ORDER BY name LIMIT ? OFFSET ?`},
+		{&loader.listDataStmtStartLimit, `SELECT name, data, revision FROM configs WHERE scope = ? AND name >= ? ORDER BY name LIMIT ? OFFSET ?`},
+		{&loader.readStmt, `SELECT data, revision FROM configs WHERE scope = ? AND name = ?`},
+		{&loader.writeStmt, `INSERT INTO configs (scope, name, data, revision) VALUES (?, ?, ?, NULL)
+		 ON CONFLICT(scope, name) DO UPDATE SET data = excluded.data`},
+		{&loader.createStmt, `INSERT INTO configs (scope, name, data, revision) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(scope, name) DO NOTHING`},
+		{&loader.incrementStmt, `UPDATE configs SET data = ?, revision = CASE revision
+		 WHEN ? THEN ? ELSE revision + 1 END WHERE scope = ? AND name = ?`},
+		{&loader.updateAtomicStmt, `UPDATE configs SET data = ?, revision = CASE revision
+		 WHEN ? THEN ? ELSE revision + 1 END WHERE scope = ? AND name = ? AND revision = ?`},
+		{&loader.deleteStmt, `DELETE FROM configs WHERE scope = ? AND name = ?`},
+		{&loader.deleteAtomicStmt, `DELETE FROM configs WHERE scope = ? AND name = ? AND revision = ?`},
 	}
-
-	listStmtStartLimit, err := db.Prepare(`SELECT name FROM configs WHERE scope = ? AND name >= ? ORDER BY name LIMIT ? OFFSET ?`)
-	if err != nil {
-		_ = listStmtLimit.Close()
-		return nil, err
+	for _, statement := range statements {
+		prepared, err := db.Prepare(statement.query)
+		if err != nil {
+			_ = loader.Close()
+			return nil, err
+		}
+		*statement.target = prepared
 	}
-
-	listDataStmtLimit, err := db.Prepare(`SELECT name, data FROM configs WHERE scope = ? ORDER BY name LIMIT ? OFFSET ?`)
-	if err != nil {
-		_ = listStmtLimit.Close()
-		_ = listStmtStartLimit.Close()
-		return nil, err
-	}
-
-	listDataStmtStartLimit, err := db.Prepare(`SELECT name, data FROM configs WHERE scope = ? AND name >= ? ORDER BY name LIMIT ? OFFSET ?`)
-	if err != nil {
-		_ = listStmtLimit.Close()
-		_ = listStmtStartLimit.Close()
-		_ = listDataStmtLimit.Close()
-		return nil, err
-	}
-
-	readStmt, err := db.Prepare(`SELECT data FROM configs WHERE scope = ? AND name = ?`)
-	if err != nil {
-		_ = listStmtLimit.Close()
-		_ = listStmtStartLimit.Close()
-		_ = listDataStmtLimit.Close()
-		_ = listDataStmtStartLimit.Close()
-		return nil, err
-	}
-
-	writeStmt, err := db.Prepare(
-		`INSERT INTO configs (scope, name, data) VALUES (?, ?, ?)
-		 ON CONFLICT(scope, name) DO UPDATE SET data = excluded.data`,
-	)
-	if err != nil {
-		_ = listStmtLimit.Close()
-		_ = listStmtStartLimit.Close()
-		_ = listDataStmtLimit.Close()
-		_ = listDataStmtStartLimit.Close()
-		_ = readStmt.Close()
-		return nil, err
-	}
-
-	deleteStmt, err := db.Prepare(`DELETE FROM configs WHERE scope = ? AND name = ?`)
-	if err != nil {
-		_ = listStmtLimit.Close()
-		_ = listStmtStartLimit.Close()
-		_ = listDataStmtLimit.Close()
-		_ = listDataStmtStartLimit.Close()
-		_ = readStmt.Close()
-		_ = writeStmt.Close()
-		return nil, err
-	}
-
-	return &Loader{
-		db:                     db,
-		scope:                  scope,
-		listStmtLimit:          listStmtLimit,
-		listStmtStartLimit:     listStmtStartLimit,
-		listDataStmtLimit:      listDataStmtLimit,
-		listDataStmtStartLimit: listDataStmtStartLimit,
-		readStmt:               readStmt,
-		writeStmt:              writeStmt,
-		deleteStmt:             deleteStmt,
-	}, nil
+	return loader, nil
 }
 
 func storeScope(app string, namespaces ...string) (string, error) {

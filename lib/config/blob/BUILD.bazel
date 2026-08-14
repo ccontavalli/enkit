@@ -32,6 +32,7 @@ go_test(
 		"codec_store_test.go",
 		"layout_test.go",
 		"layout_serve_test.go",
+		"memory_test.go",
 		"list_options_test.go",
         "metadata_test.go",
         "serve_test.go",

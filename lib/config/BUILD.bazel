@@ -26,9 +26,12 @@ go_library(
 go_test(
     name = "config_test",
     srcs = [
+        "atomic_test.go",
         "bench_test.go",
+        "bind_test.go",
         "conformance_test.go",
         "list_options_test.go",
+        "memory_test.go",
         "multi_test.go",
         "path_test.go",
         "scope_test.go",
@@ -43,5 +46,6 @@ go_test(
         "//lib/config/memory",
         "//lib/config/sqlite",
         "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
     ],
 )

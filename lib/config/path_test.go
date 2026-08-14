@@ -54,7 +54,7 @@ func TestDefaultParsePathDecodesEscapedKey(t *testing.T) {
 }
 
 func TestResolvePathNativeUsesWorkspaceParser(t *testing.T) {
-	ws := config.NewSimple(memory.NewMarshal(), marshal.Json)
+	ws := config.NewSimple(memoryMarshal(t), marshal.Json)
 
 	resolved, err := config.ResolvePathNative(ws, "enproxy/runtime/config")
 	assert.NoError(t, err)
@@ -116,7 +116,7 @@ func TestResolvePathWithinStoreRejectsAbsoluteAndEscape(t *testing.T) {
 }
 
 func TestBindUsesDescriptor(t *testing.T) {
-	loader := memory.Open()
+	loader := memoryLoader(t)
 	store := config.OpenMulti(loader, marshal.Json, marshal.Toml)
 	binding := config.Bind(store, config.FormatKey("quote", marshal.Json))
 
@@ -126,16 +126,16 @@ func TestBindUsesDescriptor(t *testing.T) {
 
 	assert.NoError(t, binding.Marshal(payload{Message: "hello"}))
 
-	data, err := loader.Read("quote.json")
+	_, data, err := loader.Read(config.Key("quote.json"))
 	assert.NoError(t, err)
 	assert.Contains(t, string(data), "\"message\":\"hello\"")
 
-	_, err = loader.Read("quote.toml")
+	_, _, err = loader.Read(config.Key("quote.toml"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestSimpleWorkspaceParsePathUsesDefaultParser(t *testing.T) {
-	ws := config.NewSimple(memory.NewMarshal(), marshal.Json)
+	ws := config.NewSimple(memoryMarshal(t), marshal.Json)
 
 	resolved, err := ws.ParsePath("enproxy/config")
 	assert.NoError(t, err)
@@ -286,7 +286,7 @@ func TestDirectorySimpleWorkspaceParsePathWithoutExtensionUsesStoreFormat(t *tes
 }
 
 func TestResolvePathWithinStoreSimpleRejectsMismatchedFormatHint(t *testing.T) {
-	ws := config.NewSimple(memory.NewMarshal(), marshal.Toml)
+	ws := config.NewSimple(memoryMarshal(t), marshal.Toml)
 	root := config.StoreRoot{AppName: "enproxy"}
 	parsed, err := config.ResolvePathWithinStore(root, "config.json")
 	assert.NoError(t, err)
@@ -304,7 +304,7 @@ func TestResolvePathWithinStoreSimpleRejectsMismatchedFormatHint(t *testing.T) {
 }
 
 func TestResolvePathWithinStoreSimpleRejectsUppercaseExtension(t *testing.T) {
-	ws := config.NewSimple(memory.NewMarshal(), marshal.Yaml)
+	ws := config.NewSimple(memoryMarshal(t), marshal.Yaml)
 	root := config.StoreRoot{AppName: "enproxy"}
 	parsed, err := config.ResolvePathWithinStore(root, "config.YAML")
 	assert.NoError(t, err)
@@ -323,7 +323,7 @@ func TestResolvePathWithinStoreSimpleRejectsUppercaseExtension(t *testing.T) {
 }
 
 func TestResolvePathWithinStoreMultiUsesFormatHint(t *testing.T) {
-	ws := config.NewMulti(memory.NewMarshal(), marshal.Json, marshal.Yaml)
+	ws := config.NewMulti(memoryMarshal(t), marshal.Json, marshal.Yaml)
 	root := config.StoreRoot{AppName: "enproxy"}
 	parsed, err := config.ResolvePathWithinStore(root, "config.yaml")
 	assert.NoError(t, err)
@@ -399,7 +399,11 @@ func TestDirectoryWorkspaceParsePathRejectsPathOutsideRoot(t *testing.T) {
 }
 
 func ExampleResolvePathNative() {
-	ws := config.NewSimple(memory.NewMarshal(), marshal.Json)
+	memoryWorkspace, err := memory.NewMarshal(memory.WithRng(configTestRng()))
+	if err != nil {
+		panic(err)
+	}
+	ws := config.NewSimple(memoryWorkspace, marshal.Json)
 	parsed, err := config.ResolvePathNative(ws, "enproxy/runtime/config")
 	if err != nil {
 		fmt.Println("error:", err)
