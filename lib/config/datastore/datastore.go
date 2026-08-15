@@ -20,17 +20,17 @@
 //	ids, err := ds.Open("myapp1", "identities")
 //	if err != nil { ...
 //
-//	err, _ := ids.Marshal("carlo@enfabrica.net", credentials)
+//	_, err := ids.Marshal("carlo@enfabrica.net", credentials)
 //	if err != nil { ...
 //
-//	err, _ := ids.Marshal("default", credentials)
+//	_, err := ids.Marshal("default", credentials)
 //	if err != nil { ...
 //
 //	epts, err := ds.Open("myapp1", "endpoints")
 //	if err != nil { ...
 //
-//	err, _ := epts.Marshal("server1", parameters)
-//	err, _ := epts.Marshal("server2", parameters)
+//	_, err := epts.Marshal("server1", parameters)
+//	_, err = epts.Marshal("server2", parameters)
 //
 // Atomic operations are enabled by default and require an RNG for initializing
 // per-record revisions. Applications should normally pass srand.Default; tests
@@ -516,7 +516,7 @@ func (s *Storer) List(mods ...config.ListModifier) ([]config.Descriptor, error) 
 	}
 	return opts.Finalize(s, result, config.OptimizedStartFrom|config.OptimizedOffsetLimit)
 }
-func (s *Storer) Marshal(descriptor config.Descriptor, value interface{}) error {
+func (s *Storer) Marshal(descriptor config.Descriptor, value interface{}) (config.Descriptor, error) {
 	if reflect.ValueOf(value).Kind() != reflect.Ptr {
 		vp := reflect.New(reflect.TypeOf(value))
 		vp.Elem().Set(reflect.ValueOf(value))
@@ -524,28 +524,32 @@ func (s *Storer) Marshal(descriptor config.Descriptor, value interface{}) error 
 	}
 
 	if descriptor == nil {
-		return fmt.Errorf("invalid key: <nil>")
+		return nil, fmt.Errorf("invalid key: <nil>")
 	}
 	observed, hasObservation := descriptor.(*revision.Descriptor)
 	name := descriptor.Key()
-	atomic := config.IsAtomic(descriptor)
+	atomicDesc, atomic := descriptor.(config.AtomicDescriptor)
 	key, err := s.GenerateKey(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if atomic && s.revisions == nil {
-		return config.ErrAtomicUnsupported
+		return nil, config.ErrAtomicUnsupported
 	}
 	if s.revisions == nil {
 		_, err := s.Parent.Client.Put(s.GenerateContext(), key, value)
-		return err
+		if err != nil {
+			return nil, err
+		}
+		return descriptor, nil
 	}
 	properties, err := saveProperties(value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	var writtenRevision revision.Revision
 	_, err = s.Parent.Client.RunInTransaction(s.GenerateContext(), func(tx *datastore.Transaction) error {
 		var current datastore.PropertyList
 		dataErr := tx.Get(key, &current)
@@ -573,9 +577,19 @@ func (s *Storer) Marshal(descriptor config.Descriptor, value interface{}) error 
 		}
 		versioned := withRevision(properties, next)
 		_, err := tx.Put(key, &versioned)
+		if err == nil {
+			writtenRevision = next
+		}
 		return err
 	})
-	return err
+	if err != nil {
+		return nil, err
+	}
+	base := descriptor
+	if atomic {
+		base = atomicDesc.Unwrap()
+	}
+	return revision.NewDescriptor(base, writtenRevision), nil
 }
 
 func (s *Storer) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
@@ -583,7 +597,7 @@ func (s *Storer) Unmarshal(desc config.Descriptor, value interface{}) (config.De
 		return nil, fmt.Errorf("invalid key: <nil>")
 	}
 	name := desc.Key()
-	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	atomic := config.IsAtomic(desc)
 	key, err := s.GenerateKey(name)
 	if err != nil {
 		return nil, err
@@ -629,7 +643,7 @@ func (s *Storer) Unmarshal(desc config.Descriptor, value interface{}) (config.De
 	if err != nil {
 		return nil, err
 	}
-	return revision.NewDescriptor(atomicDesc.Unwrap(), current), nil
+	return revision.NewDescriptor(config.Key(name), current), nil
 }
 
 func (s *Storer) Delete(descriptor config.Descriptor) error {

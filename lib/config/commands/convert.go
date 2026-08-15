@@ -64,12 +64,13 @@ func convertNamespace(root *Root, srcNamespace []string, dstNamespace []string) 
 	}
 	progressWriter := newProgressWriter(int64(len(descs)))
 	defer progressWriter.Close()
+
 	for _, desc := range descs {
 		var value interface{}
 		if _, err := srcStore.Unmarshal(desc, &value); err != nil {
 			return err
 		}
-		if err := dstStore.Marshal(config.Key(desc.Key()), value); err != nil {
+		if _, err := dstStore.Marshal(config.Key(desc.Key()), value); err != nil {
 			return fmt.Errorf("copy %s/%s: %w", strings.Join(srcNamespace, "/"), desc.Key(), err)
 		}
 		if _, err := progressWriter.Write([]byte{0}); err != nil {

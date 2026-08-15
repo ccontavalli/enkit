@@ -22,8 +22,11 @@ func TestTypedStoreHelpers(t *testing.T) {
 	require.NoError(t, err)
 	defer store.Close()
 
-	require.NoError(t, store.Marshal(config.Key("one"), typedConfig{Value: "a"}))
-	require.NoError(t, store.Marshal(config.Key("two"), typedConfig{Value: "b"}))
+	_, err = store.Marshal(config.Key("one"), typedConfig{Value: "a"})
+	require.NoError(t, err)
+
+	_, err = store.Marshal(config.Key("two"), typedConfig{Value: "b"})
+	require.NoError(t, err)
 
 	var out typedConfig
 	_, err = store.Unmarshal(config.Key("one"), &out)

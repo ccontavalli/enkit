@@ -11,7 +11,7 @@
 //	    Port: 53,
 //	}
 //
-//	if err := store.Marshal(Key("server-config"), config); err != nil {
+//	if _, err := store.Marshal(Key("server-config"), config); err != nil {
 //	   ...
 //	}
 //
@@ -60,6 +60,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io"
 )
 
@@ -70,6 +71,9 @@ var (
 	// ErrAtomicUnsupported indicates that the selected backend cannot perform
 	// the requested atomic operation.
 	ErrAtomicUnsupported = errors.New("config: atomic operations are unsupported")
+	// ErrAtomicWriteUnobserved indicates that the backend committed an atomic
+	// write but could not return a strong observation for its result.
+	ErrAtomicWriteUnobserved = fmt.Errorf("config: atomic write committed without an observation: %w", ErrAtomicUnsupported)
 	// ErrInvalidAtomicDescriptor indicates that an atomic operation requires a
 	// backend observation but was passed only a request descriptor.
 	ErrInvalidAtomicDescriptor = errors.New("config: invalid atomic descriptor")
@@ -257,7 +261,12 @@ type Store interface {
 	// Using a descriptor returned by Unmarshal guarantees that the object is written
 	// in exactly the same location where it was retrieved. This is useful for object
 	// stores that allow writing in multiple locations at once.
-	Marshal(descriptor Descriptor, value interface{}) error
+	//
+	// Marshal returns the most precise descriptor the backend has for the written
+	// object. The input controls the write precondition; the result describes the
+	// post-write state, so an unconditional write may return an atomic observation.
+	// If Marshal returns an error, the descriptor is nil.
+	Marshal(descriptor Descriptor, value interface{}) (Descriptor, error)
 
 	// Unmarshal will read an object from the config store, and parse it into the value supplied,
 	// which should generally be a pointer.
@@ -314,8 +323,11 @@ type Loader interface {
 	// If Read returns an error, both the descriptor and data are nil.
 	Read(descriptor Descriptor) (Descriptor, []byte, error)
 
-	// Write stores raw bytes for an object.
-	Write(descriptor Descriptor, data []byte) error
+	// Write stores raw bytes and returns the most precise resulting descriptor.
+	// The input controls the write precondition; the result describes the
+	// post-write state, so an unconditional write may return an atomic observation.
+	// If Write returns an error, the descriptor is nil.
+	Write(descriptor Descriptor, data []byte) (Descriptor, error)
 
 	// Delete removes a stored object.
 	//

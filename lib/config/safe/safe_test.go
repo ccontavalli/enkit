@@ -63,8 +63,8 @@ func (t testStore) List(mods ...config.ListModifier) ([]config.Descriptor, error
 	return nil, nil
 }
 
-func (t testStore) Marshal(desc config.Descriptor, value interface{}) error {
-	return nil
+func (t testStore) Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
+	return desc, nil
 }
 
 func (t testStore) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {

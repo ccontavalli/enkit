@@ -55,34 +55,34 @@ func (s *Store) List(mods ...config.ListModifier) ([]config.Descriptor, error) {
 }
 
 // Marshal stores a reference to value under descriptor.
-func (s *Store) Marshal(desc config.Descriptor, value interface{}) error {
+func (s *Store) Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
 	if desc == nil {
-		return fmt.Errorf("API Usage Error - Store.Marshal must be passed a non-nil descriptor")
+		return nil, fmt.Errorf("API Usage Error - Store.Marshal must be passed a non-nil descriptor")
 	}
 
 	observed, hasObservation := desc.(*revision.Descriptor)
 	key := desc.Key()
-	atomic := config.IsAtomic(desc)
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
 	if atomic && s.revisions == nil {
-		return config.ErrAtomicUnsupported
+		return nil, config.ErrAtomicUnsupported
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revisions == nil {
 		s.items[key] = storeEntry{value: value}
-		return nil
+		return desc, nil
 	}
 	current, found := s.items[key]
 	if hasObservation {
 		if !found {
-			return config.ErrConflict
+			return nil, config.ErrConflict
 		}
 		if !current.revision.Equal(observed.Revision()) {
-			return conflict(key, current.revision)
+			return nil, conflict(key, current.revision)
 		}
 	} else if atomic {
 		if found {
-			return conflict(key, current.revision)
+			return nil, conflict(key, current.revision)
 		}
 	}
 	var next revision.Revision
@@ -92,7 +92,11 @@ func (s *Store) Marshal(desc config.Descriptor, value interface{}) error {
 		next = s.revisions.New()
 	}
 	s.items[key] = storeEntry{value: value, revision: next}
-	return nil
+	base := desc
+	if atomic {
+		base = atomicDesc.Unwrap()
+	}
+	return revision.NewDescriptor(base, next), nil
 }
 
 // Unmarshal assigns the stored value into target. Reference-bearing fields
@@ -102,7 +106,7 @@ func (s *Store) Unmarshal(desc config.Descriptor, target interface{}) (config.De
 		return nil, fmt.Errorf("API Usage Error - Store.Unmarshal must be passed a non-nil descriptor")
 	}
 	key := desc.Key()
-	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	atomic := config.IsAtomic(desc)
 	if atomic && s.revisions == nil {
 		return nil, config.ErrAtomicUnsupported
 	}
@@ -116,7 +120,7 @@ func (s *Store) Unmarshal(desc config.Descriptor, target interface{}) (config.De
 	value := entry.value
 	result := config.Descriptor(config.Key(key))
 	if atomic {
-		result = revision.NewDescriptor(atomicDesc.Unwrap(), entry.revision)
+		result = revision.NewDescriptor(config.Key(key), entry.revision)
 	}
 
 	targetValue := reflect.ValueOf(target)

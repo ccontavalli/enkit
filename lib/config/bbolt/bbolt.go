@@ -327,7 +327,7 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 
 func (l *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
 	name := desc.Key()
-	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	atomic := config.IsAtomic(desc)
 	if atomic && l.revisions == nil {
 		return nil, nil, config.ErrAtomicUnsupported
 	}
@@ -359,19 +359,20 @@ func (l *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error)
 	}
 	resultDesc := config.Descriptor(config.Key(name))
 	if atomic {
-		resultDesc = revision.NewDescriptor(atomicDesc.Unwrap(), version)
+		resultDesc = revision.NewDescriptor(config.Key(name), version)
 	}
 	return resultDesc, result, nil
 }
 
-func (l *Loader) Write(desc config.Descriptor, data []byte) error {
+func (l *Loader) Write(desc config.Descriptor, data []byte) (config.Descriptor, error) {
 	observed, hasObservation := desc.(*revision.Descriptor)
 	name := desc.Key()
-	atomic := config.IsAtomic(desc)
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
 	if atomic && l.revisions == nil {
-		return config.ErrAtomicUnsupported
+		return nil, config.ErrAtomicUnsupported
 	}
-	return l.db.Update(func(tx *bolt.Tx) error {
+	var version revision.Revision
+	err := l.db.Update(func(tx *bolt.Tx) error {
 		bucket, err := tx.CreateBucketIfNotExists(l.scope)
 		if err != nil {
 			return err
@@ -381,7 +382,6 @@ func (l *Loader) Write(desc config.Descriptor, data []byte) error {
 			return bucket.Put(key, data)
 		}
 		current := bucket.Get(key)
-		var version revision.Revision
 		if current == nil {
 			if hasObservation {
 				return config.ErrConflict
@@ -404,6 +404,17 @@ func (l *Loader) Write(desc config.Descriptor, data []byte) error {
 		}
 		return bucket.Put(key, revision.EncodeData(version, data))
 	})
+	if err != nil {
+		return nil, err
+	}
+	if l.revisions != nil {
+		base := desc
+		if atomic {
+			base = atomicDesc.Unwrap()
+		}
+		return revision.NewDescriptor(base, version), nil
+	}
+	return desc, nil
 }
 
 func (l *Loader) Delete(desc config.Descriptor) error {

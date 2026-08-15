@@ -45,7 +45,9 @@ enstore config put feature --src-app=myapp --input feature.json
 			return err
 		}
 
-		return store.Marshal(config.Key(args[0]), value)
+		_, err = store.Marshal(config.Key(args[0]), value)
+
+		return err
 	}
 
 	return cmd

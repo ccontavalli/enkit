@@ -20,6 +20,12 @@ import (
 
 func testRng() *rand.Rand { return rand.New(rand.NewSource(1)) }
 
+func writeOK(t testing.TB, loader config.Loader, desc config.Descriptor, data []byte) config.Descriptor {
+	written, err := loader.Write(desc, data)
+	require.NoError(t, err)
+	return written
+}
+
 func TestSQLiteRequiresRNGOnlyWhenAtomic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.db")
 	db, err := New(WithPath(path))
@@ -50,8 +56,7 @@ func TestSQLiteStoreRoundTrip(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-
-	err = store.Marshal(config.Key("config"), &TestConfig{Value: "hello"})
+	_, err = store.Marshal(config.Key("config"), &TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 
 	var loaded TestConfig
@@ -79,17 +84,21 @@ func TestConcurrentOrdinaryWritesIncrementRevision(t *testing.T) {
 	require.NoError(t, err)
 	defer loader.Close()
 
-	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	writeOK(t, loader, config.Key("item"), []byte("initial"))
 	first, _, err := loader.Read(config.Atomic(config.Key("item")))
 	require.NoError(t, err)
 	firstRevision := first.(*revision.Descriptor).Revision()
 
 	start := make(chan struct{})
 	results := make(chan error, 2)
+
 	for _, value := range [][]byte{[]byte("first"), []byte("second")} {
+
 		go func(value []byte) {
 			<-start
-			results <- loader.Write(config.Key("item"), value)
+			_, err := loader.Write(config.Key("item"), value)
+			results <- err
+
 		}(value)
 	}
 	close(start)
@@ -111,7 +120,7 @@ func TestSQLiteStoresRevisionAsInteger(t *testing.T) {
 	require.NoError(t, err)
 	defer loader.Close()
 
-	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	writeOK(t, loader, config.Key("item"), []byte("initial"))
 	var storageType string
 	var first int64
 	require.NoError(t, db.db.QueryRow(
@@ -120,7 +129,7 @@ func TestSQLiteStoresRevisionAsInteger(t *testing.T) {
 	).Scan(&storageType, &first))
 	assert.Equal(t, "integer", storageType)
 
-	require.NoError(t, loader.Write(config.Key("item"), []byte("updated")))
+	writeOK(t, loader, config.Key("item"), []byte("updated"))
 	var second int64
 	require.NoError(t, db.db.QueryRow(
 		`SELECT revision FROM configs WHERE scope = ? AND name = ?`,
@@ -137,7 +146,7 @@ func TestSQLiteRevisionWrapsAsUint64(t *testing.T) {
 	require.NoError(t, err)
 	defer loader.Close()
 
-	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	writeOK(t, loader, config.Key("item"), []byte("initial"))
 	setRevision := func(value int64) {
 		_, err := db.db.Exec(
 			`UPDATE configs SET revision = ? WHERE scope = ? AND name = ?`,
@@ -157,11 +166,13 @@ func TestSQLiteRevisionWrapsAsUint64(t *testing.T) {
 	setRevision(revision.MaxInt64)
 	observed, _, err := loader.Read(config.Atomic(config.Key("item")))
 	require.NoError(t, err)
-	require.NoError(t, loader.Write(observed, []byte("atomic")))
+
+	writeOK(t, loader, observed, []byte("atomic"))
 	assert.Equal(t, revision.MinInt64, getRevision())
 
 	setRevision(-1)
-	require.NoError(t, loader.Write(config.Key("item"), []byte("ordinary")))
+
+	writeOK(t, loader, config.Key("item"), []byte("ordinary"))
 	assert.Equal(t, int64(0), getRevision())
 }
 
@@ -173,7 +184,7 @@ func TestConcurrentAtomicWritesHaveOneWinner(t *testing.T) {
 	require.NoError(t, err)
 	defer loader.Close()
 
-	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	writeOK(t, loader, config.Key("item"), []byte("initial"))
 	first, _, err := loader.Read(config.Atomic(config.Key("item")))
 	require.NoError(t, err)
 	second, _, err := loader.Read(config.Atomic(config.Key("item")))
@@ -181,10 +192,14 @@ func TestConcurrentAtomicWritesHaveOneWinner(t *testing.T) {
 
 	start := make(chan struct{})
 	results := make(chan error, 2)
+
 	for _, desc := range []config.Descriptor{first, second} {
+
 		go func(desc config.Descriptor) {
 			<-start
-			results <- loader.Write(desc, []byte("updated"))
+			_, err := loader.Write(desc, []byte("updated"))
+			results <- err
+
 		}(desc)
 	}
 	close(start)
@@ -247,6 +262,7 @@ func TestExplorerKeepsSimilarScopesIsolated(t *testing.T) {
 	}
 
 	for _, tc := range tests {
+
 		t.Run(tc.name, func(t *testing.T) {
 			db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
 			require.NoError(t, err)
@@ -255,17 +271,17 @@ func TestExplorerKeepsSimilarScopesIsolated(t *testing.T) {
 			target, err := db.Open(tc.targetApp, "wanted")
 			require.NoError(t, err)
 			defer target.Close()
-			require.NoError(t, target.Write(config.Key("target"), []byte("target")))
+			writeOK(t, target, config.Key("target"), []byte("target"))
 
 			targetDescendant, err := db.Open(tc.targetApp, "wanted", "nested")
 			require.NoError(t, err)
 			defer targetDescendant.Close()
-			require.NoError(t, targetDescendant.Write(config.Key("target"), []byte("target descendant")))
+			writeOK(t, targetDescendant, config.Key("target"), []byte("target descendant"))
 
 			collision, err := db.Open(tc.collisionApp, "wanted", "nested")
 			require.NoError(t, err)
 			defer collision.Close()
-			require.NoError(t, collision.Write(config.Key("collision"), []byte("collision")))
+			writeOK(t, collision, config.Key("collision"), []byte("collision"))
 
 			explorer, err := db.Explore(tc.targetApp)
 			require.NoError(t, err)
@@ -305,8 +321,7 @@ func TestSQLiteStoreJSON(t *testing.T) {
 	type TestConfig struct {
 		Value string `json:"value"`
 	}
-
-	err = store.Marshal(config.Key("config"), TestConfig{Value: "hello"})
+	_, err = store.Marshal(config.Key("config"), TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 
 	scope, err := storeScope("myapp", "json")
@@ -320,8 +335,7 @@ func TestSQLiteStoreJSON(t *testing.T) {
 	expected, err := json.Marshal(TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 	assert.Equal(t, expected, data)
-
-	err = loader2.Write(config.Key("bad."+marshal.Json.Extension()), []byte("{"))
+	_, err = loader2.Write(config.Key("bad."+marshal.Json.Extension()), []byte("{"))
 	assert.NoError(t, err)
 
 	var loaded TestConfig
@@ -343,7 +357,8 @@ func TestSQLiteLoaderCloseClosesPreparedStatements(t *testing.T) {
 
 	loader, err := db.Open("myapp", "close")
 	assert.NoError(t, err)
-	assert.NoError(t, loader.Write(config.Key("config.json"), []byte(`{"value":"hello"}`)))
+
+	writeOK(t, loader, config.Key("config.json"), []byte(`{"value":"hello"}`))
 	assert.NoError(t, loader.Close())
 
 	_, _, err = loader.Read(config.Key("config.json"))
@@ -463,7 +478,8 @@ func TestCheckpointReportsAndTruncatesWAL(t *testing.T) {
 	require.NoError(t, err)
 	defer loader.Close()
 	for i := 0; i < 100; i++ {
-		require.NoError(t, loader.Write(config.Key(fmt.Sprintf("key-%03d", i)), []byte("value")))
+		_, err = loader.Write(config.Key(fmt.Sprintf("key-%03d", i)), []byte("value"))
+		require.NoError(t, err)
 	}
 	result, err := db.Checkpoint(context.Background(), CheckpointTruncate)
 	require.NoError(t, err)

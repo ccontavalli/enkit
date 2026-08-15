@@ -15,7 +15,11 @@ func Bind(store Store, desc Descriptor) *StoreBinding {
 }
 
 func (b *StoreBinding) Marshal(value interface{}) error {
-	return b.store.Marshal(b.desc, value)
+	desc, err := b.store.Marshal(b.desc, value)
+	if err == nil {
+		b.desc = desc
+	}
+	return err
 }
 
 func (b *StoreBinding) Unmarshal(value interface{}) error {

@@ -87,18 +87,27 @@ func (w *loaderWrap) Read(desc config.Descriptor) (config.Descriptor, []byte, er
 	return result, plain, nil
 }
 
-func (w *loaderWrap) Write(desc config.Descriptor, data []byte) error {
+func (w *loaderWrap) Write(desc config.Descriptor, data []byte) (config.Descriptor, error) {
 	name := desc.Key()
 	encoded, err := w.keyCodec.Encode(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ciphertext, err := w.valueEncoder.Encode(data)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	err = w.loader.Write(config.ForwardAtomic(desc, config.Key(encoded)), ciphertext)
-	return loaderConflict(err, name)
+	written, err := w.loader.Write(config.ForwardAtomic(desc, config.Key(encoded)), ciphertext)
+	if err != nil {
+		return nil, loaderConflict(err, name)
+	}
+	if config.IsAtomic(written) {
+		return &loaderAtomicDescriptor{
+			AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: written},
+			key:                  name,
+		}, nil
+	}
+	return desc, nil
 }
 
 func (w *loaderWrap) Delete(desc config.Descriptor) error {

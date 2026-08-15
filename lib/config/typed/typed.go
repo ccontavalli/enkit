@@ -27,7 +27,7 @@ func (s Store[T]) List(mods ...config.ListModifier) ([]config.Descriptor, error)
 }
 
 // Marshal stores the value into the descriptor.
-func (s Store[T]) Marshal(desc config.Descriptor, value T) error {
+func (s Store[T]) Marshal(desc config.Descriptor, value T) (config.Descriptor, error) {
 	return s.Store.Marshal(desc, value)
 }
 

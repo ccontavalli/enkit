@@ -451,24 +451,25 @@ func responseError(resp *http.Response, conflictName string) error {
 }
 
 func WriteEndpoint(endpoint Endpoint, upath string, data []byte) error {
-	return writeEndpoint(endpoint, upath, data, nil, "")
+	_, err := writeEndpoint(endpoint, upath, data, nil, "")
+	return err
 }
 
-func writeEndpoint(endpoint Endpoint, upath string, data []byte, headers http.Header, conflictName string) error {
+func writeEndpoint(endpoint Endpoint, upath string, data []byte, headers http.Header, conflictName string) (string, error) {
 	resp, err := endpointRequest(endpoint, http.MethodPut, upath, bytes.NewReader(data), headers)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 		_, err = io.Copy(io.Discard, resp.Body)
-		return err
+		return resp.Header.Get("ETag"), err
 	default:
 		if resp.StatusCode == http.StatusConflict {
-			return errMissingCollection
+			return "", errMissingCollection
 		}
-		return responseError(resp, conflictName)
+		return "", responseError(resp, conflictName)
 	}
 }
 
@@ -643,9 +644,9 @@ func strongETag(etag string) bool {
 	return etag != "" && !strings.HasPrefix(strings.ToUpper(etag), "W/")
 }
 
-func (r *Loader) Write(desc config.Descriptor, data []byte) error {
+func (r *Loader) Write(desc config.Descriptor, data []byte) (config.Descriptor, error) {
 	observed, hasObservation := desc.(*atomicDescriptor)
-	atomic := config.IsAtomic(desc)
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
 	headers := http.Header{}
 	if hasObservation {
 		headers.Set("If-Match", observed.etag)
@@ -654,19 +655,20 @@ func (r *Loader) Write(desc config.Descriptor, data []byte) error {
 	}
 	name := desc.Key()
 	if atomic && (!r.workspace.atomic || len(r.workspace.endpoints) != 1) {
-		return config.ErrAtomicUnsupported
+		return nil, config.ErrAtomicUnsupported
 	}
 	encodedName, err := encodePath(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	objectPath := appendPath(r.path, encodedName)
 	errs := []error{}
+	var writtenETag string
 	for _, endpoint := range r.workspace.endpoints {
-		err := writeEndpoint(endpoint, objectPath, data, headers, name)
+		etag, err := writeEndpoint(endpoint, objectPath, data, headers, name)
 		if errors.Is(err, errMissingCollection) {
 			if err = ensureCollections(endpoint, r.path); err == nil {
-				err = writeEndpoint(endpoint, objectPath, data, headers, name)
+				etag, err = writeEndpoint(endpoint, objectPath, data, headers, name)
 			}
 		}
 		if headers.Get("If-Match") != "" && errors.Is(err, os.ErrNotExist) {
@@ -676,9 +678,25 @@ func (r *Loader) Write(desc config.Descriptor, data []byte) error {
 			errs = append(errs, err)
 			continue
 		}
-
+		writtenETag = etag
 	}
-	return multierror.New(errs)
+	if err := multierror.New(errs); err != nil {
+		return nil, err
+	}
+	if r.workspace.atomic && len(r.workspace.endpoints) == 1 && strongETag(writtenETag) {
+		base := desc
+		if atomic {
+			base = atomicDesc.Unwrap()
+		}
+		return &atomicDescriptor{
+			AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: base},
+			etag:                 writtenETag,
+		}, nil
+	}
+	if atomic {
+		return nil, config.ErrAtomicWriteUnobserved
+	}
+	return desc, nil
 }
 
 func (r *Loader) Delete(desc config.Descriptor) error {

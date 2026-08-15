@@ -21,8 +21,10 @@ type layoutTestMetadata struct {
 
 func TestStreamLayoutListWithKey(t *testing.T) {
 	loader := memoryLoaderTest()
-	require.NoError(t, loader.Write(config.Key("one"), []byte("first")))
-	require.NoError(t, loader.Write(config.Key("two"), []byte("second")))
+
+	writeConfigOK(t, loader, config.Key("one"), []byte("first"))
+
+	writeConfigOK(t, loader, config.Key("two"), []byte("second"))
 	layout, err := NewStreamLayout(WrapStreamingLoader(loader))
 	require.NoError(t, err)
 	var keys []string
@@ -528,8 +530,8 @@ type failingMarshalStore struct {
 	err error
 }
 
-func (s *failingMarshalStore) Marshal(config.Descriptor, interface{}) error {
-	return s.err
+func (s *failingMarshalStore) Marshal(config.Descriptor, interface{}) (config.Descriptor, error) {
+	return nil, s.err
 }
 
 type recordingMarshalStore struct {
@@ -537,7 +539,7 @@ type recordingMarshalStore struct {
 	marshalCalls int
 }
 
-func (s *recordingMarshalStore) Marshal(desc config.Descriptor, value interface{}) error {
+func (s *recordingMarshalStore) Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
 	s.marshalCalls++
 	return s.Store.Marshal(desc, value)
 }
