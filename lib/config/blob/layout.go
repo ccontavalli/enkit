@@ -419,11 +419,14 @@ func (w *sidecarObjectWriter) Commit() error {
 	if err := w.payload.Commit(); err != nil {
 		return err
 	}
+
+	// Sidecar writes span two stores. There is no cross-store transaction, so
+	// publish metadata only after payload succeeds, then roll back the payload
+	// if metadata publication fails.
+
 	if w.metadata != nil {
-		// Sidecar writes span two stores. There is no cross-store transaction, so
-		// publish metadata only after payload succeeds, then roll back the payload
-		// if metadata publication fails.
-		if err := w.metadataStore.Marshal(Key(w.key), w.metadata); err != nil {
+
+		if _, err := w.metadataStore.Marshal(Key(w.key), w.metadata); err != nil {
 			return errors.Join(
 				err,
 				ignoreNotExist(w.payloadStore.Delete(w.key)),

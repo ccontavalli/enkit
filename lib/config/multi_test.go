@@ -54,8 +54,7 @@ func TestMulti(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "%v", err)
 	err = m.Delete(config.Key("quote.toml"))
 	assert.True(t, os.IsNotExist(err))
-
-	err = m.Marshal(config.Key("quote"), data)
+	_, err = m.Marshal(config.Key("quote"), data)
 	assert.Nil(t, err)
 
 	desc, err := m.Unmarshal(config.Key("quote"), &read)
@@ -69,8 +68,7 @@ func TestMulti(t *testing.T) {
 	data3 := TestConfig{
 		Key: "If you assume that there is no hope, you guarantee that there will be no hope.",
 	}
-
-	err = m.Marshal(config.FormatKey("quote", marshal.Json), data2)
+	_, err = m.Marshal(config.FormatKey("quote", marshal.Json), data2)
 	assert.Nil(t, err)
 
 	// Despite writing a quote.json file, the preferred quote is the toml one.
@@ -78,22 +76,19 @@ func TestMulti(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, "quote", desc.Key())
 	assert.Equal(t, data, read)
-
 	// And writing it affects the toml, but not the json.
-	err = m.Marshal(config.Key("quote"), data3)
+	_, err = m.Marshal(config.Key("quote"), data3)
 	assert.Nil(t, err)
 
 	desc, err = m.Unmarshal(config.FormatKey("quote", marshal.Json), &read)
 	assert.Nil(t, err)
 	assert.Equal(t, "quote", desc.Key())
 	assert.Equal(t, data2, read)
-
 	// Marshalling via descriptor affects the correct file.
-	err = m.Marshal(desc, data)
+	_, err = m.Marshal(desc, data)
 	assert.Nil(t, err)
-
 	// Now we add a 3rd format, just so we can delete a file later.
-	err = m.Marshal(config.FormatKey("quote", marshal.Yaml), data2)
+	_, err = m.Marshal(config.FormatKey("quote", marshal.Yaml), data2)
 	assert.Nil(t, err)
 
 	found, err = m.List()
@@ -135,7 +130,7 @@ func TestMultiKeyWithExtension(t *testing.T) {
 	m := config.OpenMulti(hd, marshal.Toml)
 	data := TestConfig{Key: "k", Value: "v"}
 	key := "foo.toml"
-	err = m.Marshal(config.Key(key), data)
+	_, err = m.Marshal(config.Key(key), data)
 	assert.Nil(t, err)
 
 	var read TestConfig
@@ -152,9 +147,15 @@ func TestMultiKeyWithExtension(t *testing.T) {
 func TestMultiHidesCoordinationKeys(t *testing.T) {
 	loader := memoryLoader(t)
 	store := config.OpenMulti(loader, marshal.Toml)
-	assert.NoError(t, loader.Write(config.Key("a.__lock"), nil))
-	assert.NoError(t, store.Marshal(config.Key("b"), TestConfig{Key: "b"}))
-	assert.NoError(t, store.Marshal(config.Key("item.__lock"), TestConfig{Key: "item"}))
+
+	_, err := loader.Write(config.Key("a.__lock"), nil)
+	assert.NoError(t, err)
+
+	_, err = store.Marshal(config.Key("b"), TestConfig{Key: "b"})
+	assert.NoError(t, err)
+
+	_, err = store.Marshal(config.Key("item.__lock"), TestConfig{Key: "item"})
+	assert.NoError(t, err)
 
 	descs, err := store.List(config.WithLimit(1))
 	assert.NoError(t, err)
@@ -182,11 +183,14 @@ func TestMultiHidesCoordinationKeys(t *testing.T) {
 func TestMultiRecoversLegacyCoordinationLock(t *testing.T) {
 	loader := memoryLoader(t)
 	store := config.OpenMulti(loader, marshal.Toml)
-	require.NoError(t, loader.Write(config.Atomic(config.Key("item.__lock")), nil))
 
-	require.NoError(t, store.Marshal(config.Atomic(config.Key("item")), TestConfig{Key: "item"}))
+	_, err := loader.Write(config.Atomic(config.Key("item.__lock")), nil)
+	require.NoError(t, err)
 
-	_, _, err := loader.Read(config.Key("item.__lock"))
+	_, err = store.Marshal(config.Atomic(config.Key("item")), TestConfig{Key: "item"})
+	require.NoError(t, err)
+
+	_, _, err = loader.Read(config.Key("item.__lock"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -196,11 +200,14 @@ func TestMultiRecoversExpiredCoordinationLock(t *testing.T) {
 	lock := make([]byte, 9)
 	lock[0] = 1
 	binary.BigEndian.PutUint64(lock[1:], uint64(time.Now().Add(-time.Minute).UnixNano()))
-	require.NoError(t, loader.Write(config.Atomic(config.Key("item.__lock")), lock))
 
-	require.NoError(t, store.Marshal(config.Atomic(config.Key("item")), TestConfig{Key: "item"}))
+	_, err := loader.Write(config.Atomic(config.Key("item.__lock")), lock)
+	require.NoError(t, err)
 
-	_, _, err := loader.Read(config.Key("item.__lock"))
+	_, err = store.Marshal(config.Atomic(config.Key("item")), TestConfig{Key: "item"})
+	require.NoError(t, err)
+
+	_, _, err = loader.Read(config.Key("item.__lock"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
@@ -214,7 +221,7 @@ func TestMultiKeyWithColon(t *testing.T) {
 	m := config.OpenMulti(hd, marshal.Toml)
 	data := TestConfig{Key: "k", Value: "v"}
 	key := "user:123"
-	err = m.Marshal(config.Key(key), data)
+	_, err = m.Marshal(config.Key(key), data)
 	assert.Nil(t, err)
 
 	var read TestConfig
@@ -241,10 +248,11 @@ func TestMultiPropagatesKeyCodecErrors(t *testing.T) {
 	assert.Nil(t, err)
 
 	m := config.OpenMultiWithOptions(hd, []marshal.FileMarshaller{marshal.Toml}, config.WithKeyCodec(failingKeyCodec{encodeErr: assert.AnError}))
-	err = m.Marshal(config.Key("quote"), TestConfig{Key: "k", Value: "v"})
+	_, err = m.Marshal(config.Key("quote"), TestConfig{Key: "k", Value: "v"})
 	assert.ErrorIs(t, err, assert.AnError)
 
-	assert.NoError(t, hd.Write(config.Key("broken.toml"), []byte("Key = \"k\"\nValue = \"v\"\n")))
+	_, err = hd.Write(config.Key("broken.toml"), []byte("Key = \"k\"\nValue = \"v\"\n"))
+	assert.NoError(t, err)
 	m = config.OpenMultiWithOptions(hd, []marshal.FileMarshaller{marshal.Toml}, config.WithKeyCodec(failingKeyCodec{decodeErr: assert.AnError}))
 	_, err = m.List()
 	assert.ErrorIs(t, err, assert.AnError)

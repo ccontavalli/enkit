@@ -76,7 +76,7 @@ func (m *Loader) List(mods ...config.ListModifier) ([]string, error) {
 // Read returns a copy of the stored data.
 func (m *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
 	name := desc.Key()
-	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	atomic := config.IsAtomic(desc)
 	if atomic && m.revisions == nil {
 		return nil, nil, config.ErrAtomicUnsupported
 	}
@@ -88,36 +88,36 @@ func (m *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error)
 	}
 	result := config.Descriptor(config.Key(name))
 	if atomic {
-		result = revision.NewDescriptor(atomicDesc.Unwrap(), entry.revision)
+		result = revision.NewDescriptor(config.Key(name), entry.revision)
 	}
 	return result, append([]byte(nil), entry.data...), nil
 }
 
 // Write stores a copy of the data.
-func (m *Loader) Write(desc config.Descriptor, data []byte) error {
+func (m *Loader) Write(desc config.Descriptor, data []byte) (config.Descriptor, error) {
 	observed, hasObservation := desc.(*revision.Descriptor)
 	name := desc.Key()
-	atomic := config.IsAtomic(desc)
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
 	if atomic && m.revisions == nil {
-		return config.ErrAtomicUnsupported
+		return nil, config.ErrAtomicUnsupported
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.revisions == nil {
 		m.data[name] = entry{data: append([]byte(nil), data...), modTime: time.Now()}
-		return nil
+		return desc, nil
 	}
 	current, found := m.data[name]
 	if hasObservation {
 		if !found {
-			return config.ErrConflict
+			return nil, config.ErrConflict
 		}
 		if !current.revision.Equal(observed.Revision()) {
-			return conflict(name, current.revision)
+			return nil, conflict(name, current.revision)
 		}
 	} else if atomic {
 		if found {
-			return conflict(name, current.revision)
+			return nil, conflict(name, current.revision)
 		}
 	}
 	var next revision.Revision
@@ -131,7 +131,11 @@ func (m *Loader) Write(desc config.Descriptor, data []byte) error {
 		modTime:  time.Now(),
 		revision: next,
 	}
-	return nil
+	base := desc
+	if atomic {
+		base = atomicDesc.Unwrap()
+	}
+	return revision.NewDescriptor(base, next), nil
 }
 
 // Delete removes the key if present.
@@ -272,7 +276,7 @@ func (w *memoryWriter) Commit() error {
 	if w.loader == nil {
 		return nil
 	}
-	if err := w.loader.Write(config.Key(w.key), w.data); err != nil {
+	if _, err := w.loader.Write(config.Key(w.key), w.data); err != nil {
 		return err
 	}
 	w.loader = nil

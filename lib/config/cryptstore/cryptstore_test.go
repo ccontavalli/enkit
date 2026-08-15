@@ -31,6 +31,18 @@ func memoryWorkspaceTest(t testing.TB) *memory.Workspace {
 	return workspace
 }
 
+func writeOK(t testing.TB, loader config.Loader, desc config.Descriptor, data []byte) config.Descriptor {
+	written, err := loader.Write(desc, data)
+	require.NoError(t, err)
+	return written
+}
+
+func marshalOK(t testing.TB, store config.Store, desc config.Descriptor, value any) config.Descriptor {
+	written, err := store.Marshal(desc, value)
+	require.NoError(t, err)
+	return written
+}
+
 type testConfig struct {
 	Value string `json:"value"`
 }
@@ -154,7 +166,7 @@ func TestFromFlagsUsesPlainKeysByDefault(t *testing.T) {
 	wrapped, err := NewLoader(raw, FromFlags(flags, rand.New(rand.NewSource(1234))))
 	require.NoError(t, err)
 
-	require.NoError(t, wrapped.Write(config.Key("a/b"), []byte("top-secret")))
+	writeOK(t, wrapped, config.Key("a/b"), []byte("top-secret"))
 
 	_, stored, err := raw.Read(config.Key("a/b"))
 	require.NoError(t, err)
@@ -175,8 +187,9 @@ func TestFromFlagsBuildsDeterministicTokenKeyCodec(t *testing.T) {
 	wrapped, err := NewLoader(raw, FromFlags(flags, rand.New(rand.NewSource(1234))))
 	require.NoError(t, err)
 
-	require.NoError(t, wrapped.Write(config.Key("a"), []byte("payload-a")))
-	require.NoError(t, wrapped.Write(config.Key("b"), []byte("payload-b")))
+	writeOK(t, wrapped, config.Key("a"), []byte("payload-a"))
+
+	writeOK(t, wrapped, config.Key("b"), []byte("payload-b"))
 
 	rawKeys, err := raw.List()
 	require.NoError(t, err)
@@ -197,8 +210,9 @@ func TestFromFlagsSupportsDeterministicValues(t *testing.T) {
 	wrapped, err := NewLoader(raw, FromFlags(flags, nil))
 	require.NoError(t, err)
 
-	require.NoError(t, wrapped.Write(config.Key("a"), []byte("same-value")))
-	require.NoError(t, wrapped.Write(config.Key("b"), []byte("same-value")))
+	writeOK(t, wrapped, config.Key("a"), []byte("same-value"))
+
+	writeOK(t, wrapped, config.Key("b"), []byte("same-value"))
 
 	_, storedA, err := raw.Read(config.Key("a"))
 	require.NoError(t, err)
@@ -215,8 +229,9 @@ func TestFromFlagsRandomizesValuesByDefault(t *testing.T) {
 	wrapped, err := NewLoader(raw, FromFlags(flags, rand.New(rand.NewSource(1234))))
 	require.NoError(t, err)
 
-	require.NoError(t, wrapped.Write(config.Key("a"), []byte("same-value")))
-	require.NoError(t, wrapped.Write(config.Key("b"), []byte("same-value")))
+	writeOK(t, wrapped, config.Key("a"), []byte("same-value"))
+
+	writeOK(t, wrapped, config.Key("b"), []byte("same-value"))
 
 	_, storedA, err := raw.Read(config.Key("a"))
 	require.NoError(t, err)
@@ -258,8 +273,7 @@ func TestLoaderWrapEncryptsAtRest(t *testing.T) {
 	raw := memoryLoaderTest(t)
 	wrapped, err := NewLoader(raw, WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)
-
-	err = wrapped.Write(config.Key("a/b"), []byte("top-secret"))
+	_, err = wrapped.Write(config.Key("a/b"), []byte("top-secret"))
 	require.NoError(t, err)
 
 	_, stored, err := raw.Read(config.Key("a/b"))
@@ -277,7 +291,8 @@ func TestLoaderWrapPreservesListWithPlainKeyCodec(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, key := range []string{"a", "b", "c"} {
-		require.NoError(t, wrapped.Write(config.Key(key), []byte("payload-"+key)))
+
+		writeOK(t, wrapped, config.Key(key), []byte("payload-"+key))
 	}
 
 	keys, err := wrapped.List(config.WithStartFrom(config.Key("b")), config.WithLimit(1))
@@ -293,7 +308,8 @@ func TestLoaderWrapDeterministicKeyCodecImplementsListFallback(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, key := range []string{"a", "b", "c"} {
-		require.NoError(t, wrapped.Write(config.Key(key), []byte("payload-"+key)))
+
+		writeOK(t, wrapped, config.Key(key), []byte("payload-"+key))
 	}
 
 	rawKeys, err := raw.List()
@@ -332,8 +348,7 @@ func TestLoaderWrapPropagatesKeyCodecEncodeError(t *testing.T) {
 	boom := errors.New("boom")
 	wrapped, err := NewLoader(raw, WithKeyCodec(failingKeyCodec{err: boom}), WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)
-
-	err = wrapped.Write(config.Key("a"), []byte("payload-a"))
+	_, err = wrapped.Write(config.Key("a"), []byte("payload-a"))
 	require.ErrorIs(t, err, boom)
 }
 
@@ -344,8 +359,9 @@ func TestLoaderWrapDeterministicKeyCodecPreservesEmptyKeyInList(t *testing.T) {
 	wrapped, err := NewLoader(raw, WithKeyCodec(kcodec), WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)
 
-	require.NoError(t, wrapped.Write(config.Key(""), []byte("payload-empty")))
-	require.NoError(t, wrapped.Write(config.Key("b"), []byte("payload-b")))
+	writeOK(t, wrapped, config.Key(""), []byte("payload-empty"))
+
+	writeOK(t, wrapped, config.Key("b"), []byte("payload-b"))
 
 	keys, err := wrapped.List()
 	require.NoError(t, err)
@@ -359,8 +375,9 @@ func TestLoaderWrapDeterministicKeyCodecListFailsOnCorruptKey(t *testing.T) {
 	wrapped, err := NewLoader(raw, WithKeyCodec(kcodec), WithValueEncoder(mustValueEncoder(t)))
 	require.NoError(t, err)
 
-	require.NoError(t, wrapped.Write(config.Key("a"), []byte("payload-a")))
-	require.NoError(t, raw.Write(config.Key("not-valid-token"), []byte("junk")))
+	writeOK(t, wrapped, config.Key("a"), []byte("payload-a"))
+
+	writeOK(t, raw, config.Key("not-valid-token"), []byte("junk"))
 
 	_, err = wrapped.List()
 	require.Error(t, err)
@@ -372,7 +389,8 @@ func TestLoaderWrapNonOptimizingCodecPreservesPlaintextListSemantics(t *testing.
 	require.NoError(t, err)
 
 	for _, key := range []string{"a", "b", "c", "d"} {
-		require.NoError(t, wrapped.Write(config.Key(key), []byte("payload-"+key)))
+
+		writeOK(t, wrapped, config.Key(key), []byte("payload-"+key))
 	}
 
 	rawKeys, err := raw.List()
@@ -394,7 +412,8 @@ func TestLoaderWrapKeyCallbackPreservesPlaintextListSemantics(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, key := range []string{"a", "b", "c", "d"} {
-		require.NoError(t, wrapped.Write(config.Key(key), []byte("payload-"+key)))
+
+		writeOK(t, wrapped, config.Key(key), []byte("payload-"+key))
 	}
 
 	var seen []string
@@ -418,8 +437,9 @@ func TestLoaderWrapComposesWithSimpleStore(t *testing.T) {
 	require.NoError(t, err)
 	store := config.OpenSimple(loader, marshal.Json)
 
-	require.NoError(t, store.Marshal(config.Key("a"), testConfig{Value: "one"}))
-	require.NoError(t, store.Marshal(config.Key("b"), testConfig{Value: "two"}))
+	marshalOK(t, store, config.Key("a"), testConfig{Value: "one"})
+
+	marshalOK(t, store, config.Key("b"), testConfig{Value: "two"})
 
 	var out testConfig
 	desc, err := store.Unmarshal(config.Key("a"), &out)
@@ -444,8 +464,12 @@ func TestLoaderWrapComposesWithSimpleStore(t *testing.T) {
 	require.NotNil(t, listed)
 	_, atomic := listed.(config.AtomicDescriptor)
 	assert.True(t, atomic)
-	require.NoError(t, store.Marshal(config.Key("b"), testConfig{Value: "changed"}))
-	assert.ErrorIs(t, store.Marshal(listed, testConfig{Value: "stale"}), config.ErrConflict)
+
+	marshalOK(t, store, config.Key("b"), testConfig{Value: "changed"})
+
+	failed, err := store.Marshal(listed, testConfig{Value: "stale"})
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 }
 
 func TestLoaderWrapComposesWithMultiFormatAtomicDescriptors(t *testing.T) {
@@ -454,7 +478,8 @@ func TestLoaderWrapComposesWithMultiFormatAtomicDescriptors(t *testing.T) {
 	require.NoError(t, err)
 	store := config.OpenMulti(loader, marshal.Json, marshal.Toml)
 
-	require.NoError(t, store.Marshal(config.Key("item"), testConfig{Value: "initial"}))
+	written := marshalOK(t, store, config.Key("item"), testConfig{Value: "initial"})
+	assert.True(t, config.IsAtomic(written))
 	var firstValue, secondValue testConfig
 	first, err := store.Unmarshal(config.Atomic(config.Key("item")), &firstValue)
 	require.NoError(t, err)
@@ -464,14 +489,15 @@ func TestLoaderWrapComposesWithMultiFormatAtomicDescriptors(t *testing.T) {
 	assert.Equal(t, "initial", firstValue.Value)
 	assert.Equal(t, "initial", secondValue.Value)
 
-	require.NoError(t, store.Marshal(first, testConfig{Value: "updated"}))
-	err = store.Marshal(second, testConfig{Value: "stale"})
+	marshalOK(t, store, first, testConfig{Value: "updated"})
+	_, err = store.Marshal(second, testConfig{Value: "stale"})
 	assert.ErrorIs(t, err, config.ErrConflict)
 	var conflict *config.ConflictError
 	require.ErrorAs(t, err, &conflict)
 	require.NotNil(t, conflict.Current)
 	assert.Equal(t, "item", conflict.Current.Key())
-	require.NoError(t, store.Marshal(conflict.Current, testConfig{Value: "retried"}))
+
+	marshalOK(t, store, conflict.Current, testConfig{Value: "retried"})
 
 	var listed config.Descriptor
 	var target testConfig
@@ -485,8 +511,11 @@ func TestLoaderWrapComposesWithMultiFormatAtomicDescriptors(t *testing.T) {
 	require.NotNil(t, listed)
 	assert.True(t, config.IsAtomic(listed))
 
-	require.NoError(t, store.Marshal(config.Key("item"), testConfig{Value: "changed"}))
-	assert.ErrorIs(t, store.Marshal(listed, testConfig{Value: "stale-list"}), config.ErrConflict)
+	marshalOK(t, store, config.Key("item"), testConfig{Value: "changed"})
+
+	failed, err := store.Marshal(listed, testConfig{Value: "stale-list"})
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 }
 
 func TestLoaderWrapListPreservesNonAtomicDescriptor(t *testing.T) {
@@ -495,7 +524,7 @@ func TestLoaderWrapListPreservesNonAtomicDescriptor(t *testing.T) {
 	require.NoError(t, err)
 	store := config.OpenSimple(loader, marshal.Json)
 
-	require.NoError(t, store.Marshal(config.Key("item"), testConfig{Value: "one"}))
+	marshalOK(t, store, config.Key("item"), testConfig{Value: "one"})
 	var listed config.Descriptor
 	var target testConfig
 	_, err = store.List(config.Unmarshal(&target, func(desc config.Descriptor, _ *testConfig) error {
@@ -506,7 +535,8 @@ func TestLoaderWrapListPreservesNonAtomicDescriptor(t *testing.T) {
 	require.NotNil(t, listed)
 	_, atomic := listed.(config.AtomicDescriptor)
 	assert.False(t, atomic)
-	assert.NoError(t, store.Marshal(listed, testConfig{Value: "two"}))
+
+	marshalOK(t, store, listed, testConfig{Value: "two"})
 }
 
 func TestLoaderWrapSimpleStorePreservesPlaintextListSemantics(t *testing.T) {
@@ -515,10 +545,13 @@ func TestLoaderWrapSimpleStorePreservesPlaintextListSemantics(t *testing.T) {
 	require.NoError(t, err)
 	store := config.OpenSimple(loader, marshal.Json)
 
-	require.NoError(t, store.Marshal(config.Key("a"), testConfig{Value: "one"}))
-	require.NoError(t, store.Marshal(config.Key("b"), testConfig{Value: "two"}))
-	require.NoError(t, store.Marshal(config.Key("c"), testConfig{Value: "three"}))
-	require.NoError(t, store.Marshal(config.Key("d"), testConfig{Value: "four"}))
+	marshalOK(t, store, config.Key("a"), testConfig{Value: "one"})
+
+	marshalOK(t, store, config.Key("b"), testConfig{Value: "two"})
+
+	marshalOK(t, store, config.Key("c"), testConfig{Value: "three"})
+
+	marshalOK(t, store, config.Key("d"), testConfig{Value: "four"})
 
 	var got []string
 	var target testConfig

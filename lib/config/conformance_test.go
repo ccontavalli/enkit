@@ -171,12 +171,13 @@ func TestExplorerWithKeyConformance(t *testing.T) {
 
 func openLoaderExplorer(t *testing.T, workspace config.LoaderWorkspace) (config.Explorer, func()) {
 	t.Helper()
+
 	for _, child := range []string{"alpha", "beta", "gamma"} {
 		loader, err := workspace.Open("app", child)
 		if err != nil {
 			t.Fatalf("open child %q: %v", child, err)
 		}
-		if err := loader.Write(config.Key("seed"), []byte(child)); err != nil {
+		if _, err := loader.Write(config.Key("seed"), []byte(child)); err != nil {
 			_ = loader.Close()
 			t.Fatalf("seed child %q: %v", child, err)
 		}
@@ -194,12 +195,13 @@ func openLoaderExplorer(t *testing.T, workspace config.LoaderWorkspace) (config.
 
 func openStoreExplorer(t *testing.T, workspace config.StoreWorkspace) (config.Explorer, func()) {
 	t.Helper()
+
 	for _, child := range []string{"alpha", "beta", "gamma"} {
 		store, err := workspace.Open("app", child)
 		if err != nil {
 			t.Fatalf("open child %q: %v", child, err)
 		}
-		if err := store.Marshal(config.Key("seed"), conformanceConfig{Value: child}); err != nil {
+		if _, err := store.Marshal(config.Key("seed"), conformanceConfig{Value: child}); err != nil {
 			_ = store.Close()
 			t.Fatalf("seed child %q: %v", child, err)
 		}
@@ -322,6 +324,7 @@ func TestStoreConformance(t *testing.T) {
 
 	for _, factory := range factories {
 		factory := factory
+
 		t.Run(factory.name, func(t *testing.T) {
 			store, cleanup := factory.open(t)
 			defer func() {
@@ -340,7 +343,8 @@ func TestStoreConformance(t *testing.T) {
 				seeded[i], seeded[j] = seeded[j], seeded[i]
 			})
 			for _, key := range seeded {
-				assert.NoError(t, store.Marshal(config.Key(key), conformanceConfig{Value: key}), "marshal %q", key)
+				_, err := store.Marshal(config.Key(key), conformanceConfig{Value: key})
+				assert.NoError(t, err, "marshal %q", key)
 			}
 
 			descs, err := store.List()

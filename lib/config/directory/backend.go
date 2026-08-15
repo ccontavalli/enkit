@@ -81,11 +81,12 @@ func WithScopeCodec(codec config.KeyCodec) Modifier {
 }
 
 // WithAtomic enables or disables atomic descriptor operations. Atomic support
-// is enabled by default. All clients accessing the same directory should use
-// the same setting so ordinary mutations cooperate with atomic ones.
+// is enabled by default on supported platforms. All clients accessing the same
+// directory should use the same setting so ordinary mutations cooperate with
+// atomic ones.
 func WithAtomic(enabled bool) Modifier {
 	return func(ws *Workspace) error {
-		ws.atomic = enabled
+		ws.atomic = enabled && atomicPlatformSupported
 		return nil
 	}
 }
@@ -97,7 +98,7 @@ func New(root string, mods ...Modifier) *Workspace {
 		root:       normalizeRoot(root),
 		keyCodec:   config.DefaultKeyCodec(),
 		scopeCodec: config.DefaultKeyCodec(),
-		atomic:     true,
+		atomic:     atomicPlatformSupported,
 	}
 	for _, mod := range mods {
 		if mod != nil {

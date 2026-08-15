@@ -48,7 +48,7 @@ func TestDirectoryBackendEncodesSimpleStoreKeys(t *testing.T) {
 
 	store := config.OpenSimple(loader, marshal.Toml)
 	key := "a/b%"
-	err = store.Marshal(config.Key(key), simpleTestConfig{Value: "test"})
+	_, err = store.Marshal(config.Key(key), simpleTestConfig{Value: "test"})
 	assert.NoError(t, err)
 
 	files, err := loader.List()
@@ -81,7 +81,7 @@ func TestSimpleStoreKeyWithExtension(t *testing.T) {
 
 	store := config.OpenSimple(loader, marshal.Toml)
 	key := "foo.toml"
-	err = store.Marshal(config.Key(key), simpleTestConfig{Value: "value"})
+	_, err = store.Marshal(config.Key(key), simpleTestConfig{Value: "value"})
 	assert.NoError(t, err)
 
 	files, err := loader.List()
@@ -102,7 +102,7 @@ func TestSimpleStoreKeyWithColon(t *testing.T) {
 
 	store := config.OpenSimple(loader, marshal.Toml)
 	key := "user:123"
-	err = store.Marshal(config.Key(key), simpleTestConfig{Value: "value"})
+	_, err = store.Marshal(config.Key(key), simpleTestConfig{Value: "value"})
 	assert.NoError(t, err)
 
 	files, err := loader.List()
@@ -127,13 +127,13 @@ func TestSimpleStoreListUnmarshalClearsMissingFields(t *testing.T) {
 	assert.NoError(t, err)
 
 	store := config.OpenSimple(loader, marshal.Toml)
-	err = store.Marshal(config.Key("a"), simpleListUnmarshalConfig{
+	_, err = store.Marshal(config.Key("a"), simpleListUnmarshalConfig{
 		Name:  "first",
 		Count: 2,
 		IDs:   []string{"everyone-ho86l4nqzg"},
 	})
 	assert.NoError(t, err)
-	err = store.Marshal(config.Key("b"), simpleListUnmarshalConfig{
+	_, err = store.Marshal(config.Key("b"), simpleListUnmarshalConfig{
 		Name: "second",
 	})
 	assert.NoError(t, err)
@@ -160,10 +160,11 @@ func TestSimpleStorePropagatesKeyCodecErrors(t *testing.T) {
 	assert.NoError(t, err)
 
 	store := config.OpenSimpleWithOptions(loader, marshal.Toml, config.WithKeyCodec(failingKeyCodec{encodeErr: errors.New("encode failed")}))
-	err = store.Marshal(config.Key("a"), simpleTestConfig{Value: "test"})
+	_, err = store.Marshal(config.Key("a"), simpleTestConfig{Value: "test"})
 	assert.EqualError(t, err, "encode failed")
 
-	assert.NoError(t, loader.Write(config.Key("broken.toml"), []byte("value = \"test\"")))
+	_, err = loader.Write(config.Key("broken.toml"), []byte("value = \"test\""))
+	assert.NoError(t, err)
 	store = config.OpenSimpleWithOptions(loader, marshal.Toml, config.WithKeyCodec(failingKeyCodec{decodeErr: errors.New("decode failed")}))
 	_, err = store.List()
 	assert.EqualError(t, err, "decode failed")

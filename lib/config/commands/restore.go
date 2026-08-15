@@ -77,5 +77,6 @@ func restoreRecord(store storeIface, rec backupRecord) error {
 	if err := json.Unmarshal(rec.Value, &value); err != nil {
 		return err
 	}
-	return store.Marshal(configKey(rec.Key), value)
+	_, err := store.Marshal(configKey(rec.Key), value)
+	return err
 }

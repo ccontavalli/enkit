@@ -8,7 +8,9 @@ import (
 type listTestStore struct{}
 
 func (s listTestStore) List(mods ...ListModifier) ([]Descriptor, error) { return nil, nil }
-func (s listTestStore) Marshal(Descriptor, interface{}) error           { return nil }
+func (s listTestStore) Marshal(desc Descriptor, _ interface{}) (Descriptor, error) {
+	return desc, nil
+}
 func (s listTestStore) Unmarshal(desc Descriptor, value interface{}) (Descriptor, error) {
 	return desc, nil
 }

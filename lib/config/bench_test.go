@@ -148,6 +148,7 @@ func benchGet(useAtomic bool) func(*testing.B, backend, int, config.Store, []str
 }
 
 func benchUpdate(useAtomic bool) func(*testing.B, backend, int, config.Store, []string, func(int) string) {
+
 	return func(b *testing.B, backend backend, parallelism int, store config.Store, keys []string, miss func(int) string) {
 		var counter uint64
 		b.RunParallel(func(pb *testing.PB) {
@@ -166,7 +167,8 @@ func benchUpdate(useAtomic bool) func(*testing.B, backend, int, config.Store, []
 					if !useAtomic {
 						observed = config.Key(key)
 					}
-					err = store.Marshal(observed, value)
+					_, err = store.Marshal(observed, value)
+
 					if err == nil {
 						break
 					}
@@ -180,6 +182,7 @@ func benchUpdate(useAtomic bool) func(*testing.B, backend, int, config.Store, []
 }
 
 func benchOps() []op {
+
 	return []op{
 		{
 			name: "List",
@@ -301,7 +304,7 @@ func benchOps() []op {
 					for i := 0; i < b.N; i++ {
 						index := i % len(keys)
 						value := benchWriteValues[(i/len(keys))%len(benchWriteValues)]
-						if err := store.Marshal(config.Key(keys[index]), value); err != nil {
+						if _, err := store.Marshal(config.Key(keys[index]), value); err != nil {
 							b.Fatal(err)
 						}
 					}
@@ -543,8 +546,9 @@ func benchBboltBackends() []backend {
 
 func populateStore(tb testing.TB, store config.Store, keys []string) {
 	tb.Helper()
+
 	for _, key := range keys {
-		if err := store.Marshal(config.Key(key), benchConfig{Value: "value"}); err != nil {
+		if _, err := store.Marshal(config.Key(key), benchConfig{Value: "value"}); err != nil {
 			tb.Fatalf("populate %s: %v", key, err)
 		}
 	}
@@ -591,7 +595,7 @@ func benchOffsetLimitAt(count int, seed int) (int, int) {
 }
 
 func storeMarshalWithRetry(backendName string, store config.Store, key string, value benchConfig) error {
-	err := store.Marshal(config.Key(key), value)
+	_, err := store.Marshal(config.Key(key), value)
 	if err == nil || !strings.HasPrefix(backendName, "sqlite") {
 		return err
 	}
@@ -601,7 +605,8 @@ func storeMarshalWithRetry(backendName string, store config.Store, key string, v
 
 	for i := 0; i < 20; i++ {
 		time.Sleep(5 * time.Millisecond)
-		err = store.Marshal(config.Key(key), value)
+		_, err = store.Marshal(config.Key(key), value)
+
 		if err == nil {
 			return nil
 		}

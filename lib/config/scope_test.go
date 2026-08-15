@@ -17,8 +17,8 @@ func (s *scopeTestStore) List(mods ...config.ListModifier) ([]config.Descriptor,
 	return nil, nil
 }
 
-func (s *scopeTestStore) Marshal(desc config.Descriptor, value interface{}) error {
-	return nil
+func (s *scopeTestStore) Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
+	return desc, nil
 }
 
 func (s *scopeTestStore) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
@@ -47,8 +47,8 @@ func (l *scopeTestLoader) Read(desc config.Descriptor) (config.Descriptor, []byt
 	return desc, nil, nil
 }
 
-func (l *scopeTestLoader) Write(desc config.Descriptor, data []byte) error {
-	return nil
+func (l *scopeTestLoader) Write(desc config.Descriptor, data []byte) (config.Descriptor, error) {
+	return desc, nil
 }
 
 func (l *scopeTestLoader) Delete(desc config.Descriptor) error {

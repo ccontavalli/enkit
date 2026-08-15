@@ -179,37 +179,57 @@ func (ss *MultiFormat) List(mods ...ListModifier) ([]Descriptor, error) {
 	return opts.Finalize(ss, descs, 0)
 }
 
-func (ss *MultiFormat) Marshal(desc Descriptor, value interface{}) error {
+func (ss *MultiFormat) Marshal(desc Descriptor, value interface{}) (Descriptor, error) {
 	if desc == nil {
-		return fmt.Errorf("API Usage Error - MultiFormat.Marshal must be passed a non-nil descriptor")
+		return nil, fmt.Errorf("API Usage Error - MultiFormat.Marshal must be passed a non-nil descriptor")
 	}
 	logical := atomicLogicalDescriptor(desc)
 	name, marshaller, err := ss.parseDesc(logical)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	exactFormat := marshaller != nil
 	logicalCreate := isAtomicRequest(desc) && marshaller == nil
 	if marshaller == nil {
 		marshaller = ss.marshaller[0]
 		name, err = ss.pathForKey(name, marshaller)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	data, err := marshaller.Marshal(value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	loaderDesc := ForwardAtomic(desc, Key(name))
-	return ss.withMutationLock(desc.Key(), IsAtomic(desc), func() error {
+	var written Descriptor
+
+	err = ss.withMutationLock(desc.Key(), IsAtomic(desc), func() error {
 		if logicalCreate {
 			if err := ss.checkLogicalAbsent(desc.Key()); err != nil {
 				return err
 			}
 		}
-		return multiConflict(ss.loader.Write(loaderDesc, data), desc.Key(), marshaller)
+		var err error
+		written, err = ss.loader.Write(loaderDesc, data)
+
+		return multiConflict(err, desc.Key(), marshaller)
 	})
+	if err != nil {
+		return nil, err
+	}
+	if IsAtomic(written) {
+		return &multiAtomicDescriptor{
+			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: written},
+			m:                    marshaller,
+			k:                    desc.Key(),
+		}, nil
+	}
+	if exactFormat {
+		return desc, nil
+	}
+	return &multiDescriptor{m: marshaller, k: desc.Key()}, nil
 }
 
 func (ss *MultiFormat) parseDesc(desc Descriptor) (string, marshal.FileMarshaller, error) {
@@ -336,11 +356,34 @@ func multiLockExpired(data []byte, now time.Time) bool {
 	return !now.Before(time.Unix(0, expires))
 }
 
+var errMutationLockUnsupported = fmt.Errorf("config: coordination locks require atomic writes: %w", ErrAtomicUnsupported)
+
+func (ss *MultiFormat) cleanupUnobservedMutationLock(lockKey Key) error {
+	current, _, err := ss.loader.Read(Atomic(lockKey))
+	switch {
+	case err == nil:
+		err = ss.loader.Delete(current)
+	case errors.Is(err, ErrAtomicUnsupported):
+		// The write-specific error guarantees that this process created or
+		// replaced the lock. If the backend cannot observe it atomically, a
+		// plain delete is the only way to roll back the committed lock.
+		err = ss.loader.Delete(lockKey)
+	case errors.Is(err, os.ErrNotExist):
+		return nil
+	default:
+		return err
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func (ss *MultiFormat) acquireMutationLock(lockKey Key, deadline time.Time) (Descriptor, error) {
 	for {
 		now := ss.now()
 		lease := encodeMultiLock(now.Add(ss.lockTimeout))
-		err := ss.loader.Write(Atomic(lockKey), lease)
+		written, err := ss.loader.Write(Atomic(lockKey), lease)
 		if errors.Is(err, ErrConflict) {
 			current, data, readErr := ss.loader.Read(Atomic(lockKey))
 			switch {
@@ -349,12 +392,20 @@ func (ss *MultiFormat) acquireMutationLock(lockKey Key, deadline time.Time) (Des
 			case readErr != nil:
 				return nil, readErr
 			case multiLockExpired(data, now):
-				err = ss.loader.Write(current, lease)
+				written, err = ss.loader.Write(current, lease)
 			}
 		}
 		if err == nil {
-			lock, _, err := ss.loader.Read(Atomic(lockKey))
-			return lock, err
+			return written, nil
+		}
+		if errors.Is(err, ErrAtomicWriteUnobserved) {
+			if cleanupErr := ss.cleanupUnobservedMutationLock(lockKey); cleanupErr != nil {
+				return nil, fmt.Errorf("config: could not remove unobserved coordination lock %q: %w", lockKey.Key(), cleanupErr)
+			}
+			return nil, errMutationLockUnsupported
+		}
+		if errors.Is(err, ErrAtomicUnsupported) {
+			return nil, errMutationLockUnsupported
 		}
 		if !errors.Is(err, ErrConflict) {
 			return nil, err
@@ -374,8 +425,11 @@ func (ss *MultiFormat) withMutationLock(key string, required bool, mutate func()
 	lockKey := Key(base + multiLockSuffix)
 	lock, err := ss.acquireMutationLock(lockKey, ss.now().Add(ss.lockTimeout))
 	if err != nil {
-		if errors.Is(err, ErrAtomicUnsupported) && !required {
-			return mutate()
+		if errors.Is(err, errMutationLockUnsupported) {
+			if !required {
+				return mutate()
+			}
+			return ErrAtomicUnsupported
 		}
 		return err
 	}

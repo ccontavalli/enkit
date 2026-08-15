@@ -40,31 +40,37 @@ func (l *multiLockTestLoader) Read(desc Descriptor) (Descriptor, []byte, error) 
 		return nil, nil, os.ErrNotExist
 	}
 	result := Descriptor(Key(desc.Key()))
-	if atomic, ok := desc.(AtomicDescriptor); ok {
+	if IsAtomic(desc) {
 		result = &multiLockTestDescriptor{
-			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: atomic.Unwrap()},
+			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: Key(desc.Key())},
 			revision:             entry.revision,
 		}
 	}
 	return result, append([]byte(nil), entry.data...), nil
 }
 
-func (l *multiLockTestLoader) Write(desc Descriptor, data []byte) error {
+func (l *multiLockTestLoader) Write(desc Descriptor, data []byte) (Descriptor, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	current, found := l.entries[desc.Key()]
 	observed, hasObservation := desc.(*multiLockTestDescriptor)
 	if hasObservation {
 		if !found || observed.revision != current.revision {
-			return ErrConflict
+			return nil, ErrConflict
 		}
 	} else if IsAtomic(desc) && found {
-		return ErrConflict
+		return nil, ErrConflict
 	}
 	current.revision++
 	current.data = append([]byte(nil), data...)
 	l.entries[desc.Key()] = current
-	return nil
+	if IsAtomic(desc) {
+		return &multiLockTestDescriptor{
+			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: Key(desc.Key())},
+			revision:             current.revision,
+		}, nil
+	}
+	return Key(desc.Key()), nil
 }
 
 func (l *multiLockTestLoader) Delete(desc Descriptor) error {
@@ -125,7 +131,8 @@ func TestMultiMutationLockCannotReleaseSuccessor(t *testing.T) {
 	desc, err := store.acquireMutationLock(key, now.Add(store.lockTimeout))
 	require.NoError(t, err)
 
-	require.NoError(t, loader.Write(desc, encodeMultiLock(now.Add(-time.Second))))
+	_, err = loader.Write(desc, encodeMultiLock(now.Add(-time.Second)))
+	require.NoError(t, err)
 	successor, err := store.acquireMutationLock(key, now.Add(store.lockTimeout))
 	require.NoError(t, err)
 
@@ -145,8 +152,9 @@ func TestMultiMutationLockUsesTimeSourceForDeadline(t *testing.T) {
 		WithTimeSource(func() time.Time { return now }),
 	)
 	key := Key("item" + multiLockSuffix)
-	require.NoError(t, loader.Write(Atomic(key), encodeMultiLock(now.Add(time.Hour))))
+	_, err := loader.Write(Atomic(key), encodeMultiLock(now.Add(time.Hour)))
+	require.NoError(t, err)
 
-	_, err := store.acquireMutationLock(key, now)
+	_, err = store.acquireMutationLock(key, now)
 	assert.ErrorContains(t, err, "is still held")
 }

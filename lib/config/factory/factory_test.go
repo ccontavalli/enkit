@@ -91,7 +91,7 @@ func TestNewDirectoryStore(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-	err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "foo"})
+	_, err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "foo"})
 	assert.Nil(t, err)
 
 	// Check file exists
@@ -154,7 +154,7 @@ func TestNewSQLiteStore(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-	err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "bar"})
+	_, err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "bar"})
 	assert.NoError(t, err)
 
 	var loaded TestConfig
@@ -183,7 +183,7 @@ func TestDirectorySimpleWithFormat(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-	err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "baz"})
+	_, err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "baz"})
 	assert.Nil(t, err)
 
 	var loaded TestConfig
@@ -208,7 +208,7 @@ func TestNewMemoryRawStore(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-	err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "mem"})
+	_, err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "mem"})
 	assert.NoError(t, err)
 
 	var loaded TestConfig
@@ -237,7 +237,9 @@ func TestNewDirectoryExplorer(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-	assert.NoError(t, store.Marshal(config.Key("k"), TestConfig{Value: "v"}))
+
+	_, err = store.Marshal(config.Key("k"), TestConfig{Value: "v"})
+	assert.NoError(t, err)
 	assert.NoError(t, store.Close())
 
 	expl, err := explorer.Explore("myapp")
@@ -274,7 +276,9 @@ func TestNewDirectoryStoreWithCryptoPrefix(t *testing.T) {
 	type TestConfig struct {
 		Value string `json:"value"`
 	}
-	assert.NoError(t, store.Marshal(config.Key("test-key"), &TestConfig{Value: "secret"}))
+
+	_, err = store.Marshal(config.Key("test-key"), &TestConfig{Value: "secret"})
+	assert.NoError(t, err)
 
 	rawPath := filepath.Join(tmpDir, "myapp", "testns", "test-key.json")
 	rawBytes, err := os.ReadFile(rawPath)
@@ -310,7 +314,8 @@ func TestNewDirectoryLoaderWithCryptoPrefixAndDeterministicKeys(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, loader)
 
-	assert.NoError(t, loader.Write(config.Key("test-key"), []byte("secret")))
+	_, err = loader.Write(config.Key("test-key"), []byte("secret"))
+	assert.NoError(t, err)
 
 	dirEntries, err := os.ReadDir(filepath.Join(tmpDir, "myapp", "testns"))
 	assert.NoError(t, err)

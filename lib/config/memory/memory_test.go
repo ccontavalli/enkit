@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"fmt"
 	"io"
 	"io/fs"
 	"math/rand"
@@ -66,6 +67,26 @@ func newStoreTest(t testing.TB, mods ...Modifier) *Store {
 	return store
 }
 
+type testDescriptor struct{ key string }
+
+func (d *testDescriptor) Key() string { return d.key }
+
+func TestWriteReusesInputDescriptor(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("atomic=%t", enabled), func(t *testing.T) {
+			loader := openTest(t, WithAtomic(enabled))
+			desc := &testDescriptor{key: "item"}
+			written, err := loader.Write(desc, []byte("value"))
+			require.NoError(t, err)
+			if enabled {
+				assert.Same(t, desc, written.(config.AtomicDescriptor).Unwrap())
+			} else {
+				assert.Same(t, desc, written)
+			}
+		})
+	}
+}
+
 func TestNamespaceKeyEncodesEachHierarchyComponent(t *testing.T) {
 	key, err := namespaceKey("app/name", "namespace/name")
 	assert.NoError(t, err)
@@ -78,10 +99,9 @@ func TestLoaderReadWriteDelete(t *testing.T) {
 	keys, err := loader.List()
 	assert.NoError(t, err)
 	assert.Empty(t, keys)
-
-	err = loader.Write(config.Key("b"), []byte("two"))
+	_, err = loader.Write(config.Key("b"), []byte("two"))
 	assert.NoError(t, err)
-	err = loader.Write(config.Key("a"), []byte("one"))
+	_, err = loader.Write(config.Key("a"), []byte("one"))
 	assert.NoError(t, err)
 
 	keys, err = loader.List()
@@ -109,13 +129,18 @@ func TestLoaderReadWriteDelete(t *testing.T) {
 
 func TestAtomicRevisionsIncrementPerRecord(t *testing.T) {
 	loader := openTest(t)
-	assert.NoError(t, loader.Write(config.Key("item"), []byte("first")))
+
+	_, err := loader.Write(config.Key("item"), []byte("first"))
+	assert.NoError(t, err)
 	first, _, err := loader.Read(config.Atomic(config.Key("item")))
 	assert.NoError(t, err)
 	firstRevision := first.(*revision.Descriptor).Revision()
 
-	assert.NoError(t, loader.Write(config.Key("other"), []byte("unrelated")))
-	assert.NoError(t, loader.Write(first, []byte("second")))
+	_, err = loader.Write(config.Key("other"), []byte("unrelated"))
+	assert.NoError(t, err)
+
+	_, err = loader.Write(first, []byte("second"))
+	assert.NoError(t, err)
 	second, _, err := loader.Read(config.Atomic(config.Key("item")))
 	assert.NoError(t, err)
 	expected := firstRevision.Next()
@@ -157,7 +182,9 @@ func TestLoaderStreamIO(t *testing.T) {
 
 func TestLoaderStreamAbortPreservesExistingValue(t *testing.T) {
 	loader := openTest(t)
-	assert.NoError(t, loader.Write(config.Key("stream"), []byte("original")))
+
+	_, err := loader.Write(config.Key("stream"), []byte("original"))
+	assert.NoError(t, err)
 
 	writer, err := loader.Writer(config.Key("stream"))
 	assert.NoError(t, err)

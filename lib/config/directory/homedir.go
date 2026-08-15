@@ -61,7 +61,7 @@ func OpenHomeDir(app string, namespaces ...string) (*DirectoryStore, error) {
 		return nil, err
 	}
 
-	return &DirectoryStore{path: dir, keyCodec: config.DefaultKeyCodec(), atomic: true}, nil
+	return &DirectoryStore{path: dir, keyCodec: config.DefaultKeyCodec(), atomic: atomicPlatformSupported}, nil
 }
 
 // Refresh values cached by OpenHomeDir.
@@ -79,7 +79,7 @@ func Refresh() {
 // files in the specified directory.
 func OpenDir(base string, sub ...string) (*DirectoryStore, error) {
 	path := filepath.Join(append([]string{base}, sub...)...)
-	return &DirectoryStore{path: path, keyCodec: config.DefaultKeyCodec(), atomic: true}, nil
+	return &DirectoryStore{path: path, keyCodec: config.DefaultKeyCodec(), atomic: atomicPlatformSupported}, nil
 }
 
 type atomicDescriptor struct {
@@ -151,7 +151,7 @@ func (hd *DirectoryStore) List(mods ...config.ListModifier) ([]string, error) {
 func (hd *DirectoryStore) Delete(desc config.Descriptor) error {
 	observed, hasObservation := desc.(*atomicDescriptor)
 	atomic := config.IsAtomic(desc)
-	if atomic && (!hd.atomic || !atomicPlatformSupported) {
+	if atomic && !hd.atomic {
 		return config.ErrAtomicUnsupported
 	}
 	name, err := hd.keyCodec.Encode(desc.Key())
@@ -168,7 +168,7 @@ func (hd *DirectoryStore) Delete(desc config.Descriptor) error {
 	if atomic {
 		return config.ErrInvalidAtomicDescriptor
 	}
-	if !hd.atomic || !atomicPlatformSupported {
+	if !hd.atomic {
 		return root.Remove(name)
 	}
 	return deleteLocked(root, name, nil)
@@ -176,7 +176,7 @@ func (hd *DirectoryStore) Delete(desc config.Descriptor) error {
 
 func (hd *DirectoryStore) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
 	atomic := config.IsAtomic(desc)
-	if atomic && (!hd.atomic || !atomicPlatformSupported) {
+	if atomic && !hd.atomic {
 		return nil, nil, config.ErrAtomicUnsupported
 	}
 	name, err := hd.keyCodec.Encode(desc.Key())
@@ -214,19 +214,19 @@ func (hd *DirectoryStore) Read(desc config.Descriptor) (config.Descriptor, []byt
 	}, data, nil
 }
 
-func (hd *DirectoryStore) Write(desc config.Descriptor, data []byte) (resultErr error) {
+func (hd *DirectoryStore) Write(desc config.Descriptor, data []byte) (result config.Descriptor, resultErr error) {
 	expected, hasObservation := desc.(*atomicDescriptor)
-	atomic := config.IsAtomic(desc)
-	if atomic && (!hd.atomic || !atomicPlatformSupported) {
-		return config.ErrAtomicUnsupported
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	if atomic && !hd.atomic {
+		return nil, config.ErrAtomicUnsupported
 	}
 	name, err := hd.keyCodec.Encode(desc.Key())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	root, err := hd.currentRoot(true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	atomicCreate := atomic && !hasObservation
@@ -234,31 +234,50 @@ func (hd *DirectoryStore) Write(desc config.Descriptor, data []byte) (resultErr 
 	// Stage the complete contents before publishing them with link or rename.
 	tmpName, tmp, err := createTempFile(hd.path, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() {
 		removeErr := root.Remove(tmpName)
-		if resultErr == nil && !errors.Is(removeErr, fs.ErrNotExist) {
+		if resultErr == nil && removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			result = nil
 			resultErr = removeErr
 		}
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return err
+		return nil, err
+	}
+	writtenInfo, err := tmp.Stat()
+	if err != nil {
+		_ = tmp.Close()
+		return nil, err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
 
 	switch {
 	case atomicCreate:
 		err = createExclusive(root, tmpName, name)
-	case hd.atomic && atomicPlatformSupported:
+	case hd.atomic:
 		err = publishLocked(root, tmpName, name, expected)
 	default:
 		err = root.Rename(tmpName, name)
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	if hd.atomic {
+		base := desc
+		if atomic {
+			base = atomicDesc.Unwrap()
+		}
+		return &atomicDescriptor{
+			AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: base},
+			info:                 writtenInfo,
+		}, nil
+	}
+	return desc, nil
 }
 
 func (hd *DirectoryStore) Close() error {
@@ -310,7 +329,7 @@ func (w *atomicFileWriter) Commit() error {
 		return err
 	}
 	var err error
-	if w.store.atomic && atomicPlatformSupported {
+	if w.store.atomic {
 		err = publishLocked(w.root, w.tmpName, w.finalName, nil)
 	} else {
 		err = w.root.Rename(w.tmpName, w.finalName)
@@ -435,7 +454,7 @@ func mutateLocked(root *os.Root, name string, expected *atomicDescriptor, mutate
 
 func conflict(expected *atomicDescriptor, current fs.FileInfo) error {
 	return &config.ConflictError{Current: &atomicDescriptor{
-		AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: expected.Unwrap()},
+		AtomicDescriptorBase: config.AtomicDescriptorBase{Descriptor: config.Key(expected.Key())},
 		info:                 current,
 	}}
 }

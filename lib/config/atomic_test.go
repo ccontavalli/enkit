@@ -33,6 +33,10 @@ type testLayeredAtomicObservation struct {
 
 func (d *testLayeredAtomicObservation) Key() string { return d.key }
 
+type testLogicalDescriptor struct{ key string }
+
+func (d *testLogicalDescriptor) Key() string { return d.key }
+
 func atomicStoreFactories() []storeFactory {
 	return atomicStoreFactoriesWithSupport(true)
 }
@@ -102,14 +106,22 @@ func atomicStoreFactoriesWithSupport(enabled bool) []storeFactory {
 }
 
 func TestAtomicStoreConformance(t *testing.T) {
+
 	for _, factory := range atomicStoreFactories() {
 		factory := factory
+
 		t.Run(factory.name, func(t *testing.T) {
 			store, cleanup := factory.open(t)
 			defer cleanup()
 			defer store.Close()
 
-			assert.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+			written, err := store.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+			assert.NoError(t, err)
+			assert.Equal(t, "item", written.Key())
+			assert.True(t, config.IsAtomic(written))
+			written, err = store.Marshal(written, atomicConfig{Value: "updated from write descriptor"})
+			assert.NoError(t, err)
+			assert.True(t, config.IsAtomic(written))
 			var firstValue, secondValue atomicConfig
 			first, err := store.Unmarshal(config.Atomic(config.Key("item")), &firstValue)
 			assert.NoError(t, err)
@@ -118,25 +130,41 @@ func TestAtomicStoreConformance(t *testing.T) {
 			_, firstAtomic := first.(config.AtomicDescriptor)
 			assert.True(t, firstAtomic)
 
-			assert.NoError(t, store.Marshal(first, atomicConfig{Value: "first"}))
-			assert.ErrorIs(t, store.Marshal(second, atomicConfig{Value: "stale"}), config.ErrConflict)
+			next, err := store.Marshal(first, atomicConfig{Value: "first"})
+			assert.NoError(t, err)
+			assert.True(t, config.IsAtomic(next))
+			assert.Equal(t, "item", next.Key())
+			failed, err := store.Marshal(second, atomicConfig{Value: "stale"})
+			assert.ErrorIs(t, err, config.ErrConflict)
+			assert.Nil(t, failed)
 
 			var currentValue atomicConfig
 			current, err := store.Unmarshal(config.Atomic(config.Key("item")), &currentValue)
 			assert.NoError(t, err)
 			assert.Equal(t, "first", currentValue.Value)
-			assert.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "ordinary"}))
-			assert.ErrorIs(t, store.Marshal(current, atomicConfig{Value: "stale"}), config.ErrConflict)
+			_, err = store.Marshal(config.Key("item"), atomicConfig{Value: "ordinary"})
+			assert.NoError(t, err)
+			failed, err = store.Marshal(current, atomicConfig{Value: "stale"})
+			assert.ErrorIs(t, err, config.ErrConflict)
+			assert.Nil(t, failed)
 
 			beforeDelete, err := store.Unmarshal(config.Atomic(config.Key("item")), &currentValue)
 			assert.NoError(t, err)
 			assert.NoError(t, store.Delete(beforeDelete))
 			assert.ErrorIs(t, store.Delete(beforeDelete), config.ErrConflict)
-			assert.ErrorIs(t, store.Marshal(beforeDelete, atomicConfig{Value: "stale"}), config.ErrConflict)
+			failed, err = store.Marshal(beforeDelete, atomicConfig{Value: "stale"})
+			assert.ErrorIs(t, err, config.ErrConflict)
+			assert.Nil(t, failed)
 
-			assert.NoError(t, store.Marshal(config.Atomic(config.Key("item")), atomicConfig{Value: "recreated"}))
-			assert.ErrorIs(t, store.Marshal(config.Atomic(config.Key("item")), atomicConfig{Value: "duplicate"}), config.ErrConflict)
-			assert.ErrorIs(t, store.Marshal(beforeDelete, atomicConfig{Value: "aba"}), config.ErrConflict)
+			recreated, err := store.Marshal(config.Atomic(config.Key("item")), atomicConfig{Value: "recreated"})
+			assert.NoError(t, err)
+			assert.True(t, config.IsAtomic(recreated))
+			failed, err = store.Marshal(config.Atomic(config.Key("item")), atomicConfig{Value: "duplicate"})
+			assert.ErrorIs(t, err, config.ErrConflict)
+			assert.Nil(t, failed)
+			failed, err = store.Marshal(beforeDelete, atomicConfig{Value: "aba"})
+			assert.ErrorIs(t, err, config.ErrConflict)
+			assert.Nil(t, failed)
 			assert.ErrorIs(t, store.Delete(config.Atomic(config.Key("item"))), config.ErrInvalidAtomicDescriptor)
 		})
 	}
@@ -157,21 +185,26 @@ func TestConflictError(t *testing.T) {
 }
 
 func TestConflictCurrentDescriptorConformance(t *testing.T) {
+
 	for _, factory := range atomicStoreFactories() {
 		factory := factory
+
 		t.Run(factory.name, func(t *testing.T) {
 			store, cleanup := factory.open(t)
 			defer cleanup()
 			defer store.Close()
 
-			require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+			_, err := store.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+			require.NoError(t, err)
 			var value atomicConfig
 			stale, err := store.Unmarshal(config.Atomic(config.Key("item")), &value)
 			require.NoError(t, err)
-			require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "newer"}))
+			_, err = store.Marshal(config.Key("item"), atomicConfig{Value: "newer"})
+			require.NoError(t, err)
 
-			err = store.Marshal(stale, atomicConfig{Value: "stale"})
+			failed, err := store.Marshal(stale, atomicConfig{Value: "stale"})
 			require.ErrorIs(t, err, config.ErrConflict)
+			assert.Nil(t, failed)
 			var conflict *config.ConflictError
 			require.ErrorAs(t, err, &conflict)
 			if factory.name == "sqlite" {
@@ -181,7 +214,8 @@ func TestConflictCurrentDescriptorConformance(t *testing.T) {
 			require.NotNil(t, conflict.Current)
 			assert.Equal(t, "item", conflict.Current.Key())
 			assert.True(t, config.IsAtomic(conflict.Current))
-			require.NoError(t, store.Marshal(conflict.Current, atomicConfig{Value: "retried"}))
+			_, err = store.Marshal(conflict.Current, atomicConfig{Value: "retried"})
+			require.NoError(t, err)
 
 			var retried atomicConfig
 			_, err = store.Unmarshal(config.Key("item"), &retried)
@@ -216,15 +250,19 @@ func TestScalarStoreErrorsReturnNilDescriptor(t *testing.T) {
 }
 
 func TestListUnmarshalDescriptorConformance(t *testing.T) {
+
 	for _, enabled := range []bool{true, false} {
+
 		for _, factory := range atomicStoreFactoriesWithSupport(enabled) {
 			name := fmt.Sprintf("%s/atomic=%t", factory.name, enabled)
+
 			t.Run(name, func(t *testing.T) {
 				store, cleanup := factory.open(t)
 				defer cleanup()
 				defer store.Close()
 
-				require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+				_, err := store.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+				require.NoError(t, err)
 				var listed config.Descriptor
 				var target atomicConfig
 				result, err := store.List(config.Unmarshal(&target, func(desc config.Descriptor, value *atomicConfig) error {
@@ -238,10 +276,12 @@ func TestListUnmarshalDescriptorConformance(t *testing.T) {
 				_, atomic := listed.(config.AtomicDescriptor)
 				assert.Equal(t, enabled, atomic)
 
-				require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "changed"}))
-				err = store.Marshal(listed, atomicConfig{Value: "listed"})
+				_, err = store.Marshal(config.Key("item"), atomicConfig{Value: "changed"})
+				require.NoError(t, err)
+				failed, err := store.Marshal(listed, atomicConfig{Value: "listed"})
 				if enabled {
 					assert.ErrorIs(t, err, config.ErrConflict)
+					assert.Nil(t, failed)
 				} else {
 					assert.NoError(t, err)
 				}
@@ -251,18 +291,22 @@ func TestListUnmarshalDescriptorConformance(t *testing.T) {
 }
 
 func TestListDataDescriptorConformance(t *testing.T) {
+
 	for _, enabled := range []bool{true, false} {
+
 		for _, factory := range atomicStoreFactoriesWithSupport(enabled) {
 			if factory.name == "memory-store" {
 				continue
 			}
 			name := fmt.Sprintf("%s/atomic=%t", factory.name, enabled)
+
 			t.Run(name, func(t *testing.T) {
 				store, cleanup := factory.open(t)
 				defer cleanup()
 				defer store.Close()
 
-				require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+				_, err := store.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+				require.NoError(t, err)
 				var listed config.Descriptor
 				result, err := store.List(config.WithData(func(desc config.Descriptor, data []byte) error {
 					listed = desc
@@ -280,13 +324,16 @@ func TestListDataDescriptorConformance(t *testing.T) {
 }
 
 func TestListKeyDescriptorsRemainPlain(t *testing.T) {
+
 	for _, factory := range atomicStoreFactories() {
+
 		t.Run(factory.name, func(t *testing.T) {
 			store, cleanup := factory.open(t)
 			defer cleanup()
 			defer store.Close()
 
-			require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+			_, err := store.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+			require.NoError(t, err)
 			var listed config.Descriptor
 			result, err := store.List(config.WithKey(func(desc config.Descriptor, _ []byte) error {
 				listed = desc
@@ -304,7 +351,9 @@ func TestListKeyDescriptorsRemainPlain(t *testing.T) {
 func TestMultiListDataPreservesAtomicDescriptor(t *testing.T) {
 	store := config.OpenMulti(memoryLoader(t), marshal.Json, marshal.Toml)
 	defer store.Close()
-	require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+
+	_, err := store.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+	require.NoError(t, err)
 
 	var listed config.Descriptor
 	result, err := store.List(config.WithData(func(desc config.Descriptor, data []byte) error {
@@ -318,17 +367,43 @@ func TestMultiListDataPreservesAtomicDescriptor(t *testing.T) {
 	_, atomic := listed.(config.AtomicDescriptor)
 	assert.True(t, atomic)
 
-	require.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "changed"}))
-	assert.ErrorIs(t, store.Marshal(listed, atomicConfig{Value: "stale"}), config.ErrConflict)
+	_, err = store.Marshal(config.Key("item"), atomicConfig{Value: "changed"})
+	require.NoError(t, err)
+
+	failed, err := store.Marshal(listed, atomicConfig{Value: "stale"})
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 }
 
 func TestAtomicDisabled(t *testing.T) {
 	store := memoryStore(t, memory.WithAtomic(false))
-	assert.NoError(t, store.Marshal(config.Key("item"), atomicConfig{Value: "plain"}))
+
+	written, err := store.Marshal(config.Key("item"), atomicConfig{Value: "plain"})
+	assert.NoError(t, err)
+	assert.False(t, config.IsAtomic(written))
 	var value atomicConfig
-	_, err := store.Unmarshal(config.Atomic(config.Key("item")), &value)
+	_, err = store.Unmarshal(config.Atomic(config.Key("item")), &value)
 	assert.ErrorIs(t, err, config.ErrAtomicUnsupported)
-	assert.ErrorIs(t, store.Marshal(config.Atomic(config.Key("new")), atomicConfig{}), config.ErrAtomicUnsupported)
+
+	failed, err := store.Marshal(config.Atomic(config.Key("new")), atomicConfig{})
+	assert.ErrorIs(t, err, config.ErrAtomicUnsupported)
+	assert.Nil(t, failed)
+}
+
+func TestNonAtomicWriteReturnsInputDescriptor(t *testing.T) {
+	for _, factory := range atomicStoreFactoriesWithSupport(false) {
+		factory := factory
+		t.Run(factory.name, func(t *testing.T) {
+			store, cleanup := factory.open(t)
+			defer cleanup()
+			defer store.Close()
+
+			desc := &testLogicalDescriptor{key: "item"}
+			written, err := store.Marshal(desc, atomicConfig{Value: "value"})
+			require.NoError(t, err)
+			assert.Same(t, desc, written)
+		})
+	}
 }
 
 func TestAtomicIsIdempotent(t *testing.T) {
@@ -373,13 +448,23 @@ func TestForwardAtomic(t *testing.T) {
 func TestMultiFormatAtomicDescriptorPreservesExactFormat(t *testing.T) {
 	loader := memoryLoader(t)
 	store := config.OpenMulti(loader, marshal.Json, marshal.Toml)
-	assert.NoError(t, store.Marshal(config.FormatKey("item", marshal.Toml), atomicConfig{Value: "toml"}))
+
+	written, err := store.Marshal(config.FormatKey("item", marshal.Toml), atomicConfig{Value: "toml"})
+	assert.NoError(t, err)
+	assert.Equal(t, "item", written.Key())
+	assert.True(t, config.IsAtomic(written))
+	written, err = store.Marshal(written, atomicConfig{Value: "toml again"})
+	assert.NoError(t, err)
 
 	var value atomicConfig
 	desc, err := store.Unmarshal(config.Atomic(config.Key("item")), &value)
 	assert.NoError(t, err)
-	assert.Equal(t, "toml", value.Value)
-	assert.NoError(t, store.Marshal(desc, atomicConfig{Value: "updated"}))
+	assert.Equal(t, "toml again", value.Value)
+
+	next, err := store.Marshal(desc, atomicConfig{Value: "updated"})
+	assert.NoError(t, err)
+	assert.True(t, config.IsAtomic(next))
+	assert.Equal(t, "item", next.Key())
 
 	_, data, err := loader.Read(config.Key("item.toml"))
 	assert.NoError(t, err)
@@ -391,15 +476,19 @@ func TestMultiFormatAtomicDescriptorPreservesExactFormat(t *testing.T) {
 func TestMultiFormatAtomicCreateChecksEveryFormat(t *testing.T) {
 	loader := memoryLoader(t)
 	store := config.OpenMulti(loader, marshal.Json, marshal.Toml)
-	require.NoError(t, store.Marshal(config.FormatKey("item", marshal.Toml), atomicConfig{Value: "toml"}))
 
-	err := store.Marshal(config.Atomic(config.Key("item")), atomicConfig{Value: "json"})
+	_, err := store.Marshal(config.FormatKey("item", marshal.Toml), atomicConfig{Value: "toml"})
+	require.NoError(t, err)
+	failed, err := store.Marshal(config.Atomic(config.Key("item")), atomicConfig{Value: "json"})
 	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 	var conflict *config.ConflictError
 	require.ErrorAs(t, err, &conflict)
 	require.NotNil(t, conflict.Current)
 	assert.Equal(t, "item", conflict.Current.Key())
-	require.NoError(t, store.Marshal(conflict.Current, atomicConfig{Value: "updated"}))
+
+	_, err = store.Marshal(conflict.Current, atomicConfig{Value: "updated"})
+	require.NoError(t, err)
 	_, _, err = loader.Read(config.Key("item.json"))
 	assert.ErrorIs(t, err, os.ErrNotExist)
 	_, data, err := loader.Read(config.Key("item.toml"))
@@ -422,12 +511,19 @@ func TestDirectoryAtomicDescriptorConflictsAcrossWorkspaceInstances(t *testing.T
 	second := config.OpenSimple(secondLoader, marshal.Json)
 	defer first.Close()
 	defer second.Close()
-	assert.NoError(t, first.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+
+	_, err = first.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+	assert.NoError(t, err)
 	var value atomicConfig
 	observed, err := first.Unmarshal(config.Atomic(config.Key("item")), &value)
 	assert.NoError(t, err)
-	assert.NoError(t, second.Marshal(config.Key("item"), atomicConfig{Value: "other"}))
-	assert.ErrorIs(t, first.Marshal(observed, atomicConfig{Value: "stale"}), config.ErrConflict)
+
+	_, err = second.Marshal(config.Key("item"), atomicConfig{Value: "other"})
+	assert.NoError(t, err)
+
+	failed, err := first.Marshal(observed, atomicConfig{Value: "stale"})
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 }
 
 func TestSQLiteAtomicDescriptorConflictsAcrossConnections(t *testing.T) {
@@ -446,10 +542,17 @@ func TestSQLiteAtomicDescriptorConflictsAcrossConnections(t *testing.T) {
 	second := config.OpenSimple(secondLoader, marshal.Json)
 	defer first.Close()
 	defer second.Close()
-	assert.NoError(t, first.Marshal(config.Key("item"), atomicConfig{Value: "initial"}))
+
+	_, err = first.Marshal(config.Key("item"), atomicConfig{Value: "initial"})
+	assert.NoError(t, err)
 	var value atomicConfig
 	observed, err := first.Unmarshal(config.Atomic(config.Key("item")), &value)
 	assert.NoError(t, err)
-	assert.NoError(t, second.Marshal(config.Key("item"), atomicConfig{Value: "other"}))
-	assert.ErrorIs(t, first.Marshal(observed, atomicConfig{Value: "stale"}), config.ErrConflict)
+
+	_, err = second.Marshal(config.Key("item"), atomicConfig{Value: "other"})
+	assert.NoError(t, err)
+
+	failed, err := first.Marshal(observed, atomicConfig{Value: "stale"})
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 }
