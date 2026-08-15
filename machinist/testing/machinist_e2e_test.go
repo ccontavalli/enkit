@@ -2,6 +2,13 @@ package e2e_test
 
 import (
 	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
 	"github.com/ccontavalli/enkit/lib/knetwork"
 	"github.com/ccontavalli/enkit/lib/knetwork/kdns"
 	"github.com/ccontavalli/enkit/lib/srand"
@@ -12,13 +19,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/test/bufconn"
-	"math/rand"
-	"net"
-	"os"
-	"path/filepath"
-	"strconv"
-	"testing"
-	"time"
 )
 
 // TODO (adam): make the machinist factory less ugly
@@ -31,8 +31,7 @@ func TestJoinServerAndPoll(t *testing.T) {
 
 	lis := bufconn.Listen(2048 * 2048)
 
-	rng := rand.New(srand.Source)
-	stateFileName := filepath.Join(os.TempDir(), strconv.Itoa(rng.Int())+".json")
+	stateFileName := filepath.Join(os.TempDir(), strconv.FormatUint(srand.Default.Uint64(), 10)+".json")
 	s, mController, err := createNewControlPlane(t, []mserver.ControllerModifier{
 		mserver.WithStateWriteDuration("50ms"),
 		mserver.WithAllRecordsRefreshRate("50ms"),

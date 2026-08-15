@@ -19,6 +19,7 @@ go_library(
         "//lib/config/sqlite",
         "//lib/config/webdav",
         "//lib/kflags",
+        "//lib/srand",
     ],
 )
 

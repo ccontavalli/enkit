@@ -4,7 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"math/rand"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/crypto/nacl/sign"
@@ -42,7 +43,7 @@ func (pk *SigningKey) ToBytes() *[64]byte {
 //
 // Data will fail to decode if the signature is invalid.
 type SigningEncoder struct {
-	rng       *rand.Rand
+	rng       srand.Rand
 	signing   *SigningKey
 	verifying *VerifyingKey
 }
@@ -63,7 +64,7 @@ func UseVerifyingKey(verify *VerifyingKey) SigningSetter {
 	}
 }
 
-func GenerateSigningKey(rng *rand.Rand) (*VerifyingKey, *SigningKey, error) {
+func GenerateSigningKey(rng srand.Rand) (*VerifyingKey, *SigningKey, error) {
 	pub, priv, err := sign.GenerateKey(rng)
 	if err != nil {
 		return nil, nil, err
@@ -71,7 +72,7 @@ func GenerateSigningKey(rng *rand.Rand) (*VerifyingKey, *SigningKey, error) {
 	return (*VerifyingKey)(pub), (*SigningKey)(priv), nil
 }
 
-func NewSigningEncoder(rng *rand.Rand, setters ...SigningSetter) (*SigningEncoder, error) {
+func NewSigningEncoder(rng srand.Rand, setters ...SigningSetter) (*SigningEncoder, error) {
 	be := &SigningEncoder{rng: rng}
 	for _, setter := range setters {
 		if err := setter(be); err != nil {
@@ -154,7 +155,7 @@ func AsymmetricNonceFromSlice(nonce []byte) (*AsymmetricNonce, error) {
 // AsymmetricEncoder is based on the naccl library, it is pretty much an interface
 // adapter around the OpenAnonymous and SealAnonymous functions.
 type AsymmetricEncoder struct {
-	rng       *rand.Rand
+	rng       srand.Rand
 	priv, pub *AsymmetricKey
 }
 
@@ -184,7 +185,7 @@ func UseKeyPair(pub, priv *AsymmetricKey) AsymmetricSetter {
 }
 
 // GenerateAsymmetricKeys generates a public key and private key.
-func GenerateAsymmetricKeys(rng *rand.Rand) (*AsymmetricKey, *AsymmetricKey, error) {
+func GenerateAsymmetricKeys(rng srand.Rand) (*AsymmetricKey, *AsymmetricKey, error) {
 	pub, priv, err := box.GenerateKey(rng)
 	return (*AsymmetricKey)(pub), (*AsymmetricKey)(priv), err
 }
@@ -200,7 +201,7 @@ func WithGeneratedAsymmetricKey() AsymmetricSetter {
 	}
 }
 
-func NewAsymmetricEncoder(rng *rand.Rand, setters ...AsymmetricSetter) (*AsymmetricEncoder, error) {
+func NewAsymmetricEncoder(rng srand.Rand, setters ...AsymmetricSetter) (*AsymmetricEncoder, error) {
 	be := &AsymmetricEncoder{rng: rng}
 	for _, setter := range setters {
 		if err := setter(be); err != nil {

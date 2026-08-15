@@ -21,6 +21,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/khttp"
 	"github.com/ccontavalli/enkit/lib/khttp/ktls"
 	"github.com/ccontavalli/enkit/lib/multierror"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1060,10 +1061,10 @@ func freeAddr(t *testing.T) string {
 
 func selfSignedCert(t *testing.T) ([]byte, []byte) {
 	t.Helper()
-	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	priv, err := rsa.GenerateKey(srand.Reader, 2048)
 	require.NoError(t, err)
 
-	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	serialNumber, err := rand.Int(srand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	require.NoError(t, err)
 
 	tmpl := &x509.Certificate{
@@ -1079,7 +1080,7 @@ func selfSignedCert(t *testing.T) ([]byte, []byte) {
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 	}
 
-	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	derBytes, err := x509.CreateCertificate(srand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	require.NoError(t, err)
 
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})

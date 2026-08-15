@@ -3,15 +3,16 @@ package kauth
 import (
 	"context"
 	"fmt"
+
 	"github.com/ccontavalli/enkit/auth/common"
 	apb "github.com/ccontavalli/enkit/auth/proto"
 	"github.com/ccontavalli/enkit/lib/kcerts"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/retry"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/pkg/browser"
 	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/crypto/ssh"
-	"math/rand"
 )
 
 func init() {
@@ -30,7 +31,7 @@ type EnkitCredentials struct {
 
 // PerformLogin will login with the provider auth client, retry and logger. It does not care about the cache.
 // If you wish to save the result, please call SaveCredentials
-func PerformLogin(authClient apb.AuthClient, l logger.Logger, repeater *retry.Options, rng *rand.Rand, username, domain string) (*EnkitCredentials, error) {
+func PerformLogin(authClient apb.AuthClient, l logger.Logger, repeater *retry.Options, rng srand.Rand, username, domain string) (*EnkitCredentials, error) {
 	pubBox, privBox, err := box.GenerateKey(rng)
 	if err != nil {
 		return nil, err

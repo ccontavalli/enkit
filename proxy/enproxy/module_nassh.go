@@ -3,11 +3,11 @@ package enproxy
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"strings"
 
 	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -138,7 +138,7 @@ func resolveNasshRelayHost(defaultRelayHost string, module NasshModule, mapping 
 type nasshDesiredModule struct {
 	id           string
 	key          string
-	rng          *rand.Rand
+	rng          srand.Rand
 	authenticate oauth.Authenticate
 	mods         []nasshp.Modifier
 	whitelist    *utils.ReplaceableWhitelist

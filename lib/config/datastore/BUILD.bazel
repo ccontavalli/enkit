@@ -9,6 +9,7 @@ go_library(
         "//lib/config",
         "//lib/config/revision",
         "//lib/kflags",
+        "//lib/srand",
         "@com_google_cloud_go_datastore//:datastore",
         "@org_golang_google_api//option",
         "@org_golang_google_api//iterator",

@@ -22,8 +22,7 @@
 //	// Parse flags after registering them!!
 //	flag.Parse()
 //
-//	rng := rand.New(srand.Source)
-//	proxy, err := enproxy.New(rng, enproxy.FromFlags(flags))
+//	proxy, err := enproxy.New(srand.Default, enproxy.FromFlags(flags))
 //	if err != nil {
 //	  ...
 //	}
@@ -39,7 +38,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math/rand"
 	"net/http"
 	"os"
 	"strings"
@@ -55,6 +53,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	ocookie "github.com/ccontavalli/enkit/lib/oauth/cookie"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -528,7 +527,7 @@ func StarterFromFlags(flags *khttp.Flags) Starter {
 }
 
 type Options struct {
-	rng *rand.Rand
+	rng srand.Rand
 	log logger.Logger
 
 	metrics       Starter
@@ -824,7 +823,7 @@ func WithLogging(logger logger.Logger) Modifier {
 //
 // The explicit return reports whether the caller selected an explicit --config
 // path instead of the implicit default config target.
-func OpenConfigBinding(rng *rand.Rand, flags *Flags) (config.StoreWorkspace, config.Store, config.Binding, bool, error) {
+func OpenConfigBinding(rng srand.Rand, flags *Flags) (config.StoreWorkspace, config.Store, config.Binding, bool, error) {
 	path := strings.TrimSpace(flags.ConfigPath)
 	storeFlags := flags.ConfigStore
 	if path != "" && storeFlags.Directory.Path == "" {
@@ -975,7 +974,7 @@ func FromFlags(flags *Flags) Modifier {
 }
 
 type Enproxy struct {
-	rng *rand.Rand
+	rng srand.Rand
 
 	log logger.Logger
 
@@ -1022,7 +1021,7 @@ type Enproxy struct {
 //
 // Modifier order is part of the API. Callers are expected to choose a coherent
 // sequence, and later modifiers override earlier ones.
-func New(rng *rand.Rand, mods ...Modifier) (*Enproxy, error) {
+func New(rng srand.Rand, mods ...Modifier) (*Enproxy, error) {
 	op := &Options{
 		rng:           rng,
 		log:           &logger.DefaultLogger{Printer: log.Printf},

@@ -2,7 +2,6 @@ package astore
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
 	"fmt"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	dpb "google.golang.org/genproto/googleapis/datastore/v1"
 
 	"github.com/ccontavalli/enkit/lib/logger"
+	"github.com/ccontavalli/enkit/lib/srand"
 )
 
 // testDatastore is a mock Datastore object that captures queries made.
@@ -448,7 +448,7 @@ func kindArtifact() []*dpb.KindExpression {
 
 func generateTokenKeypair(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
-	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	k, err := rsa.GenerateKey(srand.Reader, 2048)
 	require.NoError(t, err)
 	return k
 }

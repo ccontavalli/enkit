@@ -2,10 +2,8 @@ package kcerts
 
 import (
 	"bytes"
-	"crypto/rand"
 	"fmt"
 	"io/ioutil"
-	mathrand "math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -274,7 +272,7 @@ func (a *SSHAgent) UseStandardPaths() error {
 	if err != nil {
 		return err
 	}
-	tempname := fmt.Sprintf("%s/enkit.tmp%016x", path, mathrand.New(srand.Source).Uint64())
+	tempname := fmt.Sprintf("%s/enkit.tmp%016x", path, srand.Default.Uint64())
 	defer os.Remove(tempname)
 	if err := os.Symlink(a.State.Socket, tempname); err != nil {
 		return fmt.Errorf("UseStandardPaths symlink failed: %w", err)
@@ -524,7 +522,7 @@ func SignPublicKey(p PrivateKey, certType uint32, principals []string, ttl time.
 	if err != nil {
 		return nil, err
 	}
-	if err := cert.SignCert(rand.Reader, s); err != nil {
+	if err := cert.SignCert(srand.Reader, s); err != nil {
 		return nil, err
 	}
 	return cert, nil

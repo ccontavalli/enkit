@@ -1,9 +1,9 @@
 package ked25519ackage
 
 import (
+	"github.com/ccontavalli/enkit/lib/srand"
 	"golang.org/x/crypto/ed25519"
 	"golang.org/x/crypto/ssh"
-	"math/rand"
 )
 
 // Copied from https://github.com/mikesmitty/edkey/blob/master/edkey.go
@@ -37,7 +37,7 @@ func MarshalED25519PrivateKey(key ed25519.PrivateKey) []byte {
 	}{}
 
 	// Set our check ints
-	ci := rand.Uint32()
+	ci := uint32(srand.Default.Uint64())
 	pk1.Check1 = ci
 	pk1.Check2 = ci
 

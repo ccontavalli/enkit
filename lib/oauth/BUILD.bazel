@@ -25,6 +25,7 @@ go_library(
         "//lib/logger",
         "//lib/multierror",
         "//lib/oauth/cookie",
+        "//lib/srand",
         "//lib/token",
         "@org_golang_x_crypto//ssh",
         "@org_golang_x_oauth2//:oauth2",

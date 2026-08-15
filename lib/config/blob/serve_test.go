@@ -1078,8 +1078,7 @@ func ExampleServeStore() {
 		return
 	}
 
-	rng := rand.New(srand.Source)
-	codec, err := NewTokenCodec(WithTokenRand(rng))
+	codec, err := NewTokenCodec(WithTokenRand(srand.Default))
 	if err != nil {
 		return
 	}
@@ -1121,9 +1120,8 @@ func ExampleServeStore_deterministicEncryption() {
 	flags.Deterministic = true
 	// flags.Register(flagSet, "blob-") // In production, register and parse flags.
 
-	rng := rand.New(srand.Source)
 	codec, err := NewTokenCodec(
-		WithTokenRand(rng),
+		WithTokenRand(srand.Default),
 		WithTokenFlags(flags),
 	)
 	if err != nil {

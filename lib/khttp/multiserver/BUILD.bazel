@@ -20,6 +20,7 @@ go_test(
         "//lib/khttp",
         "//lib/khttp/ktls",
         "//lib/multierror",
+        "//lib/srand",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

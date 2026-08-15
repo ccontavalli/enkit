@@ -1,14 +1,14 @@
 package memory
 
 import (
-	"math/rand"
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config/revision"
 )
 
 type options struct {
 	atomic    bool
-	rng       *rand.Rand
+	rng       srand.Rand
 	revisions *revision.Generator
 }
 
@@ -24,7 +24,7 @@ func WithAtomic(enabled bool) Modifier {
 }
 
 // WithRng sets the RNG used to initialize per-record revisions.
-func WithRng(rng *rand.Rand) Modifier {
+func WithRng(rng srand.Rand) Modifier {
 	return func(options *options) {
 		options.rng = rng
 	}

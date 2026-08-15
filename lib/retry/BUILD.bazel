@@ -9,6 +9,7 @@ go_library(
         "//lib/kflags",
         "//lib/logger",
         "//lib/multierror",
+        "//lib/srand",
     ],
 )
 

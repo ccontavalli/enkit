@@ -2,7 +2,8 @@ package cryptstore
 
 import (
 	"fmt"
-	"math/rand"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/kflags"
@@ -51,7 +52,7 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 // FromFlags returns a Modifier that applies the provided flags.
 //
 // rng is required unless deterministic value encryption is requested.
-func FromFlags(flags *Flags, rng *rand.Rand) Modifier {
+func FromFlags(flags *Flags, rng srand.Rand) Modifier {
 	return func(o *options) error {
 		if flags == nil {
 			return nil
@@ -97,6 +98,6 @@ func FromFlags(flags *Flags, rng *rand.Rand) Modifier {
 }
 
 // WithFlags is an alias for FromFlags.
-func WithFlags(flags *Flags, rng *rand.Rand) Modifier {
+func WithFlags(flags *Flags, rng srand.Rand) Modifier {
 	return FromFlags(flags, rng)
 }

@@ -8,12 +8,12 @@ import (
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/ccontavalli/enkit/proxy/utils"
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
 	"io"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
@@ -116,7 +116,7 @@ func (np *NasshProxy) RelayHost() string {
 type options struct {
 	bufferSize       int
 	symmetricSetters []token.SymmetricSetter
-	rng              *rand.Rand
+	rng              srand.Rand
 }
 
 type ExpirationPolicy struct {
@@ -360,7 +360,7 @@ func FromFlags(fl *Flags) Modifier {
 	}
 }
 
-func RelayHostFromModifiers(rng *rand.Rand, mods ...Modifier) (string, error) {
+func RelayHostFromModifiers(rng srand.Rand, mods ...Modifier) (string, error) {
 	o := &options{rng: rng, bufferSize: 8192}
 	np := &NasshProxy{}
 	if err := Modifiers(mods).Apply(np, o); err != nil {
@@ -406,13 +406,12 @@ func WithResolver(r Resolver) Modifier {
 
 // New creates a new instance of a nasshp tunnel protocol.
 //
-// rng MUST be a secure random number generator, use github.com/enfabrica/lib/srand
-// in case of doubt to create one.
+// rng MUST be a secure random number generator; use srand.Default in production.
 // authenticator is optional, can be left to nil to disable authentication.
 //
 // mods MUST either contain FromFlags, to initialize all the nassh parameters from
 // command line flags, or it MUST provide a symmetric key with nasshp.WithSymmetricOptions.
-func New(rng *rand.Rand, authenticator oauth.Authenticate, mods ...Modifier) (*NasshProxy, error) {
+func New(rng srand.Rand, authenticator oauth.Authenticate, mods ...Modifier) (*NasshProxy, error) {
 	o := &options{rng: rng, bufferSize: 8192}
 	np := &NasshProxy{
 		timeouts:      DefaultTimeouts(),

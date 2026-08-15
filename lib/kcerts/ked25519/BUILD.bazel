@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/ccontavalli/enkit/lib/kcerts/ked25519",
     visibility = ["//visibility:public"],
     deps = [
+        "//lib/srand",
         "@org_golang_x_crypto//ed25519",
         "@org_golang_x_crypto//ssh",
     ],

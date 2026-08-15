@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -73,9 +72,8 @@ func (r *fakeSRVResolver) Resolve(host, port string) (string, string, error) {
 var wisdom = "Nowadays, anyone who wishes to combat lies and ignorance and to write the truth must overcome at least five difficulties. He must have the courage to write the truth when truth is everywhere opposed; the keenness to recognize it, although it is everywhere concealed; the skill to manipulate it as a weapon; the judgment to select those in whose hands it will be effective; and the running to spread the truth among such persons."
 
 func TestBasic(t *testing.T) {
-	rng := rand.New(srand.Source)
 	nassh, err := New(
-		rng,
+		srand.Default,
 		nil,
 		WithLogging(&logger.DefaultLogger{Printer: t.Logf}),
 		WithRelayHost("nassh.test"),
@@ -164,10 +162,9 @@ func TestBasic(t *testing.T) {
 }
 
 func TestInjectResolver(t *testing.T) {
-	rng := rand.New(srand.Source)
 	srvResolver := &fakeSRVResolver{}
 	nassh, err := New(
-		rng,
+		srand.Default,
 		nil,
 		WithLogging(&logger.DefaultLogger{Printer: t.Logf}),
 		WithRelayHost("nassh.test"),
@@ -236,9 +233,8 @@ func TestInjectResolver(t *testing.T) {
 }
 
 func TestNewAllowsMissingRelayHost(t *testing.T) {
-	rng := rand.New(srand.Source)
 	nassh, err := New(
-		rng,
+		srand.Default,
 		nil,
 		WithLogging(&logger.DefaultLogger{Printer: t.Logf}),
 		WithSymmetricOptions(token.WithGeneratedSymmetricKey(0)),
@@ -248,9 +244,8 @@ func TestNewAllowsMissingRelayHost(t *testing.T) {
 }
 
 func TestServeCookieRequiresRelayHost(t *testing.T) {
-	rng := rand.New(srand.Source)
 	nassh, err := New(
-		rng,
+		srand.Default,
 		nil,
 		WithLogging(&logger.DefaultLogger{Printer: t.Logf}),
 		WithSymmetricOptions(token.WithGeneratedSymmetricKey(0)),

@@ -2,8 +2,9 @@ package factory
 
 import (
 	"fmt"
-	"math/rand"
 	"strings"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/bbolt"
@@ -17,7 +18,7 @@ import (
 )
 
 // NewStore creates and returns a new config.StoreWorkspace based on the provided modifiers.
-func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
+func NewStore(rng srand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 	opts := &Options{
 		Flags:    DefaultFlags(),
 		Rng:      rng,
@@ -111,7 +112,7 @@ func storeFromLoaderWorkspace(workspace config.LoaderWorkspace, format string, o
 }
 
 // NewLoader creates and returns a new config.LoaderWorkspace based on the provided modifiers.
-func NewLoader(rng *rand.Rand, mods ...Modifier) (config.LoaderWorkspace, error) {
+func NewLoader(rng srand.Rand, mods ...Modifier) (config.LoaderWorkspace, error) {
 	opts := &Options{
 		Flags:    DefaultFlags(),
 		Rng:      rng,

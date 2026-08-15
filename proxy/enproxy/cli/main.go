@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,7 +68,7 @@ func printWarnings(out io.Writer, warnings enproxy.Warnings) {
 	}
 }
 
-func loadableCurrentConfig(rng *rand.Rand, flags *enproxy.Flags, current enproxy.Config) error {
+func loadableCurrentConfig(rng srand.Rand, flags *enproxy.Flags, current enproxy.Config) error {
 	mods, err := enproxy.RuntimeModifiersFromFlags(flags)
 	if err != nil {
 		return err
@@ -82,7 +81,7 @@ func loadableCurrentConfig(rng *rand.Rand, flags *enproxy.Flags, current enproxy
 	return ep.Close()
 }
 
-func NewConfigCheckCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command {
+func NewConfigCheckCommand(rng srand.Rand, flags *enproxy.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "Validate the selected enproxy config",
@@ -121,7 +120,7 @@ func NewConfigCheckCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command 
 	return cmd
 }
 
-func NewConfigPrintCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command {
+func NewConfigPrintCommand(rng srand.Rand, flags *enproxy.Flags) *cobra.Command {
 	format := "yaml"
 	cmd := &cobra.Command{
 		Use:   "print",
@@ -171,7 +170,7 @@ func NewConfigPrintCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command 
 	return cmd
 }
 
-func NewConfigUpdateCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command {
+func NewConfigUpdateCommand(rng srand.Rand, flags *enproxy.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Rewrite a legacy enproxy config into the current format",
@@ -202,7 +201,7 @@ func NewConfigUpdateCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command
 	return cmd
 }
 
-func NewConfigCommand(rng *rand.Rand, flags *enproxy.Flags) *cobra.Command {
+func NewConfigCommand(rng srand.Rand, flags *enproxy.Flags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Query and rewrite enproxy configuration",
@@ -403,7 +402,7 @@ func NewRuntimeCommand() *cobra.Command {
 	return cmd
 }
 
-func NewRoot(rng *rand.Rand) *cobra.Command {
+func NewRoot(rng srand.Rand) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "enproxyctl",
 		Short:         "Command-line tool for inspecting and managing enproxy",
@@ -418,5 +417,5 @@ func NewRoot(rng *rand.Rand) *cobra.Command {
 
 func main() {
 	cobra.EnablePrefixMatching = true
-	kcobra.Run(NewRoot(rand.New(srand.Source)))
+	kcobra.Run(NewRoot(srand.Default))
 }

@@ -39,8 +39,9 @@ package retry
 import (
 	"errors"
 	"fmt"
-	"math/rand"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/logger"
@@ -57,7 +58,7 @@ type TimeSleep func(time.Duration)
 
 // Options are all the options that the Retry functions accept.
 type Options struct {
-	rng *rand.Rand
+	rng srand.Rand
 	// Log retries using this logger.
 	logger logger.Logger
 	// Description to add to log messages.
@@ -137,9 +138,10 @@ func WithDescription(desc string) Modifier {
 	}
 }
 
-// WithRng sets a random number generator to use. If not set, it just uses math.Rand.
-// Convenient for testing, or to set a seeded / secure global generator.
-func WithRng(rng *rand.Rand) Modifier {
+// WithRng sets the random number generator to use. If not set, Delay uses
+// srand.Default. Injected generators shared between goroutines must be safe for
+// concurrent use.
+func WithRng(rng srand.Rand) Modifier {
 	return func(o *Options) {
 		o.rng = rng
 	}
@@ -291,7 +293,7 @@ func (o *Options) DelaySince(start time.Time) time.Duration {
 func (o *Options) Delay() time.Duration {
 	delta := int64(0)
 	if o.Fuzzy > 0 {
-		r := rand.Int63n
+		r := srand.Default.Int63n
 		if o.rng != nil {
 			r = o.rng.Int63n
 		}

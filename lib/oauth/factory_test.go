@@ -57,11 +57,9 @@ Version = 1
 }
 
 func TestSigningExtractorFlags(t *testing.T) {
-	rng := rand.New(srand.Source)
-
 	t.Run("NoKeys", func(t *testing.T) {
 		flags := DefaultSigningExtractorFlags()
-		_, err := NewExtractor(WithRng(rng), WithSigningExtractorFlags(flags))
+		_, err := NewExtractor(WithRng(srand.Default), WithSigningExtractorFlags(flags))
 		assert.NoError(t, err, "NewExtractor should succeed and generate keys if none are provided")
 		assert.Empty(t, flags.SymmetricKey)
 		assert.Empty(t, flags.TokenSigningKey)
@@ -70,34 +68,34 @@ func TestSigningExtractorFlags(t *testing.T) {
 
 	t.Run("AllKeysProvided", func(t *testing.T) {
 		flags := DefaultSigningExtractorFlags()
-		symmetricKey, err := token.GenerateSymmetricKey(rng, 256)
+		symmetricKey, err := token.GenerateSymmetricKey(srand.Default, 256)
 		assert.NoError(t, err)
 		flags.SymmetricKey = symmetricKey
 
-		verify, sign, err := token.GenerateSigningKey(rng)
+		verify, sign, err := token.GenerateSigningKey(srand.Default)
 		assert.NoError(t, err)
 		flags.TokenSigningKey = (*sign.ToBytes())[:]
 		flags.TokenVerifyingKey = (*verify.ToBytes())[:]
 
-		_, err = NewExtractor(WithRng(rng), WithSigningExtractorFlags(flags))
+		_, err = NewExtractor(WithRng(srand.Default), WithSigningExtractorFlags(flags))
 		assert.NoError(t, err, "NewExtractor should succeed if all keys are provided")
 	})
 
 	t.Run("OnlySigningKey", func(t *testing.T) {
 		flags := DefaultSigningExtractorFlags()
-		_, sign, err := token.GenerateSigningKey(rng)
+		_, sign, err := token.GenerateSigningKey(srand.Default)
 		assert.NoError(t, err)
 		flags.TokenSigningKey = (*sign.ToBytes())[:]
-		_, err = NewExtractor(WithRng(rng), WithSigningExtractorFlags(flags))
+		_, err = NewExtractor(WithRng(srand.Default), WithSigningExtractorFlags(flags))
 		assert.Error(t, err, "NewExtractor should fail if only a signing key is provided")
 	})
 
 	t.Run("OnlyVerifyingKey", func(t *testing.T) {
 		flags := DefaultSigningExtractorFlags()
-		verify, _, err := token.GenerateSigningKey(rng)
+		verify, _, err := token.GenerateSigningKey(srand.Default)
 		assert.NoError(t, err)
 		flags.TokenVerifyingKey = (*verify.ToBytes())[:]
-		_, err = NewExtractor(WithRng(rng), WithSigningExtractorFlags(flags))
+		_, err = NewExtractor(WithRng(srand.Default), WithSigningExtractorFlags(flags))
 		assert.NoError(t, err, "NewExtractor should succeed if only a verifying key is provided for a signing extractor")
 	})
 }
@@ -122,8 +120,7 @@ func TestExtractorFlagsRequirePositiveLifetimes(t *testing.T) {
 }
 
 func TestPrepareCredentialsCookiePreservesAuthData(t *testing.T) {
-	rng := rand.New(srand.Source)
-	extractor, err := NewExtractor(WithRng(rng), WithSigningExtractorFlags(DefaultSigningExtractorFlags()))
+	extractor, err := NewExtractor(WithRng(srand.Default), WithSigningExtractorFlags(DefaultSigningExtractorFlags()))
 	assert.NoError(t, err)
 
 	data, cookie, err := extractor.PrepareCredentialsCookie(AuthData{

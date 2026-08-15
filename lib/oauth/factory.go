@@ -3,13 +3,14 @@ package oauth
 import (
 	"encoding/json"
 	"fmt"
-	"golang.org/x/oauth2/github"
-	"golang.org/x/oauth2/google"
 	"io/ioutil"
-	"math/rand"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
+	"golang.org/x/oauth2/github"
+	"golang.org/x/oauth2/google"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/logger"
@@ -345,7 +346,7 @@ func WithRedirectorFlags(fl *RedirectorFlags) Modifier {
 	}
 }
 
-func WithRng(rng *rand.Rand) Modifier {
+func WithRng(rng srand.Rand) Modifier {
 	return func(o *Options) error {
 		o.rng = rng
 		return nil
@@ -493,7 +494,7 @@ func WithOAuthFile(fileContent []byte) Modifier {
 }
 
 type Options struct {
-	rng          *rand.Rand
+	rng          srand.Rand
 	authTime     time.Duration // How long the user has to complete authentication.
 	loginTime    time.Duration // How long the token is valid for after successful authentication.
 	maxLoginTime time.Duration // Tokens issued more than maxLoginTime ago will always be rejected.
@@ -526,7 +527,7 @@ func (o *Options) GetCallbackURL() *url.URL {
 	return u
 }
 
-func DefaultOptions(rng *rand.Rand) Options {
+func DefaultOptions(rng srand.Rand) Options {
 	return Options{
 		rng:          rng,
 		authTime:     time.Minute * 30,
@@ -662,7 +663,7 @@ func NewExtractor(modifiers ...Modifier) (*Extractor, error) {
 	return options.NewExtractor()
 }
 
-func New(rng *rand.Rand, modifiers ...Modifier) (*Authenticator, error) {
+func New(rng srand.Rand, modifiers ...Modifier) (*Authenticator, error) {
 	options := DefaultOptions(rng)
 	if err := Modifiers(modifiers).Apply(&options); err != nil {
 		return nil, err

@@ -2,17 +2,17 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"time"
+
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/kflags/kcobra"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/spf13/cobra"
-	"math/rand"
-	"os"
-	"time"
 )
 
-func Verify(rng *rand.Rand) *cobra.Command {
+func Verify(rng srand.Rand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "verify",
 		Short: "Verifies an authentication cookie for validity",
@@ -60,7 +60,7 @@ func Verify(rng *rand.Rand) *cobra.Command {
 	return cmd
 }
 
-func Generate(rng *rand.Rand) *cobra.Command {
+func Generate(rng srand.Rand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "generate",
 		Short: "Generates a signing and verifying key pair",
@@ -108,14 +108,13 @@ func Generate(rng *rand.Rand) *cobra.Command {
 }
 
 func main() {
-	rng := rand.New(srand.Source)
 	root := &cobra.Command{
 		Use:   "enauth",
 		Short: "Tool to help dealing with oauth tokens",
 	}
 
-	root.AddCommand(Generate(rng))
-	root.AddCommand(Verify(rng))
+	root.AddCommand(Generate(srand.Default))
+	root.AddCommand(Verify(srand.Default))
 	cobra.EnablePrefixMatching = true
 	kcobra.Run(root)
 }

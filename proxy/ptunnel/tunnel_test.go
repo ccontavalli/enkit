@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,8 +86,7 @@ func TestBasic(t *testing.T) {
 	log.Printf("TEST")
 	buffer := [8192]byte{}
 
-	rng := rand.New(srand.Source)
-	nassh, err := nasshp.New(rng, nil, nasshp.WithLogging(&logger.DefaultLogger{Printer: log.Printf}),
+	nassh, err := nasshp.New(srand.Default, nil, nasshp.WithLogging(&logger.DefaultLogger{Printer: log.Printf}),
 		nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0)),
 		nasshp.WithOriginChecker(func(r *http.Request) bool { return true }))
 	assert.Nil(t, err)
@@ -167,8 +165,7 @@ func TestHostLookup(t *testing.T) {
 	}
 	pList, err := utils.NewPatternList(testList)
 	assert.Nil(t, err)
-	rng := rand.New(srand.Source)
-	nassh, err := nasshp.New(rng, nil,
+	nassh, err := nasshp.New(srand.Default, nil,
 		nasshp.WithLogging(&logger.DefaultLogger{Printer: log.Printf}),
 		nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0)),
 		nasshp.WithOriginChecker(func(r *http.Request) bool { return true }),

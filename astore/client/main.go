@@ -8,7 +8,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/kflags/kcobra"
 
 	"github.com/ccontavalli/enkit/lib/srand"
-	"math/rand"
 )
 
 func main() {
@@ -17,8 +16,7 @@ func main() {
 
 	set, populator, runner := kcobra.Runner(root.Command, nil, base.IdentityErrorHandler("astore login"))
 
-	rng := rand.New(srand.Source)
-	root.AddCommand(bcommands.NewLogin(base, rng, populator).Command)
+	root.AddCommand(bcommands.NewLogin(base, srand.Default, populator).Command)
 
 	base.Run(set, populator, runner)
 }

@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//lib/gmap",
         "//lib/multierror",
+        "//lib/srand",
         "//third_party/bazel/src/main/java/com/google/devtools/build/lib/buildeventstream/proto:build_event_stream_go_proto",
         "@com_github_golang_glog//:glog",
         "@com_github_golang_protobuf//ptypes",

@@ -3,15 +3,17 @@ package astore
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/ccontavalli/enkit/lib/srand"
+
+	"encoding/base32"
+
 	"cloud.google.com/go/datastore"
 	"cloud.google.com/go/storage"
-	"encoding/base32"
 	"github.com/ccontavalli/enkit/astore/rpc/astore"
 	"github.com/ccontavalli/enkit/lib/oauth"
 	"github.com/ccontavalli/enkit/lib/retry"
@@ -34,7 +36,7 @@ type datastoreClient interface {
 type Server struct {
 	ctx context.Context
 
-	rng *rand.Rand
+	rng srand.Rand
 
 	gcs *storage.Client
 	bkt *storage.BucketHandle
@@ -52,7 +54,7 @@ type Server struct {
 var idEncoder = base32.NewEncoding("abcdefghijkmnopqrstuvwxyz2345678")
 
 // GenerateSid generates a path where to store the file.
-func GenerateSid(rng *rand.Rand) (string, error) {
+func GenerateSid(rng srand.Rand) (string, error) {
 	sid := make([]byte, 20) // 160 bits.
 	_, err := rng.Read(sid)
 	if err != nil {
@@ -63,7 +65,7 @@ func GenerateSid(rng *rand.Rand) (string, error) {
 }
 
 // GenerateUid generates a unique identifier for the metadata.
-func GenerateUid(rng *rand.Rand) (string, error) {
+func GenerateUid(rng srand.Rand) (string, error) {
 	uid := make([]byte, 20) // 160 bits.
 	_, err := rng.Read(uid)
 	if err != nil {

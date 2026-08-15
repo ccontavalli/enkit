@@ -20,12 +20,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
@@ -92,7 +93,7 @@ type options struct {
 	journalSizeLimit  int
 	walAutoCheckpoint int
 	atomic            bool
-	rng               *rand.Rand
+	rng               srand.Rand
 }
 
 type Modifier func(*options) error
@@ -295,7 +296,7 @@ func WithWALAutoCheckpoint(pages int) Modifier {
 }
 
 // WithRng sets the RNG used to initialize per-record revisions.
-func WithRng(rng *rand.Rand) Modifier {
+func WithRng(rng srand.Rand) Modifier {
 	return func(o *options) error {
 		o.rng = rng
 		return nil

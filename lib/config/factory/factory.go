@@ -12,8 +12,9 @@ package factory
 
 import (
 	"fmt"
-	"math/rand"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/bbolt"
@@ -148,7 +149,7 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 // Options holds the internal configuration for the factory.
 type Options struct {
 	Flags            *Flags
-	Rng              *rand.Rand
+	Rng              srand.Rand
 	KeyCodec         config.KeyCodec
 	Atomic           *bool
 	MultiLockRetry   *time.Duration

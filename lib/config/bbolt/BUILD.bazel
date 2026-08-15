@@ -10,6 +10,7 @@ go_library(
         "//lib/config/directory",
         "//lib/config/revision",
         "//lib/kflags",
+        "//lib/srand",
         "@io_etcd_go_bbolt//:bbolt",
     ],
 )

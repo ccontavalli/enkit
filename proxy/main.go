@@ -2,14 +2,14 @@ package main
 
 import (
 	"fmt"
+	"os"
+
 	"github.com/ccontavalli/enkit/lib/client"
 	"github.com/ccontavalli/enkit/lib/kflags/kcobra"
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/proxy/credentials"
 	"github.com/ccontavalli/enkit/proxy/enproxy"
 	"github.com/spf13/cobra"
-	"math/rand"
-	"os"
 )
 
 func main() {
@@ -25,7 +25,6 @@ func main() {
 
 	set, populator, runner := kcobra.Runner(root, os.Args)
 
-	rng := rand.New(srand.Source)
 	base := client.DefaultBaseFlags(root.Name(), "enproxy")
 
 	flags := enproxy.DefaultFlags()
@@ -37,7 +36,7 @@ func main() {
 			"flags are validated, and a non-zero status returned if invalid")
 
 	root.RunE = func(cmd *cobra.Command, args []string) error {
-		ep, err := enproxy.New(rng, enproxy.WithLogging(base.Log), enproxy.FromFlags(flags))
+		ep, err := enproxy.New(srand.Default, enproxy.WithLogging(base.Log), enproxy.FromFlags(flags))
 		if err != nil {
 			return err
 		}

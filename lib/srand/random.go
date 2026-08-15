@@ -12,9 +12,8 @@
 //
 // Default can be shared by any number of goroutines:
 //
-//	rng := srand.Default
-//	v := rng.Intn(10)
-//	_, err := rng.Read(buffer)
+//	v := srand.Default.Intn(10)
+//	_, err := srand.Default.Read(buffer)
 package srand
 
 import (
@@ -38,7 +37,9 @@ var defaultPool = &sync.Pool{
 //
 // *math/rand.Rand also implements this interface, which makes seeded random
 // generators convenient to inject in deterministic tests. A math/rand.Rand is
-// not itself safe for concurrent use.
+// not itself safe for concurrent use. Callers that share an injected Rand
+// between goroutines are responsible for ensuring that implementation is safe
+// for concurrent use.
 type Rand interface {
 	io.Reader
 	Uint64() uint64

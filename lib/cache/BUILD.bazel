@@ -10,6 +10,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//lib/kflags",
+        "//lib/srand",
         "@com_github_kirsle_configdir//:configdir",
     ],
 )

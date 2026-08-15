@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"math/rand"
 	"net/http"
 	"strconv"
 	"testing"
@@ -146,9 +145,9 @@ func generateManyFiles(size int) []*bespb.File {
 	var toReturn []*bespb.File
 	for i := 0; i < size; i++ {
 		e := &bespb.File{
-			Digest: strconv.Itoa(rand.Int()),
-			Length: int64(rand.Int()),
-			Name:   strconv.Itoa(rand.Int()),
+			Digest: strconv.Itoa(i*3 + 1),
+			Length: int64(i*3 + 2),
+			Name:   strconv.Itoa(i*3 + 3),
 		}
 		toReturn = append(toReturn, e)
 	}

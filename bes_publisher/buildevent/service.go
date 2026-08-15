@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"strings"
 	"sync"
 	"time"
@@ -21,12 +20,9 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/ccontavalli/enkit/lib/gmap"
+	"github.com/ccontavalli/enkit/lib/srand"
 	bes "github.com/ccontavalli/enkit/third_party/bazel/buildeventstream" // Allows prototext to automatically decode embedded messages
 )
-
-func init() {
-	rand.Seed(time.Now().UnixNano())
-}
 
 var (
 	metricLifecycleEventCount = promauto.NewCounterVec(prometheus.CounterOpts{
@@ -90,7 +86,7 @@ var (
 
 // randomMs returns a random duration between `low` and `high` milliseconds.
 func randomMs(low int, high int) time.Duration {
-	return time.Millisecond * time.Duration(rand.Intn(high-low)+low)
+	return time.Millisecond * time.Duration(srand.Default.Intn(high-low)+low)
 }
 
 // oneofType returns a friendly string for a protobuf oneof type to use in

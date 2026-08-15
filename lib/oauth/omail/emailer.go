@@ -3,10 +3,11 @@ package omail
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/kemail"
 	"github.com/ccontavalli/enkit/lib/kflags"
@@ -33,7 +34,7 @@ type EmailTokenPayload struct {
 
 // emailerOptions holds the internal configuration for the email authenticator.
 type emailerOptions struct {
-	rng             *rand.Rand
+	rng             srand.Rand
 	log             logger.Logger
 	Dialer          kemail.Dialer
 	SmtpHost        string
@@ -215,14 +216,14 @@ func WithEmailerDialer(dialer kemail.Dialer) EmailerModifier {
 	}
 }
 
-func defaultEmailerOptions(rng *rand.Rand) *emailerOptions {
+func defaultEmailerOptions(rng srand.Rand) *emailerOptions {
 	return &emailerOptions{
 		rng: rng,
 		log: logger.Go,
 	}
 }
 
-func NewEmailer(rng *rand.Rand, mods ...EmailerModifier) (*Emailer, error) {
+func NewEmailer(rng srand.Rand, mods ...EmailerModifier) (*Emailer, error) {
 	opts := defaultEmailerOptions(rng)
 	if err := EmailerModifiers(mods).Apply(opts); err != nil {
 		return nil, err

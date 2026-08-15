@@ -18,6 +18,7 @@ go_library(
         "//lib/config",
         "//lib/config/blob",
         "//lib/kflags",
+        "//lib/srand",
         "//lib/token",
     ],
 )

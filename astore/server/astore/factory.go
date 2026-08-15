@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"math/rand"
 	"os"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"cloud.google.com/go/datastore"
 	"cloud.google.com/go/storage"
@@ -265,7 +266,7 @@ func (o *Options) ForSigning(method string) *storage.SignedURLOptions {
 	return &signing
 }
 
-func New(rng *rand.Rand, mods ...Modifier) (*Server, error) {
+func New(rng srand.Rand, mods ...Modifier) (*Server, error) {
 	options := DefaultOptions()
 	for _, m := range mods {
 		if err := m(&options); err != nil {

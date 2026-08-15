@@ -5,11 +5,12 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/khttp/kcookie"
 	"github.com/ccontavalli/enkit/lib/logger"
@@ -21,7 +22,7 @@ import (
 type Authenticator struct {
 	Extractor
 
-	rng         *rand.Rand
+	rng         srand.Rand
 	log         logger.Logger
 	authEncoder *token.TypeEncoder
 

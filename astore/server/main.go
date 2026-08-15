@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
@@ -102,8 +101,6 @@ func ListHandler(base, upath string, resp *rpc_astore.ListResponse, err error, w
 }
 
 func Start(ctx context.Context, targetURL, cookieDomain string, astoreFlags *astore.Flags, authFlags *auth.Flags, oauthFlags *providers.Flags, optAuthFlags *providers.Flags, useMulti bool) error {
-	rng := rand.New(srand.Source)
-
 	cookieDomain = strings.TrimSpace(cookieDomain)
 	if cookieDomain != "" && !strings.HasPrefix(cookieDomain, ".") {
 		cookieDomain = "." + cookieDomain
@@ -129,29 +126,29 @@ func Start(ctx context.Context, targetURL, cookieDomain string, astoreFlags *ast
 
 	log := logger.Go
 
-	astoreServer, err := astore.New(rng, astore.WithLogger(log), astore.WithFlags(astoreFlags))
+	astoreServer, err := astore.New(srand.Default, astore.WithLogger(log), astore.WithFlags(astoreFlags))
 	if err != nil {
 		return fmt.Errorf("could not initialize storage - %s Maybe you need to pass --credentials-file or --project-id-file?", err)
 	}
 
-	authServer, err := auth.New(rng, auth.WithLogger(log), auth.WithFlags(authFlags))
+	authServer, err := auth.New(srand.Default, auth.WithLogger(log), auth.WithFlags(authFlags))
 	if err != nil {
 		return fmt.Errorf("could not initialize auth server - %s", err)
 	}
 
-	reqAuth, err := oauth.New(rng, oauth.WithLogging(log), providers.WithFlags(oauthFlags))
+	reqAuth, err := oauth.New(srand.Default, oauth.WithLogging(log), providers.WithFlags(oauthFlags))
 	if err != nil {
 		return fmt.Errorf("could not initialize primary authenticator - %w", err)
 	}
 	var authWeb oauth.IAuthenticator
 	authWeb = reqAuth
 	if useMulti {
-		optAuth, err := oauth.New(rng, oauth.WithLogging(log), providers.WithFlags(optAuthFlags))
+		optAuth, err := oauth.New(srand.Default, oauth.WithLogging(log), providers.WithFlags(optAuthFlags))
 		if err != nil {
 			return fmt.Errorf("could not initialize secondary authenticator - %w", err)
 		}
 
-		authWeb = oauth.NewMultiOAuth(rng, reqAuth, optAuth)
+		authWeb = oauth.NewMultiOAuth(reqAuth, optAuth)
 	}
 	grpcs := grpc.NewServer(
 		grpc.StreamInterceptor(ogrpc.StreamInterceptor(&reqAuth.Extractor, "/auth.Auth/")),

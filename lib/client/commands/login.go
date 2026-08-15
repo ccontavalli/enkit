@@ -4,9 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand"
 	"os"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/spf13/cobra"
@@ -26,7 +27,7 @@ import (
 
 type Login struct {
 	*cobra.Command
-	rng *rand.Rand
+	rng srand.Rand
 
 	base  *client.BaseFlags
 	agent *kcerts.SSHAgentFlags
@@ -48,7 +49,7 @@ type Login struct {
 // - apply the configuration defaults necessary for the domain, using a populator.
 // - retrieve an authentication token from the authentication server.
 // - save it on disk, optionally as a default identity.
-func NewLogin(base *client.BaseFlags, rng *rand.Rand, populator kflags.Populator) *Login {
+func NewLogin(base *client.BaseFlags, rng srand.Rand, populator kflags.Populator) *Login {
 	login := &Login{
 		Command: &cobra.Command{
 			Use:     "login",

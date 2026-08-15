@@ -6,8 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/rand"
-	"sync"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 )
@@ -32,15 +32,14 @@ type Revision struct {
 	value uint64
 }
 
-// Generator creates random initial revisions from an injected RNG.
-// It serializes access because math/rand.Rand is not safe for concurrent use.
+// Generator creates random initial revisions from an injected RNG. Injected
+// generators shared between goroutines must be safe for concurrent use.
 type Generator struct {
-	mu  sync.Mutex
-	rng *rand.Rand
+	rng srand.Rand
 }
 
 // NewGenerator returns a revision generator backed by rng.
-func NewGenerator(rng *rand.Rand) (*Generator, error) {
+func NewGenerator(rng srand.Rand) (*Generator, error) {
 	if rng == nil {
 		return nil, ErrGeneratorRequired
 	}
@@ -49,10 +48,7 @@ func NewGenerator(rng *rand.Rand) (*Generator, error) {
 
 // New returns a random initial revision.
 func (g *Generator) New() Revision {
-	g.mu.Lock()
-	value := g.rng.Uint64()
-	g.mu.Unlock()
-	return Revision{value: value}
+	return Revision{value: g.rng.Uint64()}
 }
 
 // Next returns the following revision, wrapping naturally at uint64 overflow.

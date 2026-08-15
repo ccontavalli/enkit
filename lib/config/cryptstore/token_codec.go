@@ -3,13 +3,14 @@ package cryptstore
 import (
 	"context"
 	"fmt"
-	"math/rand"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/token"
 )
 
 // NewRandomSymmetricValueEncoder builds an AES-GCM value encoder with random nonce per encryption.
-func NewRandomSymmetricValueEncoder(rng *rand.Rand, key []byte) (token.BinaryEncoder, error) {
+func NewRandomSymmetricValueEncoder(rng srand.Rand, key []byte) (token.BinaryEncoder, error) {
 	if rng == nil {
 		return nil, fmt.Errorf("rng is required")
 	}

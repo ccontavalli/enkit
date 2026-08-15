@@ -16,6 +16,7 @@ go_library(
         "//lib/khttp/kcookie",
         "//lib/logger",
         "//lib/oauth",
+        "//lib/srand",
         "//lib/token",
     ],
 )

@@ -2,18 +2,18 @@ package main
 
 import (
 	"fmt"
+	"io/ioutil"
+
 	"github.com/ccontavalli/enkit/lib/kflags/kcobra"
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/spf13/cobra"
-	"io/ioutil"
-	"math/rand"
 )
 
 func RegisterSymmetric(root *cobra.Command) {
 }
 
-func CreateSigning(rng *rand.Rand) *cobra.Command {
+func CreateSigning(rng srand.Rand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "symmetric",
 		Short: "Commands to deal with symmetric tokens",
@@ -74,7 +74,7 @@ func CreateSigning(rng *rand.Rand) *cobra.Command {
 	return cmd
 }
 
-func CreateSymmetric(rng *rand.Rand) *cobra.Command {
+func CreateSymmetric(rng srand.Rand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "signing",
 		Short: "Commands to deal with signing (asymmetric) tokens",
@@ -121,7 +121,7 @@ func CreateSymmetric(rng *rand.Rand) *cobra.Command {
 	return cmd
 }
 
-func CreateAsymmetric(rng *rand.Rand) *cobra.Command {
+func CreateAsymmetric(rng srand.Rand) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "asymmetric",
 		Short: "Commands to deal with encrypting asymmetric tokens",
@@ -168,7 +168,7 @@ func CreateAsymmetric(rng *rand.Rand) *cobra.Command {
 	return cmd
 }
 
-func CreateStream(rng *rand.Rand) *cobra.Command {
+func CreateStream(rng srand.Rand) *cobra.Command {
 	_ = rng
 	cmd := &cobra.Command{
 		Use:   "stream",
@@ -210,17 +210,15 @@ func CreateStream(rng *rand.Rand) *cobra.Command {
 }
 
 func main() {
-	rng := rand.New(srand.Source)
-
 	root := &cobra.Command{
 		Use:   "entoken",
 		Short: "Tool to help dealing with cryptographic enkit tokens",
 	}
 
-	root.AddCommand(CreateSymmetric(rng))
-	root.AddCommand(CreateSigning(rng))
-	root.AddCommand(CreateAsymmetric(rng))
-	root.AddCommand(CreateStream(rng))
+	root.AddCommand(CreateSymmetric(srand.Default))
+	root.AddCommand(CreateSigning(srand.Default))
+	root.AddCommand(CreateAsymmetric(srand.Default))
+	root.AddCommand(CreateStream(srand.Default))
 
 	cobra.EnablePrefixMatching = true
 	kcobra.Run(root)

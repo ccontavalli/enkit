@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"math/rand"
-
 	acommands "github.com/ccontavalli/enkit/astore/client/commands"
 	"github.com/ccontavalli/enkit/enkit/machinecert"
 	ocommands "github.com/ccontavalli/enkit/enkit/outputs"
@@ -28,8 +26,6 @@ type EnkitCommand struct {
 }
 
 func New() (*EnkitCommand, error) {
-	rng := rand.New(srand.Source)
-
 	root := &cobra.Command{
 		Use:           "enkit",
 		Long:          `enkit - a single command for all your corp and build needs`,
@@ -42,7 +38,7 @@ func New() (*EnkitCommand, error) {
 
 	set, populator, runner := kcobra.Runner(root, nil, base.IdentityErrorHandler("enkit login"))
 
-	login := bcommands.NewLogin(base, rng, populator)
+	login := bcommands.NewLogin(base, srand.Default, populator)
 	root.AddCommand(login.Command)
 
 	astore := acommands.New(base)

@@ -3,7 +3,6 @@ package ogrpc
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"testing"
 	"time"
 
@@ -47,13 +46,12 @@ func TestGetCredentialsAnyRejectsMissingCookie(t *testing.T) {
 
 func newTestExtractor(t *testing.T, prefix string) *oauth.Extractor {
 	t.Helper()
-	rng := rand.New(srand.Source)
-	symmetric, err := token.GenerateSymmetricKey(rng, 0)
+	symmetric, err := token.GenerateSymmetricKey(srand.Default, 0)
 	require.NoError(t, err)
-	verify, sign, err := token.GenerateSigningKey(rng)
+	verify, sign, err := token.GenerateSigningKey(srand.Default)
 	require.NoError(t, err)
 	extractor, err := oauth.NewExtractor(
-		oauth.WithRng(rng),
+		oauth.WithRng(srand.Default),
 		oauth.WithCookiePrefix(prefix),
 		oauth.WithLoginTime(time.Hour),
 		oauth.WithMaxLoginTime(24*time.Hour),

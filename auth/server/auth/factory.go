@@ -3,14 +3,15 @@ package auth
 import (
 	"crypto/rsa"
 	"fmt"
-	"github.com/ccontavalli/enkit/lib/kcerts"
-	"github.com/ccontavalli/enkit/lib/logger"
-	"golang.org/x/crypto/ed25519"
-	"golang.org/x/crypto/ssh"
-	"math/rand"
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/kcerts"
+	"github.com/ccontavalli/enkit/lib/logger"
+	"github.com/ccontavalli/enkit/lib/srand"
+	"golang.org/x/crypto/ed25519"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ccontavalli/enkit/auth/common"
 	"github.com/ccontavalli/enkit/lib/kflags"
@@ -152,7 +153,7 @@ func WithLogger(log logger.Logger) Modifier {
 	}
 }
 
-func New(rng *rand.Rand, mods ...Modifier) (*Server, error) {
+func New(rng srand.Rand, mods ...Modifier) (*Server, error) {
 	pub, priv, err := box.GenerateKey(rng)
 	if err != nil {
 		return nil, err
@@ -169,8 +170,8 @@ func New(rng *rand.Rand, mods ...Modifier) (*Server, error) {
 		// Post-2025 clients by default try at most 1800 times, with 1 second between attempts.
 		//      Once rolled out, we can lower this time to a few seconds, and still allow the user
 		//      1800 * 1 seconds = ~30 minutes to complete login
-		limit:      6 * time.Minute,
-		log:        &logger.NilLogger{},
+		limit: 6 * time.Minute,
+		log:   &logger.NilLogger{},
 	}
 
 	for _, m := range mods {

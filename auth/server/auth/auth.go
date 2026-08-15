@@ -6,19 +6,20 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"sync"
+	"time"
+
 	"github.com/ccontavalli/enkit/auth/common"
 	apb "github.com/ccontavalli/enkit/auth/proto"
 	"github.com/ccontavalli/enkit/lib/kcerts"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"io"
-	"math/rand"
-	"sync"
-	"time"
 )
 
 // Implements the Auth service defined in auth/proto/auth.proto file.
@@ -30,7 +31,7 @@ import (
 //
 // See the definition of the protocol in the auth.proto file for more details.
 type Server struct {
-	rng                   *rand.Rand
+	rng                   srand.Rand
 	serverPub, serverPriv *common.Key
 
 	jarlock sync.Mutex
@@ -171,11 +172,16 @@ func (s *Server) FeedToken(key common.Key, cookie oauth.AuthData) {
 }
 
 func (s *Server) Token(ctx context.Context, req *apb.TokenRequest) (resp *apb.TokenResponse, err error) {
-	var authData *oauth.AuthData
+	var authData oauth.AuthData
+	var hasAuthData bool
 	var id string
 
 	defer func() {
-		username, groups := authDataToLogId(authData)
+		var logAuthData *oauth.AuthData
+		if hasAuthData {
+			logAuthData = &authData
+		}
+		username, groups := authDataToLogId(logAuthData)
 
 		cert := ""
 		if resp != nil {
@@ -211,8 +217,9 @@ func (s *Server) Token(ctx context.Context, req *apb.TokenRequest) (resp *apb.To
 
 	case <-jar.channel:
 		jar.lock.Lock()
-		defer jar.lock.Unlock()
-		authData = &jar.cookie
+		authData = jar.cookie
+		hasAuthData = true
+		jar.lock.Unlock()
 
 		var nonce [common.NonceLength]byte
 		if _, err = io.ReadFull(s.rng, nonce[:]); err != nil {

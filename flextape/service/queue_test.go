@@ -21,6 +21,7 @@ func TestQueueEmpty(t *testing.T) {
 }
 
 func TestQueueOrdering(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
 	iq := invocationQueue{}
 	for i := 10; i > 0; i-- {
 		iq.Enqueue(&invocation{ID: fmt.Sprintf("id-%02d", i)})
@@ -45,7 +46,7 @@ func TestQueueOrdering(t *testing.T) {
 	// One more time, with a random seed/random order.
 	// This will cause Swap() to be invoked on some entries but not others.
 	for i := 0; i < 10; i++ {
-		name := rand.Uint64()
+		name := rng.Uint64()
 		iq[i].ID = fmt.Sprintf("id-%d", name)
 	}
 	iq.Sort(func(a, b *invocation) bool {
@@ -80,11 +81,12 @@ func TestQueueOrdering(t *testing.T) {
 
 // Add/Remove items at random in the queue, verify that all invariants are maintained.
 func TestQueueIDs(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
 	iq := invocationQueue{}
 	l := 0
 
 	for i := 0; i < 1000; i++ {
-		switch r := rand.Intn(5); r {
+		switch r := rng.Intn(5); r {
 		case 0:
 			fallthrough
 		case 1:
@@ -104,7 +106,7 @@ func TestQueueIDs(t *testing.T) {
 				continue
 			}
 
-			one := rand.Intn(iq.Len())
+			one := rng.Intn(iq.Len())
 			iq.Forget(iq[one].ID)
 			if l > 0 {
 				l--

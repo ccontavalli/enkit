@@ -3,7 +3,6 @@ package kemail
 import (
 	"bytes"
 	"fmt"
-	"math/rand"
 	"time"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
@@ -123,7 +122,7 @@ type Options struct {
 	log           logger.Logger
 	Now           TimeSource
 	Sleep         Sleeper
-	Rng           *rand.Rand
+	Rng           srand.Rand
 	Progress      ProgressCallback
 	SenderFactory SingleSenderFactory
 
@@ -176,7 +175,7 @@ func WithSleep(sleep Sleeper) Modifier {
 }
 
 // WithRng overrides the random number generator used for shuffling.
-func WithRng(rng *rand.Rand) Modifier {
+func WithRng(rng srand.Rand) Modifier {
 	return func(o *Options) {
 		o.Rng = rng
 	}
@@ -419,7 +418,7 @@ func New(mods ...Modifier) *Options {
 		log:   logger.Go,
 		Now:   time.Now,
 		Sleep: time.Sleep,
-		Rng:   rand.New(srand.Source),
+		Rng:   srand.Default,
 		Flags: *DefaultFlags(),
 	}
 	return Modifiers(mods).Apply(options)

@@ -9,7 +9,6 @@ import (
 	"github.com/ccontavalli/enkit/lib/multierror"
 	"github.com/ccontavalli/enkit/lib/token"
 	"log"
-	"math/rand"
 	"net/http"
 	"reflect"
 )
@@ -163,7 +162,7 @@ func init() {
 // NewMultiOAuth constructs a chained login that runs opts in order and required
 // last. The required authenticator supplies the final credentials and cookie;
 // identities from opts are returned as supplementary AuthData.Identities.
-func NewMultiOAuth(rng *rand.Rand, required *Authenticator, opts ...*Authenticator) *MultiOauth {
+func NewMultiOAuth(required *Authenticator, opts ...*Authenticator) *MultiOauth {
 	var encs []*token.TypeEncoder
 	for _, v := range opts {
 		encs = append(encs, v.authEncoder)

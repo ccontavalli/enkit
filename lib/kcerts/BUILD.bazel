@@ -48,6 +48,7 @@ go_test(
         "//lib/cache",
         "//lib/kflags",
         "//lib/logger/klog",
+        "//lib/srand",
         "@com_github_stretchr_testify//assert",
         "@org_golang_x_crypto//ssh",
     ],

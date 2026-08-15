@@ -3,12 +3,13 @@ package blob
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
@@ -21,39 +22,33 @@ import (
 // Common usage patterns:
 //
 //  1. Default encrypted key + params in query:
-//     rng := rand.New(rand.NewSource(seed))
-//     codec, err := NewTokenCodec(WithTokenRand(rng))
+//     codec, err := NewTokenCodec(WithTokenRand(srand.Default))
 //
 //  2. Encode everything in the path (no query parameters):
-//     rng := rand.New(rand.NewSource(seed))
-//     path, err := NewTokenPathCodec(rng)
+//     path, err := NewTokenPathCodec(srand.Default)
 //     codec, err := NewTokenCodec(WithTokenPathCodec(path))
 //
 //  3. Reuse a specific key (so tokens are stable across restarts):
-//     rng := rand.New(rand.NewSource(seed))
-//     enc, err := BuildTokenEncoder(rng, WithEncoderSetters(token.UseSymmetricKey(keyBytes)))
+//     enc, err := BuildTokenEncoder(srand.Default, WithEncoderSetters(token.UseSymmetricKey(keyBytes)))
 //     codec, err := NewTokenCodec(WithTokenEncoder(enc))
 //
 //  4. Configure from flags (key + optional validity):
 //     flags := DefaultTokenCodecFlags()
 //     flags.Register(flagSet, "blob-")
 //     // After flag parsing:
-//     rng := rand.New(rand.NewSource(seed))
-//     codec, err := NewTokenCodec(WithTokenRand(rng), WithTokenFlags(flags))
+//     codec, err := NewTokenCodec(WithTokenRand(srand.Default), WithTokenFlags(flags))
 //
 //  5. Deterministic encryption (stable output):
-//     rng := rand.New(rand.NewSource(seed))
-//     enc, err := NewSymmetricTokenEncoder(rng, WithEncoderSetters(
+//     enc, err := NewSymmetricTokenEncoder(srand.Default, WithEncoderSetters(
 //     token.WithDeterministicEncryption(),
 //     token.WithGeneratedSymmetricKey(0),
 //     ))
 //     codec, err := NewTokenCodec(WithTokenEncoder(enc))
 //
 //  6. Build key/params codecs directly from modifiers:
-//     rng := rand.New(rand.NewSource(seed))
-//     keyCodec, err := NewTokenKeyCodec(rng, WithEncoderValidity(time.Hour))
-//     paramsOnlyCodec, err := NewTokenParamsOnlyCodec(rng, "token", WithEncoderValidity(time.Hour))
-//     paramsCodec, err := NewTokenParamsCodec(rng, "token", WithEncoderValidity(time.Hour))
+//     keyCodec, err := NewTokenKeyCodec(srand.Default, WithEncoderValidity(time.Hour))
+//     paramsOnlyCodec, err := NewTokenParamsOnlyCodec(srand.Default, "token", WithEncoderValidity(time.Hour))
+//     paramsCodec, err := NewTokenParamsCodec(srand.Default, "token", WithEncoderValidity(time.Hour))
 //
 // URLCodec encodes and decodes URL paths and query parameters.
 //
@@ -110,7 +105,7 @@ func normalizeTokenParamName(paramName string) string {
 	return paramName
 }
 
-func newTokenTypeEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (*token.TypeEncoder, error) {
+func newTokenTypeEncoder(rng srand.Rand, mods ...TokenEncoderOption) (*token.TypeEncoder, error) {
 	opts := tokenEncoderOptions{}
 	TokenEncoderOptions(mods).Apply(&opts)
 	enc := opts.encoder
@@ -135,7 +130,7 @@ func newTokenTypeEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (*token.Typ
 }
 
 // NewTokenParamsOnlyCodec creates a token-based codec using encoder modifiers.
-func NewTokenParamsOnlyCodec(rng *rand.Rand, paramName string, mods ...TokenEncoderOption) (*TokenParamsOnlyCodec, error) {
+func NewTokenParamsOnlyCodec(rng srand.Rand, paramName string, mods ...TokenEncoderOption) (*TokenParamsOnlyCodec, error) {
 	enc, err := newTokenTypeEncoder(rng, mods...)
 	if err != nil {
 		return nil, err
@@ -183,7 +178,7 @@ type TokenParamsCodec struct {
 }
 
 // NewTokenParamsCodec creates a key-binding token codec using encoder modifiers.
-func NewTokenParamsCodec(rng *rand.Rand, paramName string, mods ...TokenEncoderOption) (*TokenParamsCodec, error) {
+func NewTokenParamsCodec(rng srand.Rand, paramName string, mods ...TokenEncoderOption) (*TokenParamsCodec, error) {
 	enc, err := newTokenTypeEncoder(rng, mods...)
 	if err != nil {
 		return nil, err
@@ -229,7 +224,7 @@ type TokenKeyCodec struct {
 }
 
 // NewTokenKeyCodec creates a key codec using encoder modifiers.
-func NewTokenKeyCodec(rng *rand.Rand, mods ...TokenEncoderOption) (*TokenKeyCodec, error) {
+func NewTokenKeyCodec(rng srand.Rand, mods ...TokenEncoderOption) (*TokenKeyCodec, error) {
 	opts := tokenEncoderOptions{}
 	TokenEncoderOptions(mods).Apply(&opts)
 	enc := opts.encoder
@@ -271,7 +266,7 @@ type TokenPathCodec struct {
 }
 
 // NewTokenPathCodec creates a path-only codec using encoder modifiers.
-func NewTokenPathCodec(rng *rand.Rand, mods ...TokenEncoderOption) (*TokenPathCodec, error) {
+func NewTokenPathCodec(rng srand.Rand, mods ...TokenEncoderOption) (*TokenPathCodec, error) {
 	opts := tokenEncoderOptions{}
 	TokenEncoderOptions(mods).Apply(&opts)
 	enc := opts.encoder
@@ -353,7 +348,7 @@ type TokenCodecOption func(*tokenCodecOptions)
 type tokenCodecOptions struct {
 	validity       time.Duration
 	setters        []token.SymmetricSetter
-	rng            *rand.Rand
+	rng            srand.Rand
 	chain          []URLCodec
 	encoderFactory func(*tokenCodecOptions) (token.BinaryEncoder, error)
 }
@@ -387,7 +382,7 @@ func WithTokenValidity(validity time.Duration) TokenCodecOption {
 }
 
 // WithTokenRand sets the RNG used to create token encoders.
-func WithTokenRand(rng *rand.Rand) TokenCodecOption {
+func WithTokenRand(rng srand.Rand) TokenCodecOption {
 	return func(o *tokenCodecOptions) {
 		o.rng = rng
 	}
@@ -553,7 +548,7 @@ func WithEncoder(enc token.BinaryEncoder) TokenEncoderOption {
 }
 
 // NewSymmetricTokenEncoder returns a URL-safe symmetric encoder.
-func NewSymmetricTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token.BinaryEncoder, error) {
+func NewSymmetricTokenEncoder(rng srand.Rand, mods ...TokenEncoderOption) (token.BinaryEncoder, error) {
 	if rng == nil {
 		return nil, fmt.Errorf("token RNG must be provided")
 	}
@@ -566,7 +561,7 @@ func NewSymmetricTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token
 // setters. To select an algorithm with a different key size, order its setter
 // before token.WithGeneratedSymmetricKey(0), or provide a compatible explicit
 // key after selecting the algorithm.
-func BuildTokenEncoder(rng *rand.Rand, mods ...TokenEncoderOption) (token.BinaryEncoder, error) {
+func BuildTokenEncoder(rng srand.Rand, mods ...TokenEncoderOption) (token.BinaryEncoder, error) {
 	opts := tokenEncoderOptions{}
 	TokenEncoderOptions(mods).Apply(&opts)
 	if opts.encoder != nil {

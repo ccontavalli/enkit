@@ -2,7 +2,6 @@ package omail
 
 import (
 	"io"
-	"math/rand"
 	"net/url"
 	"strings"
 	"testing"
@@ -60,8 +59,7 @@ func TestEmailer(t *testing.T) {
 		},
 	}
 
-	rng := rand.New(srand.Source)
-	key, err := token.GenerateSymmetricKey(rng, 256)
+	key, err := token.GenerateSymmetricKey(srand.Default, 256)
 	assert.NoError(t, err)
 
 	flags := &EmailerFlags{
@@ -82,7 +80,7 @@ func TestEmailer(t *testing.T) {
 	callbackURL, err := url.Parse("https://example.com/my/callback")
 	assert.NoError(t, err)
 
-	emailer, err := NewEmailer(rng, FromEmailerFlags(flags), WithCallbackURL(callbackURL), WithEmailerDialer(mockDialer))
+	emailer, err := NewEmailer(srand.Default, FromEmailerFlags(flags), WithCallbackURL(callbackURL), WithEmailerDialer(mockDialer))
 	assert.NoError(t, err)
 
 	// Test CreateEmailToken and ValidateEmailToken
@@ -140,51 +138,50 @@ func TestEmailer(t *testing.T) {
 }
 
 func TestFlagsValidation(t *testing.T) {
-	rng := rand.New(srand.Source)
 	callbackURL, err := url.Parse("/my/callback")
 	assert.NoError(t, err)
 
 	validBody := []byte("{{.URL}}")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "smtp-host")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "from-address")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 0}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 0}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "smtp-port")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 70000}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 70000}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "smtp-port")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: []byte("{{.URL}} {{.Invalid")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: []byte("{{.URL}} {{.Invalid")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unclosed action")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: []byte("{{.URL}} {{.Invalid")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: []byte("{{.URL}} {{.Invalid")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "unclosed action")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: []byte("no url")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: []byte("no url")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "body html template must contain {{.URL}}")
 
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: []byte("no url")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: []byte("no url")}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "body text template must contain {{.URL}}")
 
 	// Test that a key is generated if not provided
-	emailer, err := NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
+	emailer, err := NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}), WithCallbackURL(callbackURL))
 	assert.NoError(t, err)
 	assert.NotNil(t, emailer)
 
 	// Test that callback URL is required
-	_, err = NewEmailer(rng, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}))
+	_, err = NewEmailer(srand.Default, FromEmailerFlags(&EmailerFlags{DialerFlags: kemail.DialerFlags{SmtpHost: "smtp.example.com", SmtpPort: 587}, TemplateFlags: kemail.TemplateFlags{BodyHTMLTemplate: validBody, BodyTextTemplate: validBody}, FromAddress: "test@test.com"}))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "CallbackURL must be configured")
 }

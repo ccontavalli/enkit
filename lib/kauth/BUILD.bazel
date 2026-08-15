@@ -15,6 +15,7 @@ go_library(
         "//lib/kcerts",
         "//lib/logger",
         "//lib/retry",
+        "//lib/srand",
         "@com_github_pkg_browser//:browser",
         "@org_golang_x_crypto//nacl/box",
         "@org_golang_x_crypto//ssh",

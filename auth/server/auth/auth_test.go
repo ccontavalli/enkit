@@ -2,6 +2,12 @@ package auth
 
 import (
 	"context"
+	"io/ioutil"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
 	"github.com/ccontavalli/enkit/auth/common"
 	apb "github.com/ccontavalli/enkit/auth/proto"
 	"github.com/ccontavalli/enkit/lib/cache"
@@ -12,22 +18,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/crypto/nacl/box"
 	"golang.org/x/crypto/ssh"
-	"io/ioutil"
-	"math/rand"
-	"strings"
-	"sync"
-	"testing"
-	"time"
 )
 
 func TestInvalid(t *testing.T) {
-	rng := rand.New(srand.Source)
-	server, err := New(rng)
+	server, err := New(srand.Default)
 	assert.Nil(t, server)
 	assert.NotNil(t, err)
 }
 
-func Authenticate(t *testing.T, rng *rand.Rand, server *Server, pubkey []byte) *apb.TokenResponse {
+func Authenticate(t *testing.T, rng srand.Rand, server *Server, pubkey []byte) *apb.TokenResponse {
 	pub, priv, err := box.GenerateKey(rng)
 	assert.Nil(t, err, err)
 
@@ -76,25 +75,23 @@ func Authenticate(t *testing.T, rng *rand.Rand, server *Server, pubkey []byte) *
 }
 
 func TestBasicAuth(t *testing.T) {
-	rng := rand.New(srand.Source)
-	server, err := New(rng, WithAuthURL("static-prefix"))
+	server, err := New(srand.Default, WithAuthURL("static-prefix"))
 	assert.Nil(t, err, err)
 	assert.NotNil(t, server)
 
-	tresp := Authenticate(t, rng, server, nil)
+	tresp := Authenticate(t, srand.Default, server, nil)
 	assert.Equal(t, 0, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Equal(t, 0, len(tresp.Capublickey), "%v", tresp.Capublickey)
 }
 
 func TestLogging(t *testing.T) {
-	rng := rand.New(srand.Source)
 	log := logger.NewAccumulator()
 
-	server, err := New(rng, WithAuthURL("static-prefix"), WithLogger(log))
+	server, err := New(srand.Default, WithAuthURL("static-prefix"), WithLogger(log))
 	assert.Nil(t, err, err)
 	assert.NotNil(t, server)
 
-	Authenticate(t, rng, server, nil)
+	Authenticate(t, srand.Default, server, nil)
 
 	events := log.Retrieve()
 
@@ -112,14 +109,13 @@ func TestLogging(t *testing.T) {
 // Verifies incorrect behavior: user browser authenticating multiple times,
 // CLI client repeteadly trying for the same token, etc.
 func TestContrivedFuzzy(t *testing.T) {
-	rng := rand.New(srand.Source)
 	log := logger.Go // Provides visual hints that the fuzzing is working.
 
-	server, err := New(rng, WithAuthURL("static-prefix"), WithLogger(log))
+	server, err := New(srand.Default, WithAuthURL("static-prefix"), WithLogger(log))
 	assert.Nil(t, err, err)
 	assert.NotNil(t, server)
 
-	pub, priv, err := box.GenerateKey(rng)
+	pub, priv, err := box.GenerateKey(srand.Default)
 	assert.Nil(t, err, err)
 
 	areq := &apb.AuthenticateRequest{
@@ -144,7 +140,7 @@ func TestContrivedFuzzy(t *testing.T) {
 	const kMaxSleep = 1000
 
 	sleep := func() {
-		time.Sleep(time.Duration(rng.Intn(kMaxSleep-kMinSleep)+kMinSleep) * time.Microsecond)
+		time.Sleep(time.Duration(srand.Default.Intn(kMaxSleep-kMinSleep)+kMinSleep) * time.Microsecond)
 	}
 
 	go func() {
@@ -271,10 +267,8 @@ NxwAnyaoTZyirb+wAAABFjY29udGF2YWxsaUBub3JhZA==
 -----END OPENSSH PRIVATE KEY-----`
 
 func TestCAAuthBroken(t *testing.T) {
-	rng := rand.New(srand.Source)
-
 	whacky := []byte("I don't need no certificate")
-	server, err := New(rng, WithAuthURL("static-prefix"), WithCA(whacky))
+	server, err := New(srand.Default, WithAuthURL("static-prefix"), WithCA(whacky))
 	assert.NotNil(t, err, err)
 	assert.Nil(t, server)
 }
@@ -296,8 +290,7 @@ func getAgent(t *testing.T) (*kcerts.SSHAgent, error) {
 }
 
 func TestCAAuthRSA(t *testing.T) {
-	rng := rand.New(srand.Source)
-	server, err := New(rng,
+	server, err := New(srand.Default,
 		WithAuthURL("static-prefix"),
 		WithCA([]byte(rsaTestCert)),
 		WithUserCertTimeLimit(24*time.Hour))
@@ -312,7 +305,7 @@ func TestCAAuthRSA(t *testing.T) {
 	pubKey, privKey, err := kcerts.GenerateDefault()
 	assert.Nil(t, err, err)
 
-	tresp := Authenticate(t, rng, server, ssh.MarshalAuthorizedKey(pubKey))
+	tresp := Authenticate(t, srand.Default, server, ssh.MarshalAuthorizedKey(pubKey))
 	assert.Less(t, 128, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Less(t, 128, len(tresp.Capublickey), "%v", tresp.Capublickey)
 
@@ -323,7 +316,7 @@ func TestCAAuthRSA(t *testing.T) {
 	pubKey, privKey, err = kcerts.GenerateED25519()
 	assert.Nil(t, err, err)
 
-	tresp = Authenticate(t, rng, server, ssh.MarshalAuthorizedKey(pubKey))
+	tresp = Authenticate(t, srand.Default, server, ssh.MarshalAuthorizedKey(pubKey))
 	assert.Less(t, 128, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Less(t, 128, len(tresp.Capublickey), "%v", tresp.Capublickey)
 
@@ -335,7 +328,7 @@ func TestCAAuthRSA(t *testing.T) {
 	assert.Nil(t, err, err)
 	marshalledPubKey := ssh.MarshalAuthorizedKey(pubKey)
 
-	tresp = Authenticate(t, rng, server, marshalledPubKey)
+	tresp = Authenticate(t, srand.Default, server, marshalledPubKey)
 	assert.Less(t, 128, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Less(t, 128, len(tresp.Capublickey), "%v", tresp.Capublickey)
 
@@ -358,9 +351,7 @@ GfnsbumqToJ3ARDFNAvHAAAAEWNjb250YXZhbGxpQG5vcmFkAQIDBA==
 -----END OPENSSH PRIVATE KEY-----`
 
 func TestCAAuthED25519(t *testing.T) {
-	rng := rand.New(srand.Source)
-
-	server, err := New(rng, WithAuthURL("static-prefix"), WithCA([]byte(edTestCert)))
+	server, err := New(srand.Default, WithAuthURL("static-prefix"), WithCA([]byte(edTestCert)))
 	assert.Nil(t, err, err)
 	assert.NotNil(t, server)
 
@@ -368,7 +359,7 @@ func TestCAAuthED25519(t *testing.T) {
 	pubKey, _, err := kcerts.GenerateDefault()
 	assert.Nil(t, err, err)
 	marshalledPubKey := ssh.MarshalAuthorizedKey(pubKey)
-	tresp := Authenticate(t, rng, server, marshalledPubKey)
+	tresp := Authenticate(t, srand.Default, server, marshalledPubKey)
 	assert.Less(t, 80, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Less(t, 80, len(tresp.Capublickey), "%v", tresp.Capublickey)
 
@@ -376,7 +367,7 @@ func TestCAAuthED25519(t *testing.T) {
 	assert.Nil(t, err, err)
 	marshalledPubKey = ssh.MarshalAuthorizedKey(pubKey)
 
-	tresp = Authenticate(t, rng, server, marshalledPubKey)
+	tresp = Authenticate(t, srand.Default, server, marshalledPubKey)
 	assert.Less(t, 80, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Less(t, 80, len(tresp.Capublickey), "%v", tresp.Capublickey)
 
@@ -384,7 +375,7 @@ func TestCAAuthED25519(t *testing.T) {
 	assert.Nil(t, err, err)
 	marshalledPubKey = ssh.MarshalAuthorizedKey(pubKey)
 
-	tresp = Authenticate(t, rng, server, marshalledPubKey)
+	tresp = Authenticate(t, srand.Default, server, marshalledPubKey)
 	assert.Less(t, 80, len(tresp.Cert), "%v", tresp.Cert)
 	assert.Less(t, 80, len(tresp.Capublickey), "%v", tresp.Capublickey)
 }

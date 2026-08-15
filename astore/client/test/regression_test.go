@@ -3,6 +3,11 @@ package test
 import (
 	"flag"
 	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"testing"
+
 	"github.com/ccontavalli/enkit/astore/client/astore"
 	aserver "github.com/ccontavalli/enkit/astore/server/astore"
 	"github.com/ccontavalli/enkit/lib/client"
@@ -11,16 +16,11 @@ import (
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/stretchr/testify/assert"
-	"math/rand"
-	"os"
-	"os/user"
-	"path/filepath"
-	"testing"
 )
 
 var bf *client.BaseFlags
 var af *client.ServerFlags
-var rng *rand.Rand
+var rng srand.Rand
 
 // Go and bazel tests run in an hermetic environment.
 // This is necessary so that we can load the user credentials without having the HOME environment variable.
@@ -47,7 +47,7 @@ func Store() (*astore.Client, error) {
 }
 
 func TestMain(m *testing.M) {
-	rng = rand.New(srand.Source)
+	rng = srand.Default
 
 	set := &kflags.GoFlagSet{FlagSet: flag.CommandLine}
 

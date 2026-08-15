@@ -4,8 +4,9 @@ package factory
 import (
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/url"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/blob"
@@ -512,7 +513,7 @@ func WithRemoteKeyCodec(codec config.KeyCodec) RemoteModifier {
 }
 
 // NewWorkspace creates a blob workspace.
-func NewWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...Modifier) (blob.Workspace, error) {
+func NewWorkspace(rng srand.Rand, register khttp.RegisterFunc, mods ...Modifier) (blob.Workspace, error) {
 	opts := Options{Backend: BackendSelfServe}
 	if err := Modifiers(mods).Apply(&opts); err != nil {
 		return nil, err
@@ -528,7 +529,7 @@ func NewWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...Modifier)
 }
 
 // NewRemoteWorkspace creates a remote-provider blob workspace.
-func NewRemoteWorkspace(_ *rand.Rand, backend string, mods ...RemoteModifier) (blob.Workspace, error) {
+func NewRemoteWorkspace(_ srand.Rand, backend string, mods ...RemoteModifier) (blob.Workspace, error) {
 	opts := RemoteOptions{KeyCodec: config.DefaultKeyCodec()}
 	if err := RemoteModifiers(mods).Apply(&opts); err != nil {
 		return nil, err
@@ -550,7 +551,7 @@ func NewS3Workspace(mods ...blobs3.Option) (blob.Workspace, error) {
 
 // NewSelfServeWorkspace creates a self-served blob workspace and registers its
 // HTTP handlers.
-func NewSelfServeWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...SelfServeModifier) (blob.Workspace, error) {
+func NewSelfServeWorkspace(rng srand.Rand, register khttp.RegisterFunc, mods ...SelfServeModifier) (blob.Workspace, error) {
 	if register == nil {
 		return nil, fmt.Errorf("self-served blob register function is required")
 	}
@@ -612,7 +613,7 @@ func NewSelfServeWorkspace(rng *rand.Rand, register khttp.RegisterFunc, mods ...
 // NewSelfServeObjectWorkspace creates an offline object workspace using the
 // same payload, metadata, layout, key-codec, and encryption orchestration as
 // NewSelfServeWorkspace, without registering HTTP handlers.
-func NewSelfServeObjectWorkspace(rng *rand.Rand, mods ...SelfServeModifier) (blob.ObjectWorkspace, error) {
+func NewSelfServeObjectWorkspace(rng srand.Rand, mods ...SelfServeModifier) (blob.ObjectWorkspace, error) {
 	opts := defaultSelfServeOptions()
 	if err := SelfServeModifiers(mods).Apply(&opts); err != nil {
 		return nil, err
@@ -633,7 +634,7 @@ func defaultSelfServeOptions() SelfServeOptions {
 	}
 }
 
-func (opts *SelfServeOptions) resolveObjectWorkspace(rng *rand.Rand) (blob.ObjectWorkspace, error) {
+func (opts *SelfServeOptions) resolveObjectWorkspace(rng srand.Rand) (blob.ObjectWorkspace, error) {
 	if opts.ObjectWorkspace != nil {
 		return opts.ObjectWorkspace, nil
 	}
@@ -678,7 +679,7 @@ func (opts *SelfServeOptions) resolveObjectWorkspace(rng *rand.Rand) (blob.Objec
 	}
 }
 
-func (opts *SelfServeOptions) resolvePayloadWorkspace(rng *rand.Rand) (blob.StreamWorkspace, error) {
+func (opts *SelfServeOptions) resolvePayloadWorkspace(rng srand.Rand) (blob.StreamWorkspace, error) {
 	stream := opts.Payload
 	if stream == nil {
 		mods := []configfactory.Modifier{configfactory.WithKeyCodec(opts.KeyCodec)}
@@ -703,7 +704,7 @@ func (opts *SelfServeOptions) resolvePayloadWorkspace(rng *rand.Rand) (blob.Stre
 	return stream, nil
 }
 
-func (opts *SelfServeOptions) resolveMetadataWorkspace(rng *rand.Rand) (config.StoreWorkspace, error) {
+func (opts *SelfServeOptions) resolveMetadataWorkspace(rng srand.Rand) (config.StoreWorkspace, error) {
 	if opts.Metadata != nil {
 		return opts.Metadata, nil
 	}

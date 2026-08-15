@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"github.com/ccontavalli/enkit/lib/multierror"
 	"math"
-	"math/rand"
+
+	"github.com/ccontavalli/enkit/lib/multierror"
+	"github.com/ccontavalli/enkit/lib/srand"
 )
 
 // CryptoFactory is a function capable of creating a new BinaryEncoder.
@@ -18,7 +19,7 @@ import (
 //
 // Look at SymmetricCreator for an example. More details in the definition of
 // MultiKeyCryptoEncoder.
-type CryptoFactory func(rng *rand.Rand, key []byte) (BinaryEncoder, []byte, error)
+type CryptoFactory func(rng srand.Rand, key []byte) (BinaryEncoder, []byte, error)
 
 // Allocator is a function capable of creating a buffer to encrypt the data in.
 //
@@ -124,7 +125,7 @@ type Allocator func([]byte, BinaryEncoder, []BinaryEncoder) []byte
 // [1]: https://www.cc.gatech.edu/~aboldyre/papers/bbks.pdf
 // [2]: https://en.wikipedia.org/wiki/Hybrid_cryptosystem
 type MultiKeyCryptoEncoder struct {
-	rng       *rand.Rand
+	rng       srand.Rand
 	allocate  Allocator
 	creator   CryptoFactory
 	keyholder []BinaryEncoder
@@ -162,7 +163,7 @@ var DefaultAllocator Allocator = func(buffer []byte, cipher BinaryEncoder, keyci
 // to encode the data.
 //
 // With settters, at least one keyholder must be specified.
-func NewMultiKeyCryptoEncoder(rng *rand.Rand, creator CryptoFactory, setters ...MultiKeyCryptoSetter) (*MultiKeyCryptoEncoder, error) {
+func NewMultiKeyCryptoEncoder(rng srand.Rand, creator CryptoFactory, setters ...MultiKeyCryptoSetter) (*MultiKeyCryptoEncoder, error) {
 	mke := &MultiKeyCryptoEncoder{
 		rng:      rng,
 		allocate: DefaultAllocator,

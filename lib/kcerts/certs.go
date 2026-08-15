@@ -1,16 +1,18 @@
 package kcerts
 
 import (
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"golang.org/x/crypto/ssh"
 	"math/big"
 	"net"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 )
 
 // GenerateNewCARoot returns the new certificate anchor for a chain. This should ideally only be called once as rotating
@@ -32,11 +34,11 @@ func GenerateNewCARoot(opts *certOptions) (*x509.Certificate, []byte, *rsa.Priva
 		MaxPathLen:            2,
 		IPAddresses:           opts.IPAddresses,
 	}
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := rsa.GenerateKey(srand.Reader, 2048)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	certBytes, err := x509.CreateCertificate(rand.Reader, &rootTemplate, &rootTemplate, &privateKey.PublicKey, privateKey)
+	certBytes, err := x509.CreateCertificate(srand.Reader, &rootTemplate, &rootTemplate, &privateKey.PublicKey, privateKey)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -49,7 +51,7 @@ func GenerateNewCARoot(opts *certOptions) (*x509.Certificate, []byte, *rsa.Priva
 // GenerateIntermediateCertificate will generate the DCA and intermediate chain. It is acceptable to publicly share this chain.
 // requires to call GenerateNewCARoot beforehand. Reusing Opts is recommended.
 func GenerateIntermediateCertificate(opts *certOptions, RootCa *x509.Certificate, RootCaPrivateKey *rsa.PrivateKey) (*x509.Certificate, []byte, *rsa.PrivateKey, error) {
-	intermediatePrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	intermediatePrivateKey, err := rsa.GenerateKey(srand.Reader, 2048)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -71,7 +73,7 @@ func GenerateIntermediateCertificate(opts *certOptions, RootCa *x509.Certificate
 		IPAddresses:           opts.IPAddresses,
 	}
 
-	certBytes, err := x509.CreateCertificate(rand.Reader, &intermediate, RootCa, &intermediatePrivateKey.PublicKey, RootCaPrivateKey)
+	certBytes, err := x509.CreateCertificate(srand.Reader, &intermediate, RootCa, &intermediatePrivateKey.PublicKey, RootCaPrivateKey)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -90,7 +92,7 @@ func GenerateIntermediateCertificate(opts *certOptions, RootCa *x509.Certificate
 // GenerateServerKey will generate the final tls cert, generally requires GenerateIntermediateCertificate and
 // GenerateNewCARoot to be called beforehand. Reusing Opts is recommended.
 func GenerateServerKey(opts *certOptions, intermediateCert *x509.Certificate, intermediatePrivateKey *rsa.PrivateKey) (*x509.Certificate, []byte, *rsa.PrivateKey, error) {
-	serverPrivateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	serverPrivateKey, err := rsa.GenerateKey(srand.Reader, 2048)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -106,7 +108,7 @@ func GenerateServerKey(opts *certOptions, intermediateCert *x509.Certificate, in
 		IPAddresses:    opts.IPAddresses,
 	}
 
-	certBytes, err := x509.CreateCertificate(rand.Reader, serverTemplate, intermediateCert, &serverPrivateKey.PublicKey, intermediatePrivateKey)
+	certBytes, err := x509.CreateCertificate(srand.Reader, serverTemplate, intermediateCert, &serverPrivateKey.PublicKey, intermediatePrivateKey)
 	if err != nil {
 		return nil, nil, nil, err
 	}

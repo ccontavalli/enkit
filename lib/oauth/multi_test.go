@@ -46,7 +46,7 @@ func TestMultiOauthPerformAuthReturnsInProgressThenFinalCredentials(t *testing.T
 		Username:     "required",
 		Organization: "required.example",
 	}, 2)
-	multi := NewMultiOAuth(rand.New(rand.NewSource(3)), required, optional)
+	multi := NewMultiOAuth(required, optional)
 	cookieMods := []kcookie.Modifier{
 		kcookie.WithPath("/session"),
 		kcookie.WithDomain("app.example"),
@@ -132,7 +132,7 @@ func TestMultiOauthInterleavedFlowsKeepTheirOwnTargets(t *testing.T) {
 		Username:     "required",
 		Organization: "required.example",
 	}, 5)
-	multi := NewMultiOAuth(rand.New(rand.NewSource(6)), required, optional)
+	multi := NewMultiOAuth(required, optional)
 
 	start := func(target, state string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

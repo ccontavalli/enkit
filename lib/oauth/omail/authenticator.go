@@ -2,8 +2,9 @@ package omail
 
 import (
 	"fmt"
-	"math/rand"
 	"net/http"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp"
@@ -46,7 +47,7 @@ type authenticatorOptions struct {
 	emailerModifiers []EmailerModifier
 }
 
-func newAuthenticatorOptions(rng *rand.Rand) *authenticatorOptions {
+func newAuthenticatorOptions(rng srand.Rand) *authenticatorOptions {
 	return &authenticatorOptions{
 		log:          logger.Go,
 		oauthOptions: oauth.DefaultOptions(rng),
@@ -92,7 +93,7 @@ func WithAuthenticatorLogger(log logger.Logger) AuthenticatorModifier {
 }
 
 // NewAuthenticator creates a new email-based authenticator.
-func NewAuthenticator(rng *rand.Rand, mods ...AuthenticatorModifier) (*Authenticator, error) {
+func NewAuthenticator(rng srand.Rand, mods ...AuthenticatorModifier) (*Authenticator, error) {
 	opts := newAuthenticatorOptions(rng)
 	for _, mod := range mods {
 		if err := mod(opts); err != nil {

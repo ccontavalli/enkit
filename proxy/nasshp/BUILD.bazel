@@ -16,6 +16,7 @@ go_library(
         "//lib/kflags",
         "//lib/logger",
         "//lib/oauth",
+        "//lib/srand",
         "//lib/token",
         "//proxy/utils",
         "@com_github_gorilla_websocket//:websocket",

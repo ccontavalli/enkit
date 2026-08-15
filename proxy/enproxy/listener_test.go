@@ -20,6 +20,7 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/khttp/multiserver"
+	"github.com/ccontavalli/enkit/lib/srand"
 	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/stretchr/testify/assert"
@@ -745,10 +746,10 @@ func assertActiveWarningContains(t *testing.T, ep *Enproxy, substring string) {
 func selfSignedListenerCert(t *testing.T) ([]byte, []byte) {
 	t.Helper()
 
-	priv, err := rsa.GenerateKey(cryptorand.Reader, 2048)
+	priv, err := rsa.GenerateKey(srand.Reader, 2048)
 	require.NoError(t, err)
 
-	serialNumber, err := cryptorand.Int(cryptorand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	serialNumber, err := cryptorand.Int(srand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	require.NoError(t, err)
 
 	tmpl := &x509.Certificate{
@@ -764,7 +765,7 @@ func selfSignedListenerCert(t *testing.T) ([]byte, []byte) {
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 	}
 
-	derBytes, err := x509.CreateCertificate(cryptorand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	derBytes, err := x509.CreateCertificate(srand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	require.NoError(t, err)
 
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})

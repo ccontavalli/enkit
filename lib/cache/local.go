@@ -4,12 +4,12 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/ioutil"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/kirsle/configdir"
 )
 
@@ -177,7 +177,7 @@ func (c *Local) Purge(location string) error {
 		panic(fmt.Sprintf("Tried to purge '%s' - outside the root of the cache", location))
 	}
 	// Ensure no partial file is read from the cache while deletion is in progress.
-	tempname := fmt.Sprintf("%s-%016x", location, rand.Uint64())
+	tempname := fmt.Sprintf("%s-%016x", location, srand.Default.Uint64())
 	os.Rename(location, tempname)
 	return os.RemoveAll(tempname)
 }

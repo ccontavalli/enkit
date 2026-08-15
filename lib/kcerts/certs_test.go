@@ -1,17 +1,19 @@
 package kcerts
 
 import (
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/stretchr/testify/assert"
-	"golang.org/x/crypto/ssh"
 	"net"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 )
 
 func TestCertSuite(t *testing.T) {
@@ -94,7 +96,7 @@ func verifyFullChain(root, inter []byte, child *x509.Certificate) error {
 func verifyRSAEncryption(key *rsa.PrivateKey) error {
 	data := []byte("Hello, world!")
 	signer, _ := ssh.NewSignerFromKey(key)
-	sig, _ := signer.Sign(rand.Reader, data)
+	sig, _ := signer.Sign(srand.Reader, data)
 
 	// Extract the ssh.PublicKey from *rsa.PublicKey to verify the signature.
 	pub, _ := ssh.NewPublicKey(&key.PublicKey)

@@ -3,11 +3,12 @@ package kcerts
 import (
 	"crypto"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
-	"github.com/ccontavalli/enkit/lib/kcerts/ked25519"
+
+	ked25519ackage "github.com/ccontavalli/enkit/lib/kcerts/ked25519"
+	"github.com/ccontavalli/enkit/lib/srand"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -82,7 +83,7 @@ var (
 )
 
 func GenerateRSA() (ssh.PublicKey, PrivateKey, error) {
-	privateKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	privateKey, err := rsa.GenerateKey(srand.Reader, 4096)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -94,7 +95,7 @@ func GenerateRSA() (ssh.PublicKey, PrivateKey, error) {
 }
 
 func GenerateED25519() (ssh.PublicKey, PrivateKey, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	pub, priv, err := ed25519.GenerateKey(srand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -17,6 +17,7 @@ go_library(
         "//lib/config/marshal",
         "//lib/kflags",
         "//lib/multierror",
+        "//lib/srand",
         "@com_github_tink_crypto_tink_go_v2//daead/subtle",
         "@com_github_tink_crypto_tink_go_v2//insecurecleartextkeyset",
         "@com_github_tink_crypto_tink_go_v2//keyset",

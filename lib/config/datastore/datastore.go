@@ -33,8 +33,8 @@
 //	err, _ := epts.Marshal("server2", parameters)
 //
 // Atomic operations are enabled by default and require an RNG for initializing
-// per-record revisions. Applications should normally pass a rand.Rand backed by
-// srand.Source; tests can pass a deterministic rand.Rand. No RNG is required
+// per-record revisions. Applications should normally pass srand.Default; tests
+// can pass a deterministic math/rand.Rand. No RNG is required
 // when atomic operations are disabled with WithAtomic(false).
 //
 // Other optional parameters include a ContextGenerator and a KeyInitializer.
@@ -56,9 +56,10 @@ package datastore
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"os"
 	"reflect"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"cloud.google.com/go/datastore"
 	"github.com/ccontavalli/enkit/lib/config"
@@ -123,7 +124,7 @@ type options struct {
 	initializer KeyInitializer
 	cgenerator  ContextGenerator
 	atomic      bool
-	rng         *rand.Rand
+	rng         srand.Rand
 }
 
 type Modifier func(opt *options) error
@@ -198,7 +199,7 @@ func WithAtomic(enabled bool) Modifier {
 }
 
 // WithRng sets the RNG used to initialize per-record revisions.
-func WithRng(rng *rand.Rand) Modifier {
+func WithRng(rng srand.Rand) Modifier {
 	return func(opt *options) error {
 		opt.rng = rng
 		return nil

@@ -2,7 +2,6 @@ package commands
 
 import (
 	"fmt"
-	"math/rand"
 	"os"
 	"strings"
 
@@ -106,7 +105,7 @@ func (r *Root) workspace(sf *StoreFlags) (config.StoreWorkspace, error) {
 	if sf.App == "" {
 		return nil, kflags.NewUsageErrorf("must specify --%sapp", sf.Prefix)
 	}
-	workspace, err := factory.NewStore(rand.New(srand.Source), factory.FromFlags(sf.Flags))
+	workspace, err := factory.NewStore(srand.Default, factory.FromFlags(sf.Flags))
 	if err != nil {
 		return nil, err
 	}

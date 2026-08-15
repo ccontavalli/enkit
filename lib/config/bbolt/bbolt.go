@@ -6,11 +6,12 @@ package bbolt
 import (
 	"bytes"
 	"fmt"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
@@ -34,7 +35,7 @@ type options struct {
 	path    string
 	timeout time.Duration
 	atomic  bool
-	rng     *rand.Rand
+	rng     srand.Rand
 }
 
 type Modifier func(*options) error
@@ -102,7 +103,7 @@ func WithAtomic(enabled bool) Modifier {
 }
 
 // WithRng sets the RNG used to initialize per-record revisions.
-func WithRng(rng *rand.Rand) Modifier {
+func WithRng(rng srand.Rand) Modifier {
 	return func(o *options) error {
 		o.rng = rng
 		return nil

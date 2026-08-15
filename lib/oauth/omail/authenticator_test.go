@@ -2,7 +2,6 @@ package omail
 
 import (
 	"io"
-	"math/rand"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -82,10 +81,9 @@ func extractTokenFromMessage(m *gomail.Message) (string, error) {
 }
 
 func TestAuthenticator(t *testing.T) {
-	rng := rand.New(srand.Source)
-	key, err := token.GenerateSymmetricKey(rng, 256)
+	key, err := token.GenerateSymmetricKey(srand.Default, 256)
 	assert.NoError(t, err)
-	verify, sign, err := token.GenerateSigningKey(rng)
+	verify, sign, err := token.GenerateSigningKey(srand.Default)
 	assert.NoError(t, err)
 
 	authFlags := &AuthenticatorFlags{
@@ -125,7 +123,7 @@ func TestAuthenticator(t *testing.T) {
 	}
 
 	auth, err := NewAuthenticator(
-		rng,
+		srand.Default,
 		FromAuthenticatorFlags(authFlags),
 		WithEmailerModifiers(WithCallbackURL(callbackURL), WithEmailerDialer(mockDialer)),
 	)

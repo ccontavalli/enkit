@@ -11,6 +11,7 @@ go_library(
         "//lib/config/revision",
         "//lib/kflags",
         "//lib/multierror",
+        "//lib/srand",
         "@org_modernc_sqlite//:sqlite",
     ],
 )

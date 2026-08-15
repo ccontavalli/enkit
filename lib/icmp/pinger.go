@@ -55,11 +55,13 @@ import (
 	"time"
 
 	"fmt"
+	"strings"
+
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
-	"math/rand"
-	"strings"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 )
 
 func IsIPv4(address string) bool {
@@ -508,7 +510,7 @@ func (ph *PingHandler) Run() error {
 }
 
 func NewPingHandler(dispatcher *Dispatcher) (*PingHandler, error) {
-	handler := &PingHandler{Id: uint16(rand.Int()), Sequence: uint16(rand.Int()), Dispatcher: dispatcher}
+	handler := &PingHandler{Id: uint16(srand.Default.Uint64()), Sequence: uint16(srand.Default.Uint64()), Dispatcher: dispatcher}
 	if err := dispatcher.Register(handler.Dispatch, ipv4.ICMPTypeEchoReply, ipv6.ICMPTypeEchoReply); err != nil {
 		return nil, err
 	}

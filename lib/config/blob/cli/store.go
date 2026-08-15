@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -65,7 +64,6 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 		return nil, err
 	}
 
-	rng := rand.New(srand.Source)
 	codec, err := blobfactory.KeyCodecByName(f.Flags.KeyCodec)
 	if err != nil {
 		return nil, err
@@ -74,7 +72,7 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 	switch f.Flags.Backend {
 	case "", blobfactory.BackendSelfServe:
 		workspace, err := blobfactory.NewSelfServeObjectWorkspace(
-			rng,
+			srand.Default,
 			blobfactory.FromSelfServeFlags(f.Flags.SelfServe),
 			blobfactory.WithSelfServeKeyCodec(codec),
 		)
@@ -88,7 +86,7 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 		return &directObjectStore{layout: layout, workspace: workspace}, nil
 	case blobfactory.BackendS3:
 		workspace, err := blobfactory.NewRemoteWorkspace(
-			rng,
+			srand.Default,
 			f.Flags.Backend,
 			blobfactory.FromRemoteFlags(f.Flags.Remote),
 			blobfactory.WithRemoteKeyCodec(codec),

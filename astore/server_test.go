@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io/ioutil"
-	"math/rand"
 	"net"
 	"os"
 
@@ -47,7 +46,7 @@ func RunAStoreServer() (*AStoreDescriptor, atesting.KillAbleProcess, error) {
 		return nil, nil, err
 	}
 
-	server, err := astore.New(rand.New(srand.Source),
+	server, err := astore.New(srand.Default,
 		astore.WithCredentialsJSON(credentialString),
 		astore.WithSigningJSON(credentialString),
 		astore.WithBucket("example-bucket"))
@@ -75,4 +74,3 @@ func RunAStoreServer() (*AStoreDescriptor, atesting.KillAbleProcess, error) {
 		Server:     server,
 	}, killFunctions, nil
 }
-

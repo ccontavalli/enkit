@@ -6,7 +6,8 @@ import (
 	"crypto/cipher"
 	"fmt"
 	"io/ioutil"
-	"math/rand"
+
+	"github.com/ccontavalli/enkit/lib/srand"
 
 	"github.com/tink-crypto/tink-go/v2/daead/subtle"
 )
@@ -33,13 +34,13 @@ type SymmetricEncoder interface {
 // Its fields are intentionally private. Callers configure it through the
 // provided setters, including from custom setters that compose them.
 type SymmetricOptions struct {
-	rng       *rand.Rand
+	rng       srand.Rand
 	key       []byte
 	algorithm SymmetricAlgorithm
 }
 
 type gcmEncoder struct {
-	rng    *rand.Rand
+	rng    srand.Rand
 	cipher cipher.AEAD
 }
 
@@ -92,7 +93,7 @@ func WithDeterministicEncryption() SymmetricSetter {
 // size is the size of the key to generate in bits. If 0, defaults to 256.
 // Valid sizes are 128, 192, or 256 bits for AES-GCM and 512 bits for
 // AES-SIV's pair of 256-bit keys.
-func GenerateSymmetricKey(rng *rand.Rand, size int) ([]byte, error) {
+func GenerateSymmetricKey(rng srand.Rand, size int) ([]byte, error) {
 	if size == 0 {
 		size = 256
 	}
@@ -181,21 +182,20 @@ func ReadOrGenerateSymmetricKey(path string, size int) SymmetricSetter {
 //
 // A typical way to use the encoder would be:
 //
-//	rng := rand.New(srand.Source)  // using github.com/enkit/lib/srand library.
 //	...
-//	be, err := NewSymmetricEncoder(rng, ReadOrGenerateSymmetricKey("/etc/keys/connect.key", 0))
+//	be, err := NewSymmetricEncoder(srand.Default, ReadOrGenerateSymmetricKey("/etc/keys/connect.key", 0))
 //	if err != nil ...
 //
 // Or:
 //
-//	key, err := GenerateSymmetricKey(rng, 0)
+//	key, err := GenerateSymmetricKey(srand.Default, 0)
 //	if err != nil ...
 //
-//	be, err := NewSymmetricEncoder(rng, UseSymmetricKey(key))
+//	be, err := NewSymmetricEncoder(srand.Default, UseSymmetricKey(key))
 //	...
 //
 // followed by calls to Encode() and Decode().
-func NewSymmetricEncoder(rng *rand.Rand, setters ...SymmetricSetter) (SymmetricEncoder, error) {
+func NewSymmetricEncoder(rng srand.Rand, setters ...SymmetricSetter) (SymmetricEncoder, error) {
 	options := &SymmetricOptions{rng: rng}
 	for _, setter := range setters {
 		if err := setter(options); err != nil {
@@ -240,7 +240,7 @@ func (options *SymmetricOptions) defaultKeySize() int {
 }
 
 // SymmetricCreator is a CryptoFactory suitable for use with NewMultiKeyCryptoEncoder().
-var SymmetricCreator CryptoFactory = func(rng *rand.Rand, key []byte) (BinaryEncoder, []byte, error) {
+var SymmetricCreator CryptoFactory = func(rng srand.Rand, key []byte) (BinaryEncoder, []byte, error) {
 	if key != nil {
 		be, err := NewSymmetricEncoder(rng, UseSymmetricKey(key))
 		return be, key, err

@@ -5,7 +5,10 @@ go_library(
     srcs = ["revision.go"],
     importpath = "github.com/ccontavalli/enkit/lib/config/revision",
     visibility = ["//visibility:public"],
-    deps = ["//lib/config"],
+    deps = [
+        "//lib/config",
+        "//lib/srand",
+    ],
 )
 
 go_test(

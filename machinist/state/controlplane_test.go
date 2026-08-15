@@ -1,7 +1,6 @@
 package state_test
 
 import (
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,9 +14,8 @@ import (
 )
 
 func TestReadInController(t *testing.T) {
-	rng := rand.New(srand.Source)
 	rngName := func() string {
-		return strconv.Itoa(rng.Int())
+		return strconv.FormatUint(srand.Default.Uint64(), 10)
 	}
 	t.Run("Test consecutive read ins", func(t *testing.T) {
 		rname := filepath.Join(testutil.TempDir(t), "state.json")
