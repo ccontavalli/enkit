@@ -18,6 +18,12 @@ var _ StreamWorkspace = (*loaderWorkspaceAdapter)(nil)
 var _ Store = (*prefixedStore)(nil)
 var _ StreamLoader = (*prefixedStreamLoader)(nil)
 
+func writeConfigOK(t testing.TB, loader config.Loader, desc config.Descriptor, data []byte) config.Descriptor {
+	written, err := loader.Write(desc, data)
+	require.NoError(t, err)
+	return written
+}
+
 type workspaceTestStore struct {
 	list        []Descriptor
 	lastURLKey  string
@@ -66,9 +72,11 @@ func (loaderOnly) List(mods ...config.ListModifier) ([]string, error) { return n
 func (loaderOnly) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
 	return desc, nil, nil
 }
-func (loaderOnly) Write(config.Descriptor, []byte) error { return nil }
-func (loaderOnly) Delete(config.Descriptor) error        { return nil }
-func (loaderOnly) Close() error                          { return nil }
+func (loaderOnly) Write(desc config.Descriptor, _ []byte) (config.Descriptor, error) {
+	return desc, nil
+}
+func (loaderOnly) Delete(config.Descriptor) error { return nil }
+func (loaderOnly) Close() error                   { return nil }
 
 type recordingStreamLoader struct {
 	StreamLoader
@@ -213,8 +221,10 @@ func ExamplePrefixStore() {
 
 func TestPrefixStreamLoaderTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 	root := memoryLoaderTest()
-	require.NoError(t, root.Write(config.Key("profiles/1234/avatar"), []byte("image")))
-	require.NoError(t, root.Write(config.Key("profiles/other/avatar"), []byte("other")))
+
+	writeConfigOK(t, root, config.Key("profiles/1234/avatar"), []byte("image"))
+
+	writeConfigOK(t, root, config.Key("profiles/other/avatar"), []byte("other"))
 
 	loader := PrefixStreamLoader(WrapStreamingLoader(root), "profiles/1234/")
 
@@ -244,7 +254,8 @@ func TestPrefixStreamLoaderTreatsPrefixAndKeyAsLogicalData(t *testing.T) {
 
 func TestPrefixStreamLoaderAbortPreservesExistingValue(t *testing.T) {
 	root := memoryLoaderTest()
-	require.NoError(t, root.Write(config.Key("profiles/1234/avatar"), []byte("original")))
+
+	writeConfigOK(t, root, config.Key("profiles/1234/avatar"), []byte("original"))
 	loader := PrefixStreamLoader(WrapStreamingLoader(root), "profiles/1234/")
 
 	writer, err := loader.Writer("avatar")
@@ -263,13 +274,15 @@ func TestPrefixStreamLoaderAbortPreservesExistingValue(t *testing.T) {
 
 func TestPrefixStreamLoaderAppliesRangesInLogicalKeySpace(t *testing.T) {
 	root := memoryLoaderTest()
+
 	for _, key := range []string{
 		"profiles/1234/a",
 		"profiles/1234/b",
 		"profiles/1234/c",
 		"profiles/other/a",
 	} {
-		require.NoError(t, root.Write(config.Key(key), []byte(key)))
+
+		writeConfigOK(t, root, config.Key(key), []byte(key))
 	}
 	recording := &recordingStreamLoader{StreamLoader: WrapStreamingLoader(root)}
 	loader := PrefixStreamLoader(recording, "profiles/1234/")
@@ -295,9 +308,12 @@ func TestPrefixStreamLoaderAppliesRangesInLogicalKeySpace(t *testing.T) {
 
 func TestPrefixStreamLoaderAnchorsLimitAtPrefix(t *testing.T) {
 	root := memoryLoaderTest()
-	require.NoError(t, root.Write(config.Key("accounts/a"), []byte("outside")))
-	require.NoError(t, root.Write(config.Key("profiles/1234/a"), []byte("a")))
-	require.NoError(t, root.Write(config.Key("profiles/1234/b"), []byte("b")))
+
+	writeConfigOK(t, root, config.Key("accounts/a"), []byte("outside"))
+
+	writeConfigOK(t, root, config.Key("profiles/1234/a"), []byte("a"))
+
+	writeConfigOK(t, root, config.Key("profiles/1234/b"), []byte("b"))
 	recording := &recordingStreamLoader{StreamLoader: WrapStreamingLoader(root)}
 	loader := PrefixStreamLoader(recording, "profiles/1234/")
 
@@ -311,8 +327,10 @@ func TestPrefixStreamLoaderAnchorsLimitAtPrefix(t *testing.T) {
 
 func TestPrefixStreamLoaderStreamsRelativeKeysAndData(t *testing.T) {
 	root := memoryLoaderTest()
-	require.NoError(t, root.Write(config.Key("profiles/1234/avatar"), []byte("image")))
-	require.NoError(t, root.Write(config.Key("profiles/other/avatar"), []byte("other")))
+
+	writeConfigOK(t, root, config.Key("profiles/1234/avatar"), []byte("image"))
+
+	writeConfigOK(t, root, config.Key("profiles/other/avatar"), []byte("other"))
 	loader := PrefixStreamLoader(WrapStreamingLoader(root), "profiles/1234/")
 	seen := map[string]string{}
 
@@ -328,13 +346,15 @@ func TestPrefixStreamLoaderStreamsRelativeKeysAndData(t *testing.T) {
 
 func TestPrefixStreamLoaderAppliesRangesBeforeDataCallback(t *testing.T) {
 	root := memoryLoaderTest()
+
 	for _, key := range []string{
 		"profiles/1234/a",
 		"profiles/1234/b",
 		"profiles/1234/c",
 		"profiles/other/b",
 	} {
-		require.NoError(t, root.Write(config.Key(key), []byte("data:"+key)))
+
+		writeConfigOK(t, root, config.Key(key), []byte("data:"+key))
 	}
 	recording := &recordingStreamLoader{StreamLoader: WrapStreamingLoader(root)}
 	loader := PrefixStreamLoader(recording, "profiles/1234/")

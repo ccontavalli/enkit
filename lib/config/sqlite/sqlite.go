@@ -409,8 +409,8 @@ type Loader struct {
 	listDataStmtStartLimit *sql.Stmt
 	readStmt               *sql.Stmt
 	writeStmt              *sql.Stmt
+	writeRevisionStmt      *sql.Stmt
 	createStmt             *sql.Stmt
-	incrementStmt          *sql.Stmt
 	updateAtomicStmt       *sql.Stmt
 	deleteStmt             *sql.Stmt
 	deleteAtomicStmt       *sql.Stmt
@@ -501,7 +501,7 @@ func (l *Loader) List(mods ...config.ListModifier) ([]string, error) {
 
 func (l *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error) {
 	name := desc.Key()
-	atomicDesc, atomic := desc.(config.AtomicDescriptor)
+	atomic := config.IsAtomic(desc)
 	if atomic && l.revisions == nil {
 		return nil, nil, config.ErrAtomicUnsupported
 	}
@@ -520,66 +520,54 @@ func (l *Loader) Read(desc config.Descriptor) (config.Descriptor, []byte, error)
 		if err != nil {
 			return nil, nil, err
 		}
-		result = revision.NewDescriptor(atomicDesc.Unwrap(), parsed)
+		result = revision.NewDescriptor(config.Key(name), parsed)
 	}
 	return result, data, nil
 }
 
-func (l *Loader) Write(desc config.Descriptor, data []byte) error {
+func (l *Loader) Write(desc config.Descriptor, data []byte) (config.Descriptor, error) {
 	observed, hasObservation := desc.(*revision.Descriptor)
 	name := desc.Key()
-	atomic := config.IsAtomic(desc)
+	atomicDesc, atomic := desc.(config.AtomicDescriptor)
 	if hasObservation {
 		if l.revisions == nil {
-			return config.ErrAtomicUnsupported
+			return nil, config.ErrAtomicUnsupported
 		}
 		result, err := l.updateAtomicStmt.Exec(
 			data, revision.MaxInt64, revision.MinInt64, l.scope, name, observed.Revision().Int64(),
 		)
-		return conflictIfUnchanged(result, err)
+		if err := conflictIfUnchanged(result, err); err != nil {
+			return nil, err
+		}
+		return revision.NewDescriptor(observed.Unwrap(), observed.Revision().Next()), nil
 	}
 	if atomic {
 		if l.revisions == nil {
-			return config.ErrAtomicUnsupported
+			return nil, config.ErrAtomicUnsupported
 		}
-		result, err := l.createStmt.Exec(l.scope, name, data, l.revisions.New().Int64())
-		return conflictIfUnchanged(result, err)
+		next := l.revisions.New()
+		result, err := l.createStmt.Exec(l.scope, name, data, next.Int64())
+		if err := conflictIfUnchanged(result, err); err != nil {
+			return nil, err
+		}
+		return revision.NewDescriptor(atomicDesc.Unwrap(), next), nil
 	}
 	if l.revisions == nil {
 		_, err := l.writeStmt.Exec(l.scope, name, data)
-		return err
+		if err != nil {
+			return nil, err
+		}
+		return desc, nil
 	}
-	return l.writeUnconditional(name, data)
-}
-
-func (l *Loader) writeUnconditional(name string, data []byte) error {
-	for {
-		result, err := l.incrementStmt.Exec(
-			data, revision.MaxInt64, revision.MinInt64, l.scope, name,
-		)
-		if err != nil {
-			return err
-		}
-		updated, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if updated == 1 {
-			return nil
-		}
-
-		result, err = l.createStmt.Exec(l.scope, name, data, l.revisions.New().Int64())
-		if err != nil {
-			return err
-		}
-		created, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if created == 1 {
-			return nil
-		}
+	initial := l.revisions.New()
+	var storedRevision int64
+	err := l.writeRevisionStmt.QueryRow(
+		l.scope, name, data, initial.Int64(), revision.MaxInt64, revision.MinInt64,
+	).Scan(&storedRevision)
+	if err != nil {
+		return nil, err
 	}
+	return revision.NewDescriptor(desc, revision.FromInt64(storedRevision)), nil
 }
 
 func (l *Loader) Delete(desc config.Descriptor) error {
@@ -623,8 +611,8 @@ func (l *Loader) Close() error {
 		closeStmt(l.listDataStmtStartLimit),
 		closeStmt(l.readStmt),
 		closeStmt(l.writeStmt),
+		closeStmt(l.writeRevisionStmt),
 		closeStmt(l.createStmt),
-		closeStmt(l.incrementStmt),
 		closeStmt(l.updateAtomicStmt),
 		closeStmt(l.deleteStmt),
 		closeStmt(l.deleteAtomicStmt),
@@ -846,10 +834,11 @@ func newLoader(db *sql.DB, scope string, revisions *revision.Generator) (*Loader
 		{&loader.readStmt, `SELECT data, revision FROM configs WHERE scope = ? AND name = ?`},
 		{&loader.writeStmt, `INSERT INTO configs (scope, name, data, revision) VALUES (?, ?, ?, NULL)
 		 ON CONFLICT(scope, name) DO UPDATE SET data = excluded.data`},
+		{&loader.writeRevisionStmt, `INSERT INTO configs (scope, name, data, revision) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(scope, name) DO UPDATE SET data = excluded.data, revision = CASE configs.revision
+		 WHEN ? THEN ? ELSE configs.revision + 1 END RETURNING revision`},
 		{&loader.createStmt, `INSERT INTO configs (scope, name, data, revision) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(scope, name) DO NOTHING`},
-		{&loader.incrementStmt, `UPDATE configs SET data = ?, revision = CASE revision
-		 WHEN ? THEN ? ELSE revision + 1 END WHERE scope = ? AND name = ?`},
 		{&loader.updateAtomicStmt, `UPDATE configs SET data = ?, revision = CASE revision
 		 WHEN ? THEN ? ELSE revision + 1 END WHERE scope = ? AND name = ? AND revision = ?`},
 		{&loader.deleteStmt, `DELETE FROM configs WHERE scope = ? AND name = ?`},

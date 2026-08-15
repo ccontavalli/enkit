@@ -158,24 +158,33 @@ type simpleAtomicDescriptor struct {
 
 func (d *simpleAtomicDescriptor) Key() string { return d.key }
 
-func (ss *SimpleStore) Marshal(desc Descriptor, value interface{}) error {
+func (ss *SimpleStore) Marshal(desc Descriptor, value interface{}) (Descriptor, error) {
 	if desc == nil {
-		return fmt.Errorf("API Usage Error - SimpleStore.Marshal must be passed a non-nil descriptor")
+		return nil, fmt.Errorf("API Usage Error - SimpleStore.Marshal must be passed a non-nil descriptor")
 	}
 	key, err := ss.parseDesc(atomicLogicalDescriptor(desc))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	name, err := ss.pathForKey(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data, err := ss.marshaller.Marshal(value)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	err = ss.loader.Write(ForwardAtomic(desc, Key(name)), data)
-	return simpleConflict(err, key)
+	written, err := ss.loader.Write(ForwardAtomic(desc, Key(name)), data)
+	if err != nil {
+		return nil, simpleConflict(err, key)
+	}
+	if IsAtomic(written) {
+		return &simpleAtomicDescriptor{
+			AtomicDescriptorBase: AtomicDescriptorBase{Descriptor: written},
+			key:                  key,
+		}, nil
+	}
+	return desc, nil
 }
 
 func (ss *SimpleStore) Unmarshal(desc Descriptor, value interface{}) (Descriptor, error) {

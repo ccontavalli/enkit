@@ -45,8 +45,7 @@ func TestBoltStoreRoundTrip(t *testing.T) {
 	type TestConfig struct {
 		Value string
 	}
-
-	err = store.Marshal(config.Key("config"), &TestConfig{Value: "hello"})
+	_, err = store.Marshal(config.Key("config"), &TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 
 	var loaded TestConfig
@@ -90,8 +89,7 @@ func TestBoltStoreJSON(t *testing.T) {
 	type TestConfig struct {
 		Value string `json:"value"`
 	}
-
-	err = store.Marshal(config.Key("config"), TestConfig{Value: "hello"})
+	_, err = store.Marshal(config.Key("config"), TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 
 	scope, err := storeScope("myapp", "json")
@@ -105,8 +103,7 @@ func TestBoltStoreJSON(t *testing.T) {
 	expected, err := json.Marshal(TestConfig{Value: "hello"})
 	assert.NoError(t, err)
 	assert.Equal(t, expected, data)
-
-	err = loader2.Write(config.Key("bad."+marshal.Json.Extension()), []byte("{"))
+	_, err = loader2.Write(config.Key("bad."+marshal.Json.Extension()), []byte("{"))
 	assert.NoError(t, err)
 
 	var loaded TestConfig
@@ -128,12 +125,16 @@ func TestAtomicVersionsIncrementPerRecord(t *testing.T) {
 
 	loader, err := db.Open("myapp", "versions")
 	assert.NoError(t, err)
-	assert.NoError(t, loader.Write(config.Key("item"), []byte("first")))
+
+	_, err = loader.Write(config.Key("item"), []byte("first"))
+	assert.NoError(t, err)
 
 	first, _, err := loader.Read(config.Atomic(config.Key("item")))
 	assert.NoError(t, err)
 	firstVersion := first.(*revision.Descriptor).Revision()
-	assert.NoError(t, loader.Write(first, []byte("second")))
+
+	_, err = loader.Write(first, []byte("second"))
+	assert.NoError(t, err)
 
 	second, _, err := loader.Read(config.Atomic(config.Key("item")))
 	assert.NoError(t, err)
@@ -142,11 +143,15 @@ func TestAtomicVersionsIncrementPerRecord(t *testing.T) {
 	assert.True(t, expectedSecond.Equal(secondVersion))
 	assert.NoError(t, loader.Delete(second))
 
-	assert.NoError(t, loader.Write(config.Atomic(config.Key("item")), []byte("third")))
+	_, err = loader.Write(config.Atomic(config.Key("item")), []byte("third"))
+	assert.NoError(t, err)
 	third, _, err := loader.Read(config.Atomic(config.Key("item")))
 	assert.NoError(t, err)
 	assert.False(t, secondVersion.Equal(third.(*revision.Descriptor).Revision()))
-	assert.ErrorIs(t, loader.Write(second, []byte("stale")), config.ErrConflict)
+
+	failed, err := loader.Write(second, []byte("stale"))
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 }
 
 func TestAtomicWriteSerializesCheckAndPut(t *testing.T) {
@@ -162,7 +167,9 @@ func TestAtomicWriteSerializesCheckAndPut(t *testing.T) {
 
 	loader, err := db.Open("myapp", "concurrent")
 	assert.NoError(t, err)
-	assert.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+
+	_, err = loader.Write(config.Key("item"), []byte("initial"))
+	assert.NoError(t, err)
 
 	first, _, err := loader.Read(config.Atomic(config.Key("item")))
 	assert.NoError(t, err)
@@ -171,10 +178,14 @@ func TestAtomicWriteSerializesCheckAndPut(t *testing.T) {
 
 	start := make(chan struct{})
 	results := make(chan error, 2)
+
 	for i, desc := range []config.Descriptor{first, second} {
+
 		go func(value byte, desc config.Descriptor) {
 			<-start
-			results <- loader.Write(desc, []byte{value})
+			_, err := loader.Write(desc, []byte{value})
+			results <- err
+
 		}(byte(i), desc)
 	}
 	close(start)

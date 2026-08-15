@@ -217,12 +217,12 @@ func (t *tracedStore) List(mods ...config.ListModifier) ([]config.Descriptor, er
 	return descs, err
 }
 
-func (t *tracedStore) Marshal(desc config.Descriptor, value interface{}) error {
+func (t *tracedStore) Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
 	key := fmt.Sprint(desc)
 	t.logStart("Marshal", key)
-	err := t.store.Marshal(desc, value)
-	t.logEnd("Marshal", key, err, nil)
-	return err
+	written, err := t.store.Marshal(desc, value)
+	t.logEnd("Marshal", key, err, written)
+	return written, err
 }
 
 func (t *tracedStore) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {

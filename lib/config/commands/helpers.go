@@ -11,7 +11,7 @@ import (
 )
 
 type storeIface interface {
-	Marshal(desc config.Descriptor, value interface{}) error
+	Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error)
 }
 
 type storeIfaceList interface {

@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
+	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,10 +23,12 @@ type conditionalObject struct {
 }
 
 type conditionalHandler struct {
-	mu       sync.Mutex
-	objects  map[string]conditionalObject
-	revision int
-	weak     bool
+	mu            sync.Mutex
+	objects       map[string]conditionalObject
+	revision      int
+	weak          bool
+	omitWriteETag bool
+	weakWriteETag bool
 }
 
 func newConditionalHandler() *conditionalHandler {
@@ -66,7 +70,15 @@ func (h *conditionalHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.revision++
-		h.objects[r.URL.Path] = conditionalObject{data: data, etag: fmt.Sprintf("\"%d\"", h.revision)}
+		written := conditionalObject{data: data, etag: fmt.Sprintf("\"%d\"", h.revision)}
+		h.objects[r.URL.Path] = written
+		if !h.omitWriteETag {
+			etag := written.etag
+			if h.weakWriteETag {
+				etag = "W/" + etag
+			}
+			w.Header().Set("ETag", etag)
+		}
 		if found {
 			w.WriteHeader(http.StatusNoContent)
 		} else {
@@ -102,19 +114,27 @@ func TestWebDAVAtomicConditions(t *testing.T) {
 	loader, err := workspace.Open("app")
 	require.NoError(t, err)
 
-	require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+	written, err := loader.Write(config.Key("item"), []byte("initial"))
+	require.NoError(t, err)
+	require.True(t, config.IsAtomic(written))
 	first, _, err := loader.Read(config.Atomic(config.Key("item")))
 	require.NoError(t, err)
 	second, _, err := loader.Read(config.Atomic(config.Key("item")))
 	require.NoError(t, err)
-	require.NoError(t, loader.Write(first, []byte("updated")))
-	err = loader.Write(second, []byte("stale"))
+
+	next, err := loader.Write(first, []byte("updated"))
+	require.NoError(t, err)
+	require.True(t, config.IsAtomic(next))
+	failed, err := loader.Write(second, []byte("stale"))
 	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 	var conflict *config.ConflictError
 	require.ErrorAs(t, err, &conflict)
 	require.NotNil(t, conflict.Current)
 	assert.Equal(t, "item", conflict.Current.Key())
-	require.NoError(t, loader.Write(conflict.Current, []byte("retried")))
+
+	_, err = loader.Write(conflict.Current, []byte("retried"))
+	require.NoError(t, err)
 	err = loader.Delete(conflict.Current)
 	require.ErrorIs(t, err, config.ErrConflict)
 	var deleteConflict *config.ConflictError
@@ -122,8 +142,13 @@ func TestWebDAVAtomicConditions(t *testing.T) {
 	require.NotNil(t, deleteConflict.Current)
 	require.NoError(t, loader.Delete(deleteConflict.Current))
 
-	require.NoError(t, loader.Write(config.Atomic(config.Key("created")), []byte("new")))
-	assert.ErrorIs(t, loader.Write(config.Atomic(config.Key("created")), []byte("duplicate")), config.ErrConflict)
+	created, err := loader.Write(config.Atomic(config.Key("created")), []byte("new"))
+	require.NoError(t, err)
+	require.True(t, config.IsAtomic(created))
+
+	failed, err = loader.Write(config.Atomic(config.Key("created")), []byte("duplicate"))
+	assert.ErrorIs(t, err, config.ErrConflict)
+	assert.Nil(t, failed)
 	latest, _, err := loader.Read(config.Atomic(config.Key("created")))
 	require.NoError(t, err)
 	require.NoError(t, loader.Delete(latest))
@@ -132,7 +157,9 @@ func TestWebDAVAtomicConditions(t *testing.T) {
 }
 
 func TestWebDAVListDataDescriptorMatchesAtomicCapability(t *testing.T) {
+
 	for _, enabled := range []bool{true, false} {
+
 		t.Run(fmt.Sprintf("atomic=%t", enabled), func(t *testing.T) {
 			handler := newConditionalHandler()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +182,8 @@ func TestWebDAVListDataDescriptorMatchesAtomicCapability(t *testing.T) {
 			require.NoError(t, err)
 			loader, err := workspace.Open("app")
 			require.NoError(t, err)
-			require.NoError(t, loader.Write(config.Key("item"), []byte("initial")))
+			_, err = loader.Write(config.Key("item"), []byte("initial"))
+			require.NoError(t, err)
 
 			var listed config.Descriptor
 			keys, err := loader.List(config.WithData(func(desc config.Descriptor, data []byte) error {
@@ -169,10 +197,12 @@ func TestWebDAVListDataDescriptorMatchesAtomicCapability(t *testing.T) {
 			_, atomic := listed.(config.AtomicDescriptor)
 			assert.Equal(t, enabled, atomic)
 
-			require.NoError(t, loader.Write(config.Key("item"), []byte("changed")))
-			err = loader.Write(listed, []byte("listed"))
+			_, err = loader.Write(config.Key("item"), []byte("changed"))
+			require.NoError(t, err)
+			failed, err := loader.Write(listed, []byte("listed"))
 			if enabled {
 				assert.ErrorIs(t, err, config.ErrConflict)
+				assert.Nil(t, failed)
 			} else {
 				assert.NoError(t, err)
 			}
@@ -198,12 +228,87 @@ func TestWebDAVAtomicRequiresOneEndpointAndStrongETag(t *testing.T) {
 	require.NoError(t, err)
 	loader, err = single.Open("app")
 	require.NoError(t, err)
-	require.NoError(t, loader.Write(config.Key("item"), []byte("value")))
+
+	_, err = loader.Write(config.Key("item"), []byte("value"))
+	require.NoError(t, err)
 	handler.mu.Lock()
 	handler.weak = true
 	handler.mu.Unlock()
 	_, _, err = loader.Read(config.Atomic(config.Key("item")))
 	assert.ErrorIs(t, err, config.ErrAtomicUnsupported)
+}
+
+func TestWebDAVAtomicWriteRequiresStrongResponseETag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*conditionalHandler)
+	}{
+		{name: "missing", set: func(h *conditionalHandler) { h.omitWriteETag = true }},
+		{name: "weak", set: func(h *conditionalHandler) { h.weakWriteETag = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := newConditionalHandler()
+			tc.set(handler)
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			endpoint, err := url.Parse(server.URL + "/")
+			require.NoError(t, err)
+			workspace, err := New([]Endpoint{{URL: endpoint}})
+			require.NoError(t, err)
+			loader, err := workspace.Open("app")
+			require.NoError(t, err)
+
+			written, err := loader.Write(config.Atomic(config.Key("item")), []byte("value"))
+			assert.ErrorIs(t, err, config.ErrAtomicUnsupported)
+			assert.Nil(t, written)
+
+			written, err = loader.Write(config.Key("plain"), []byte("plain value"))
+			require.NoError(t, err)
+			assert.False(t, config.IsAtomic(written))
+
+			_, data, err := loader.Read(config.Key("item"))
+			require.NoError(t, err)
+			assert.Equal(t, []byte("value"), data)
+		})
+	}
+}
+
+func TestWebDAVUnobservedAtomicWriteDoesNotLeaveMultiLock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*conditionalHandler)
+	}{
+		{name: "missing", set: func(h *conditionalHandler) { h.omitWriteETag = true }},
+		{name: "weak", set: func(h *conditionalHandler) { h.weakWriteETag = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := newConditionalHandler()
+			tc.set(handler)
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			endpoint, err := url.Parse(server.URL + "/")
+			require.NoError(t, err)
+			workspace, err := New([]Endpoint{{URL: endpoint}})
+			require.NoError(t, err)
+			loader, err := workspace.Open("app")
+			require.NoError(t, err)
+			store := config.OpenMulti(loader, marshal.Json)
+
+			written, err := store.Marshal(config.Key("plain"), map[string]string{"value": "plain"})
+			require.NoError(t, err)
+			assert.Equal(t, "plain", written.Key())
+			_, _, err = loader.Read(config.Key("plain.__lock"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+
+			written, err = store.Marshal(config.Atomic(config.Key("atomic")), map[string]string{"value": "atomic"})
+			assert.ErrorIs(t, err, config.ErrAtomicUnsupported)
+			assert.Nil(t, written)
+			_, _, err = loader.Read(config.Key("atomic.__lock"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+			_, _, err = loader.Read(config.Key("atomic.json"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
 }
 
 func TestReadEndpointKeepsRequestAliveWhileReadingBody(t *testing.T) {
@@ -353,6 +458,7 @@ func TestWebDAVPathsPreserveLogicalComponents(t *testing.T) {
 	}
 
 	for _, tc := range tests {
+
 		t.Run(tc.name, func(t *testing.T) {
 			loader, err := client.Open(tc.app, tc.namespace...)
 			require.NoError(t, err)
@@ -361,7 +467,8 @@ func TestWebDAVPathsPreserveLogicalComponents(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, []byte("response"), data)
 			} else {
-				require.NoError(t, loader.Write(config.Key(tc.key), []byte(tc.writeValue)))
+				_, err := loader.Write(config.Key(tc.key), []byte(tc.writeValue))
+				require.NoError(t, err)
 			}
 			request := <-requests
 			assert.Equal(t, tc.wantPath, request.path)

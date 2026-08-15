@@ -14,8 +14,7 @@ type sampleValue struct {
 func TestStoreWithoutAtomicRetainsPointer(t *testing.T) {
 	store := newStoreTest(t, WithAtomic(false))
 	value := &sampleValue{Name: "a"}
-
-	err := store.Marshal(config.Key("k"), value)
+	_, err := store.Marshal(config.Key("k"), value)
 	assert.NoError(t, err)
 
 	value.Name = "b"
@@ -33,7 +32,9 @@ func TestAtomicStoreRetainsMutableReferences(t *testing.T) {
 
 	store := newStoreTest(t)
 	original := &mutableValue{Names: map[string]string{"name": "initial"}}
-	assert.NoError(t, store.Marshal(config.Key("k"), original))
+
+	_, err := store.Marshal(config.Key("k"), original)
+	assert.NoError(t, err)
 	original.Names["name"] = "outside"
 
 	var observed mutableValue
@@ -47,7 +48,8 @@ func TestAtomicStoreRetainsMutableReferences(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "updated", stored.Names["name"])
 
-	assert.NoError(t, store.Marshal(desc, observed))
+	_, err = store.Marshal(desc, observed)
+	assert.NoError(t, err)
 	var afterCommit mutableValue
 	_, err = store.Unmarshal(config.Key("k"), &afterCommit)
 	assert.NoError(t, err)
@@ -57,8 +59,7 @@ func TestAtomicStoreRetainsMutableReferences(t *testing.T) {
 func TestStoreRoundTripValue(t *testing.T) {
 	store := newStoreTest(t)
 	value := sampleValue{Name: "value"}
-
-	err := store.Marshal(config.Key("k"), value)
+	_, err := store.Marshal(config.Key("k"), value)
 	assert.NoError(t, err)
 
 	var out sampleValue
@@ -70,8 +71,7 @@ func TestStoreRoundTripValue(t *testing.T) {
 func TestStoreTypeMismatch(t *testing.T) {
 	store := newStoreTest(t)
 	value := sampleValue{Name: "value"}
-
-	err := store.Marshal(config.Key("k"), value)
+	_, err := store.Marshal(config.Key("k"), value)
 	assert.NoError(t, err)
 
 	var out int

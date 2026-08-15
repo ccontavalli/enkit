@@ -51,7 +51,7 @@ func TestOpenDir(t *testing.T) {
 	assert.True(t, os.IsNotExist(err))
 
 	quote := []byte("the burden of proof has to be placed on authority, and that it should be dismantled if that burden cannot be met")
-	err = hd.Write(config.Key("test"), quote)
+	_, err = hd.Write(config.Key("test"), quote)
 	assert.Nil(t, err)
 
 	_, data, err = hd.Read(config.Key("test"))
@@ -70,15 +70,25 @@ func TestOpenDir(t *testing.T) {
 	assert.Equal(t, []string{}, confs)
 }
 
+func TestAtomicSupportResolvedAtConstruction(t *testing.T) {
+	assert.Equal(t, atomicPlatformSupported, New("").atomic)
+	assert.False(t, New("", WithAtomic(false)).atomic)
+	assert.Equal(t, atomicPlatformSupported, New("", WithAtomic(true)).atomic)
+
+	store, err := OpenDir(t.TempDir())
+	require.NoError(t, err)
+	assert.Equal(t, atomicPlatformSupported, store.atomic)
+}
+
 func TestOpenDirStreamsKeysWithCallback(t *testing.T) {
 	hd, err := OpenDir(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hd.Write(config.Key("one"), []byte("1")); err != nil {
+	if _, err := hd.Write(config.Key("one"), []byte("1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := hd.Write(config.Key("two"), []byte("2")); err != nil {
+	if _, err := hd.Write(config.Key("two"), []byte("2")); err != nil {
 		t.Fatal(err)
 	}
 	var seen []string
@@ -167,7 +177,9 @@ func TestDirectoryStreamIO(t *testing.T) {
 func TestDirectoryStreamAbortPreservesExistingValue(t *testing.T) {
 	hd, err := OpenDir(t.TempDir())
 	assert.NoError(t, err)
-	assert.NoError(t, hd.Write(config.Key("streamed"), []byte("original")))
+
+	_, err = hd.Write(config.Key("streamed"), []byte("original"))
+	assert.NoError(t, err)
 
 	writer, err := hd.Writer(config.Key("streamed"))
 	assert.NoError(t, err)
@@ -190,8 +202,7 @@ func TestDirectoryStoreEncodesParentTraversalAsFlatKey(t *testing.T) {
 
 	hd, err := OpenDir(dir)
 	assert.Nil(t, err)
-
-	err = hd.Write(config.Key("../escape"), []byte("payload"))
+	_, err = hd.Write(config.Key("../escape"), []byte("payload"))
 	assert.NoError(t, err)
 
 	data, err := os.ReadFile(filepath.Join(dir, "..%2Fescape"))
@@ -217,8 +228,7 @@ func TestDirectoryStoreEncodesSymlinkPathAsFlatKey(t *testing.T) {
 
 	hd, err := OpenDir(root)
 	assert.Nil(t, err)
-
-	err = hd.Write(config.Key("escape/payload"), []byte("payload"))
+	_, err = hd.Write(config.Key("escape/payload"), []byte("payload"))
 	assert.NoError(t, err)
 
 	data, err := os.ReadFile(filepath.Join(root, "escape%2Fpayload"))
@@ -234,7 +244,9 @@ func TestWorkspaceSeparatesScopeComponentsFromFlatKeys(t *testing.T) {
 	workspace := New(root)
 	loader, err := workspace.Open("app/name", "namespace/name")
 	require.NoError(t, err)
-	require.NoError(t, loader.Write(config.Key("key/name%"), []byte("payload")))
+
+	_, err = loader.Write(config.Key("key/name%"), []byte("payload"))
+	require.NoError(t, err)
 
 	physical := filepath.Join(root, "app%2Fname", "namespace%2Fname", "key%2Fname%25")
 	data, err := os.ReadFile(physical)
@@ -258,7 +270,9 @@ func TestWorkspaceRawCodecAccessesLegacyKeyNames(t *testing.T) {
 	workspace := New(root, WithKeyCodec(config.IdentityKeyCodec{}))
 	loader, err := workspace.Open("app", "namespace")
 	require.NoError(t, err)
-	require.NoError(t, loader.Write(config.Key("legacy%name"), []byte("payload")))
+
+	_, err = loader.Write(config.Key("legacy%name"), []byte("payload"))
+	require.NoError(t, err)
 
 	_, err = os.Stat(filepath.Join(root, "app", "namespace", "legacy%name"))
 	require.NoError(t, err)
@@ -297,7 +311,9 @@ func TestWorkspaceScopeCodecAccessesLegacyDirectoryNames(t *testing.T) {
 	workspace := New(root, WithScopeCodec(config.IdentityKeyCodec{}))
 	loader, err := workspace.Open("app%name", "namespace%name")
 	require.NoError(t, err)
-	require.NoError(t, loader.Write(config.Key("key"), []byte("payload")))
+
+	_, err = loader.Write(config.Key("key"), []byte("payload"))
+	require.NoError(t, err)
 
 	_, err = os.Stat(filepath.Join(root, "app%name", "namespace%name", "key"))
 	require.NoError(t, err)
@@ -324,8 +340,7 @@ func TestDirectoryStoreCloseMakesFutureOperationsFail(t *testing.T) {
 
 	_, _, err = hd.Read(config.Key("test"))
 	assert.ErrorIs(t, err, fs.ErrClosed)
-
-	err = hd.Write(config.Key("test"), []byte("payload"))
+	_, err = hd.Write(config.Key("test"), []byte("payload"))
 	assert.ErrorIs(t, err, fs.ErrClosed)
 
 	_, err = hd.List()

@@ -31,16 +31,16 @@ func (m *testStoreOnlyMetadata) List(mods ...config.ListModifier) ([]config.Desc
 	return descs, nil
 }
 
-func (m *testStoreOnlyMetadata) Marshal(desc config.Descriptor, value interface{}) error {
+func (m *testStoreOnlyMetadata) Marshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
 	state, err := json.Marshal(value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if m.values == nil {
 		m.values = map[string][]byte{}
 	}
 	m.values[desc.Key()] = state
-	return nil
+	return desc, nil
 }
 
 func (m *testStoreOnlyMetadata) Unmarshal(desc config.Descriptor, value interface{}) (config.Descriptor, error) {
