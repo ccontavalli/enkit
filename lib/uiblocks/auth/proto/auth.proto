@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package enkit.uiblocks.auth;
+
+option go_package = "github.com/ccontavalli/enkit/lib/uiblocks/auth/proto;authpb";
+
+service AuthService {
+  rpc GetAuthMethods(GetAuthMethodsRequest) returns (GetAuthMethodsResponse);
+  rpc RequestEmailLogin(RequestEmailLoginRequest) returns (RequestEmailLoginResponse);
+  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
+  rpc GetProfile(GetProfileRequest) returns (Profile);
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+}
+
+enum AuthMethodKind {
+  AUTH_METHOD_KIND_UNSPECIFIED = 0;
+  AUTH_METHOD_KIND_EMAIL = 1;
+  AUTH_METHOD_KIND_OAUTH = 2;
+  AUTH_METHOD_KIND_REDIRECT = 3;
+}
+
+message AuthMethod {
+  string id = 1;
+  AuthMethodKind kind = 2;
+  string display_name = 3;
+  string auth_url = 4;
+}
+
+message GetAuthMethodsRequest {
+  string target = 1;
+}
+
+message GetAuthMethodsResponse {
+  repeated AuthMethod methods = 1;
+  // Target is the server-resolved redirect target. Clients must use this
+  // value, never the untrusted value from the browser URL.
+  string target = 2;
+}
+
+message RequestEmailLoginRequest {
+  string email = 1;
+  string target = 2;
+}
+
+message RequestEmailLoginResponse {
+  int32 resend_cooldown_seconds = 1;
+}
+
+message ValidateTokenRequest {
+  string token = 1;
+}
+
+message ValidateTokenResponse {
+  Profile profile = 1;
+  string target = 2;
+  string token_kind = 3;
+  map<string, string> token_metadata = 4;
+}
+
+message GetProfileRequest {}
+
+message Profile {
+  string email = 1;
+  string username = 2;
+  string organization = 3;
+  repeated string groups = 4;
+}
+
+message LogoutRequest {}
+
+message LogoutResponse {}

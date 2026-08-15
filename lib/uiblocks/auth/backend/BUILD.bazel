@@ -1,0 +1,61 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "backend",
+    srcs = [
+        "authorization.go",
+        "doc.go",
+        "flags.go",
+        "oauth_routes.go",
+        "options.go",
+        "server.go",
+        "target.go",
+    ],
+    importpath = "github.com/ccontavalli/enkit/lib/uiblocks/auth/backend",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//lib/kflags",
+        "//lib/khttp/kcookie",
+        "//lib/khttp/kgrpc",
+        "//lib/oauth",
+        "//lib/oauth/authorization",
+        "//lib/oauth/ogrpc",
+        "//lib/oauth/omail",
+        "//lib/oauth/providers",
+        "//lib/srand",
+        "//lib/uiblocks/auth/proto",
+        "@com_github_pelletier_go_toml//:go-toml",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//metadata",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+go_test(
+    name = "backend_test",
+    srcs = [
+        "flags_test.go",
+        "security_test.go",
+        "server_test.go",
+    ],
+    embed = [":backend"],
+    deps = [
+        "//lib/config/memory",
+        "//lib/kflags",
+        "//lib/khttp/kcookie",
+        "//lib/logger",
+        "//lib/oauth",
+        "//lib/oauth/authorization",
+        "//lib/oauth/omail",
+        "//lib/oauth/providers",
+        "//lib/token",
+        "//lib/uiblocks/auth/proto",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//metadata",
+        "@org_golang_google_grpc//status",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
