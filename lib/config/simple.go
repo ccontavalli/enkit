@@ -21,7 +21,8 @@ func OpenSimple(loader Loader, marshaller marshal.FileMarshaller) *SimpleStore {
 
 // OpenSimpleWithOptions returns a Store backed by the provided Loader and options.
 func OpenSimpleWithOptions(loader Loader, marshaller marshal.FileMarshaller, opts ...StoreOption) *SimpleStore {
-	options := applyStoreOptions(opts...)
+	options := defaultStoreOptions()
+	StoreOptions(opts).Apply(&options)
 	return &SimpleStore{
 		loader:     loader,
 		marshaller: marshaller,

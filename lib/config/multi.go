@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -13,15 +14,18 @@ import (
 )
 
 const (
-	multiLockSuffix = ".__lock"
-	multiLockRetry  = 10 * time.Millisecond
-	multiLockWait   = 10 * time.Second
+	multiLockSuffix  = ".__lock"
+	multiLockVersion = byte(1)
+	multiLockSize    = 9
 )
 
 type MultiFormat struct {
-	loader     Loader
-	marshaller []marshal.FileMarshaller
-	keyCodec   KeyCodec
+	loader      Loader
+	marshaller  []marshal.FileMarshaller
+	keyCodec    KeyCodec
+	lockRetry   time.Duration
+	lockTimeout time.Duration
+	now         TimeSource
 }
 
 // OpenMulti returns a Store backed by the provided Loader.
@@ -34,8 +38,24 @@ func OpenMultiWithOptions(loader Loader, marshaller []marshal.FileMarshaller, op
 	if len(marshaller) <= 0 {
 		marshaller = marshal.Known
 	}
-	options := applyStoreOptions(opts...)
-	return &MultiFormat{loader: loader, marshaller: marshaller, keyCodec: options.keyCodec}
+	options := defaultStoreOptions()
+	StoreOptions(opts).Apply(&options)
+	lockRetry := options.multiLockRetry
+	if lockRetry == 0 {
+		lockRetry = DefaultMultiLockRetry
+	}
+	lockTimeout := options.multiLockTimeout
+	if lockTimeout == 0 {
+		lockTimeout = DefaultMultiLockTimeout
+	}
+	return &MultiFormat{
+		loader:      loader,
+		marshaller:  marshaller,
+		keyCodec:    options.keyCodec,
+		lockRetry:   lockRetry,
+		lockTimeout: lockTimeout,
+		now:         options.now,
+	}
 }
 
 type multiWorkspace struct {
@@ -76,9 +96,15 @@ func (m *multiWorkspace) Close() error {
 
 // NewMulti returns a StoreWorkspace that wraps a LoaderWorkspace with a Multi store.
 func NewMulti(workspace LoaderWorkspace, marshaller ...marshal.FileMarshaller) StoreWorkspace {
+	return NewMultiWithOptions(workspace, marshaller)
+}
+
+// NewMultiWithOptions returns a Multi store workspace configured with options.
+func NewMultiWithOptions(workspace LoaderWorkspace, marshaller []marshal.FileMarshaller, opts ...StoreOption) StoreWorkspace {
 	return &multiWorkspace{
 		workspace:  workspace,
 		marshaller: marshaller,
+		options:    opts,
 	}
 }
 
@@ -293,40 +319,65 @@ func (ss *MultiFormat) pathForKey(key string, m marshal.FileMarshaller) (string,
 	return encoded + "." + m.Extension(), nil
 }
 
+func encodeMultiLock(expires time.Time) []byte {
+	data := make([]byte, multiLockSize)
+	data[0] = multiLockVersion
+	binary.BigEndian.PutUint64(data[1:], uint64(expires.UnixNano()))
+	return data
+}
+
+func multiLockExpired(data []byte, now time.Time) bool {
+	if len(data) != multiLockSize || data[0] != multiLockVersion {
+		// Locks created before leases were introduced had no data. Unknown lock
+		// encodings are also safe to recover through an atomic takeover.
+		return true
+	}
+	expires := int64(binary.BigEndian.Uint64(data[1:]))
+	return !now.Before(time.Unix(0, expires))
+}
+
+func (ss *MultiFormat) acquireMutationLock(lockKey Key, deadline time.Time) (Descriptor, error) {
+	for {
+		now := ss.now()
+		lease := encodeMultiLock(now.Add(ss.lockTimeout))
+		err := ss.loader.Write(Atomic(lockKey), lease)
+		if errors.Is(err, ErrConflict) {
+			current, data, readErr := ss.loader.Read(Atomic(lockKey))
+			switch {
+			case errors.Is(readErr, os.ErrNotExist):
+				continue
+			case readErr != nil:
+				return nil, readErr
+			case multiLockExpired(data, now):
+				err = ss.loader.Write(current, lease)
+			}
+		}
+		if err == nil {
+			lock, _, err := ss.loader.Read(Atomic(lockKey))
+			return lock, err
+		}
+		if !errors.Is(err, ErrConflict) {
+			return nil, err
+		}
+		if !ss.now().Before(deadline) {
+			return nil, fmt.Errorf("config: coordination lock %q is still held", lockKey.Key())
+		}
+		time.Sleep(ss.lockRetry)
+	}
+}
+
 func (ss *MultiFormat) withMutationLock(key string, required bool, mutate func() error) (err error) {
 	base, err := ss.pathForKey(key, nil)
 	if err != nil {
 		return err
 	}
 	lockKey := Key(base + multiLockSuffix)
-	deadline := time.Now().Add(multiLockWait)
-	for {
-		err = ss.loader.Write(Atomic(lockKey), nil)
-		if err == nil {
-			break
-		}
-		if errors.Is(err, ErrAtomicUnsupported) {
-			if required {
-				return err
-			}
-			return mutate()
-		}
-		if !errors.Is(err, ErrConflict) {
-			return err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("config: coordination lock %q is still held", lockKey.Key())
-		}
-		time.Sleep(multiLockRetry)
-	}
-
-	lock, _, err := ss.loader.Read(Atomic(lockKey))
+	lock, err := ss.acquireMutationLock(lockKey, ss.now().Add(ss.lockTimeout))
 	if err != nil {
-		cleanupErr := ss.loader.Delete(lockKey)
-		if errors.Is(err, ErrAtomicUnsupported) && !required && cleanupErr == nil {
+		if errors.Is(err, ErrAtomicUnsupported) && !required {
 			return mutate()
 		}
-		return combineMutationErrors(err, cleanupErr)
+		return err
 	}
 	defer func() {
 		err = combineMutationErrors(err, ss.loader.Delete(lock))

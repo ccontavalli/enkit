@@ -222,7 +222,9 @@ type Store interface {
 	//
 	// Checksum and ChecksumAlgorithm report the checksum metadata the backend
 	// computed and stored for the object. Stat must not depend on the client
-	// having provided a checksum and must not read blob payload bytes.
+	// having provided a checksum and must not read blob payload bytes. Stores
+	// that cannot provide this metadata return ErrMetadataUnsupported; callers
+	// that require Stat must select a backend and layout that support it.
 	Stat(desc Descriptor) (Stat, error)
 
 	// DownloadURL returns a browser-compatible URL to download the blob

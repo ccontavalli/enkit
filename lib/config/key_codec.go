@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // KeyCodec transforms flat logical keys to and from a backend representation.
@@ -35,11 +36,27 @@ func (defaultKeyCodec) Decode(key string) (string, error) {
 }
 
 type storeOptions struct {
-	keyCodec KeyCodec
+	keyCodec         KeyCodec
+	multiLockRetry   time.Duration
+	multiLockTimeout time.Duration
+	now              TimeSource
 }
+
+// TimeSource returns the current time.
+type TimeSource func() time.Time
 
 // StoreOption configures logical store wrappers.
 type StoreOption func(*storeOptions)
+
+// StoreOptions applies a sequence of options to a logical store wrapper.
+type StoreOptions []StoreOption
+
+// Apply applies the options to the provided store configuration.
+func (opts StoreOptions) Apply(target *storeOptions) {
+	for _, opt := range opts {
+		opt(target)
+	}
+}
 
 // WithKeyCodec applies an explicit key transformation in SimpleStore and
 // MultiStore. Concrete backends independently remain responsible for physical
@@ -53,16 +70,48 @@ func WithKeyCodec(codec KeyCodec) StoreOption {
 	}
 }
 
-func defaultStoreOptions() storeOptions {
-	return storeOptions{keyCodec: IdentityKeyCodec{}}
+// WithMultiLockRetry sets how long MultiFormat waits between attempts to
+// acquire a coordination lock. The default is ten milliseconds.
+func WithMultiLockRetry(retry time.Duration) StoreOption {
+	if retry <= 0 {
+		panic("MultiFormat lock retry must be positive")
+	}
+	return func(o *storeOptions) {
+		o.multiLockRetry = retry
+	}
 }
 
-func applyStoreOptions(opts ...StoreOption) storeOptions {
-	options := defaultStoreOptions()
-	for _, opt := range opts {
-		opt(&options)
+// WithMultiLockTimeout sets how long a MultiFormat coordination lock remains
+// valid if its holder does not release it. Mutations are expected to complete
+// within this duration. The default is one minute.
+func WithMultiLockTimeout(timeout time.Duration) StoreOption {
+	if timeout <= 0 {
+		panic("MultiFormat lock timeout must be positive")
 	}
-	return options
+	return func(o *storeOptions) {
+		o.multiLockTimeout = timeout
+	}
+}
+
+// WithTimeSource overrides the clock used by MultiFormat coordination locks.
+func WithTimeSource(now TimeSource) StoreOption {
+	return func(o *storeOptions) {
+		o.now = now
+	}
+}
+
+// DefaultMultiLockRetry is the default delay between coordination lock attempts.
+const DefaultMultiLockRetry = 10 * time.Millisecond
+
+// DefaultMultiLockTimeout is the default validity and acquisition timeout for
+// a coordination lock.
+const DefaultMultiLockTimeout = time.Minute
+
+func defaultStoreOptions() storeOptions {
+	return storeOptions{
+		keyCodec: IdentityKeyCodec{},
+		now:      time.Now,
+	}
 }
 
 // DefaultKeyCodec returns the standard key encoder/decoder.

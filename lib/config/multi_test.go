@@ -1,15 +1,18 @@
 package config_test
 
 import (
+	"encoding/binary"
 	"io/ioutil"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type InnerTestConfig struct {
@@ -174,6 +177,31 @@ func TestMultiHidesCoordinationKeys(t *testing.T) {
 		assert.Equal(t, "b", descs[0].Key())
 		assert.Equal(t, "item.__lock", descs[1].Key())
 	}
+}
+
+func TestMultiRecoversLegacyCoordinationLock(t *testing.T) {
+	loader := memoryLoader(t)
+	store := config.OpenMulti(loader, marshal.Toml)
+	require.NoError(t, loader.Write(config.Atomic(config.Key("item.__lock")), nil))
+
+	require.NoError(t, store.Marshal(config.Atomic(config.Key("item")), TestConfig{Key: "item"}))
+
+	_, _, err := loader.Read(config.Key("item.__lock"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestMultiRecoversExpiredCoordinationLock(t *testing.T) {
+	loader := memoryLoader(t)
+	store := config.OpenMulti(loader, marshal.Toml)
+	lock := make([]byte, 9)
+	lock[0] = 1
+	binary.BigEndian.PutUint64(lock[1:], uint64(time.Now().Add(-time.Minute).UnixNano()))
+	require.NoError(t, loader.Write(config.Atomic(config.Key("item.__lock")), lock))
+
+	require.NoError(t, store.Marshal(config.Atomic(config.Key("item")), TestConfig{Key: "item"}))
+
+	_, _, err := loader.Read(config.Key("item.__lock"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }
 
 func TestMultiKeyWithColon(t *testing.T) {
