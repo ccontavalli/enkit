@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/cryptstore"
@@ -23,7 +24,31 @@ func TestDefaultFlags(t *testing.T) {
 	flags := DefaultFlags()
 	assert.NotEmpty(t, flags.StoreType)
 	assert.NotNil(t, flags.Crypt)
+	assert.Equal(t, config.DefaultMultiLockRetry, flags.MultiLockRetry)
+	assert.Equal(t, config.DefaultMultiLockTimeout, flags.MultiLockTimeout)
 	// On non-GCE environment (CI/local), likely "directory".
+}
+
+func TestNewMultiStoreLockOptions(t *testing.T) {
+	flags := DefaultFlags()
+	flags.StoreType = "memory:multi"
+	flags.MultiLockRetry = time.Millisecond
+	flags.MultiLockTimeout = time.Second
+
+	workspace, err := NewStore(
+		testRng(),
+		FromFlags(flags),
+		WithMultiLockRetry(2*time.Millisecond),
+		WithMultiLockTimeout(2*time.Second),
+		WithTimeSource(func() time.Time { return time.Unix(123, 0) }),
+	)
+	assert.NoError(t, err)
+	assert.NotNil(t, workspace)
+
+	_, err = NewStore(testRng(), FromFlags(flags), WithMultiLockRetry(-time.Second))
+	assert.EqualError(t, err, "multi-format lock retry must not be negative")
+	_, err = NewStore(testRng(), FromFlags(flags), WithMultiLockTimeout(-time.Second))
+	assert.EqualError(t, err, "multi-format lock timeout must not be negative")
 }
 
 func TestDefaultConfigFileFlags(t *testing.T) {

@@ -525,6 +525,7 @@ var serveDownloadHeaders = map[string]bool{
 	"Content-Language":    true,
 	"Content-Type":        true,
 	"Expires":             true,
+	"X-Robots-Tag":        true,
 }
 
 func checkSupportedServeHeaders(operation string, headers http.Header, supported map[string]bool) error {

@@ -181,6 +181,7 @@ func TestServeStoreUploadDownload(t *testing.T) {
 		WithDownloadFilename("override.bin"),
 		WithDownloadContentType("application/octet-stream"),
 		WithDownloadHeader("Cache-Control", "no-store"),
+		WithDownloadHeader("X-Robots-Tag", "noindex, nofollow"),
 	)
 	assert.NoError(t, err, "DownloadURL override")
 	if err != nil {
@@ -190,6 +191,7 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	assert.Equal(t, "application/octet-stream", resp.headers.Get("Content-Type"), "unexpected override content-type")
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "override.bin", "unexpected override content-disposition")
 	assert.Equal(t, "no-store", resp.headers.Get("Cache-Control"))
+	assert.Equal(t, "noindex, nofollow", resp.headers.Get("X-Robots-Tag"))
 }
 
 func TestServeStoreRejectsProviderSpecificMetadata(t *testing.T) {

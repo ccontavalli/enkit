@@ -32,6 +32,7 @@ go_test(
         "conformance_test.go",
         "list_options_test.go",
         "memory_test.go",
+        "multi_lock_test.go",
         "multi_test.go",
         "path_test.go",
         "scope_test.go",
