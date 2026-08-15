@@ -13,6 +13,7 @@ package factory
 import (
 	"fmt"
 	"math/rand"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/bbolt"
@@ -39,6 +40,12 @@ type Flags struct {
 	// Atomic enables backend support for atomic descriptors. All clients sharing
 	// one persistent backend must use the same setting.
 	Atomic bool
+	// MultiLockRetry controls how often a multi-format store retries a held
+	// coordination lock.
+	MultiLockRetry time.Duration
+	// MultiLockTimeout controls both the validity of a multi-format coordination
+	// lock and how long a mutation waits to acquire it.
+	MultiLockTimeout time.Duration
 	// Datastore holds Datastore-specific configuration.
 	Datastore *datastore.Flags
 	// Directory holds Directory-specific configuration.
@@ -59,14 +66,16 @@ type Flags struct {
 // By default, it selects the "directory" store type.
 func DefaultFlags() *Flags {
 	return &Flags{
-		StoreType: "directory:toml",
-		Atomic:    true,
-		SQLite:    sqlite.DefaultFlags(),
-		Bbolt:     bbolt.DefaultFlags(),
-		Datastore: datastore.DefaultFlags(),
-		Directory: directory.DefaultFlags(),
-		WebDAV:    webdav.DefaultFlags(),
-		Crypt:     cryptstore.DefaultFlags(),
+		StoreType:        "directory:toml",
+		Atomic:           true,
+		MultiLockRetry:   config.DefaultMultiLockRetry,
+		MultiLockTimeout: config.DefaultMultiLockTimeout,
+		SQLite:           sqlite.DefaultFlags(),
+		Bbolt:            bbolt.DefaultFlags(),
+		Datastore:        datastore.DefaultFlags(),
+		Directory:        directory.DefaultFlags(),
+		WebDAV:           webdav.DefaultFlags(),
+		Crypt:            cryptstore.DefaultFlags(),
 	}
 }
 
@@ -122,6 +131,8 @@ func DefaultAppConfigFlags() *Flags {
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.StringVar(&f.StoreType, prefix+"config-store", f.StoreType, "Type of config store to use (backend[:format] or crypto:backend[:format])")
 	set.BoolVar(&f.Atomic, prefix+"config-store-atomic", f.Atomic, "Enable atomic config operations")
+	set.DurationVar(&f.MultiLockRetry, prefix+"config-store-multi-lock-retry", f.MultiLockRetry, "Delay between attempts to acquire a multi-format config lock")
+	set.DurationVar(&f.MultiLockTimeout, prefix+"config-store-multi-lock-timeout", f.MultiLockTimeout, "Validity and maximum acquisition wait for a multi-format config lock")
 	f.SQLite.Register(set, prefix)
 	f.Bbolt.Register(set, prefix)
 	f.Datastore.Register(set, prefix)
@@ -136,10 +147,13 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 
 // Options holds the internal configuration for the factory.
 type Options struct {
-	Flags    *Flags
-	Rng      *rand.Rand
-	KeyCodec config.KeyCodec
-	Atomic   *bool
+	Flags            *Flags
+	Rng              *rand.Rand
+	KeyCodec         config.KeyCodec
+	Atomic           *bool
+	MultiLockRetry   *time.Duration
+	MultiLockTimeout *time.Duration
+	TimeSource       config.TimeSource
 }
 
 // WithAtomic enables or disables atomic descriptor support in the selected
@@ -147,6 +161,29 @@ type Options struct {
 func WithAtomic(enabled bool) Modifier {
 	return func(o *Options) {
 		o.Atomic = &enabled
+	}
+}
+
+// WithMultiLockRetry overrides how often a multi-format store retries a held
+// coordination lock.
+func WithMultiLockRetry(retry time.Duration) Modifier {
+	return func(o *Options) {
+		o.MultiLockRetry = &retry
+	}
+}
+
+// WithMultiLockTimeout overrides the validity and maximum acquisition wait of
+// a multi-format coordination lock.
+func WithMultiLockTimeout(timeout time.Duration) Modifier {
+	return func(o *Options) {
+		o.MultiLockTimeout = &timeout
+	}
+}
+
+// WithTimeSource overrides the clock used by multi-format coordination locks.
+func WithTimeSource(now config.TimeSource) Modifier {
+	return func(o *Options) {
+		o.TimeSource = now
 	}
 }
 

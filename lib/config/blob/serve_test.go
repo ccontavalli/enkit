@@ -163,7 +163,6 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	resp = fetch(t, downloadURL.String(), rangeHeader)
 	assert.Equal(t, http.StatusPartialContent, resp.status, "unexpected range status")
 	assert.Equal(t, "ell", string(resp.body), "unexpected range body")
-
 	overrideURL, err := store.DownloadURL(Key("item"), WithFilename("override.bin"), WithContentType("application/octet-stream"))
 	assert.NoError(t, err, "DownloadURL override")
 	if err != nil {

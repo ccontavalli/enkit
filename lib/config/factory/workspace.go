@@ -66,18 +66,42 @@ func NewStore(rng *rand.Rand, mods ...Modifier) (config.StoreWorkspace, error) {
 		if err != nil {
 			return nil, err
 		}
-		return storeFromLoaderWorkspace(loaderWorkspace, format)
+		return storeFromLoaderWorkspace(loaderWorkspace, format, opts)
 	default:
 		return nil, fmt.Errorf("unknown config store type: %s", opts.Flags.StoreType)
 	}
 }
 
-func storeFromLoaderWorkspace(workspace config.LoaderWorkspace, format string) (config.StoreWorkspace, error) {
+func storeFromLoaderWorkspace(workspace config.LoaderWorkspace, format string, opts *Options) (config.StoreWorkspace, error) {
 	if format == "" {
 		format = "json"
 	}
 	if format == storeFormatMulti {
-		return config.NewMulti(workspace, marshal.Known...), nil
+		lockRetry := opts.Flags.MultiLockRetry
+		if opts.MultiLockRetry != nil {
+			lockRetry = *opts.MultiLockRetry
+		}
+		lockTimeout := opts.Flags.MultiLockTimeout
+		if opts.MultiLockTimeout != nil {
+			lockTimeout = *opts.MultiLockTimeout
+		}
+		if lockRetry < 0 {
+			return nil, fmt.Errorf("multi-format lock retry must not be negative")
+		}
+		if lockTimeout < 0 {
+			return nil, fmt.Errorf("multi-format lock timeout must not be negative")
+		}
+		storeOptions := config.StoreOptions{}
+		if lockRetry > 0 {
+			storeOptions = append(storeOptions, config.WithMultiLockRetry(lockRetry))
+		}
+		if lockTimeout > 0 {
+			storeOptions = append(storeOptions, config.WithMultiLockTimeout(lockTimeout))
+		}
+		if opts.TimeSource != nil {
+			storeOptions = append(storeOptions, config.WithTimeSource(opts.TimeSource))
+		}
+		return config.NewMultiWithOptions(workspace, marshal.Known, storeOptions...), nil
 	}
 	marshaller, err := marshallerByFormat(format)
 	if err != nil {
