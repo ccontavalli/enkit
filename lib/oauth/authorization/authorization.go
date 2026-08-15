@@ -139,8 +139,8 @@ func ClearMatchers() Modifier {
 // RegisterMatcher adds one matcher compiler to this policy compilation. The
 // compiler must be non-nil and return a non-nil matcher when it succeeds.
 func RegisterMatcher(kind string, compiler MatcherCompiler) Modifier {
+	kind = normalizeMatcherKind(kind)
 	return func(options *options) error {
-		kind = normalizeMatcherKind(kind)
 		if !validMatcherKind(kind) {
 			return fmt.Errorf("invalid matcher name %q", kind)
 		}
@@ -166,6 +166,7 @@ func defaultMatchers() matcherRegistry {
 
 type rule struct {
 	effect  byte
+	kind    string
 	matcher Matcher
 }
 
@@ -226,7 +227,22 @@ func compileRule(value string, matchers matcherRegistry) (rule, error) {
 	if matcher == nil {
 		return rule{}, fmt.Errorf("compile %s matcher: compiler returned no matcher", kind)
 	}
-	return rule{effect: effect, matcher: matcher}, nil
+	return rule{effect: effect, kind: kind, matcher: matcher}, nil
+}
+
+// UsesMatcher reports whether the compiled policy contains a rule using kind.
+// Matcher names are compared using the same normalization as RegisterMatcher.
+func (policy *Policy) UsesMatcher(kind string) bool {
+	if policy == nil {
+		return false
+	}
+	kind = normalizeMatcherKind(kind)
+	for _, current := range policy.rules {
+		if current.kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 // Authorize evaluates the policy against identity. It returns nil when an

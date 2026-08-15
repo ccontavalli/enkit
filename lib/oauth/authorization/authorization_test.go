@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"net/netip"
+	"sync"
 	"testing"
 
 	"github.com/ccontavalli/enkit/lib/kflags"
@@ -54,6 +55,47 @@ func TestCompileValidatesPolicy(t *testing.T) {
 	} {
 		_, err := Compile(WithConfig(config))
 		assert.Error(t, err)
+	}
+}
+
+func TestPolicyReportsUsedMatchers(t *testing.T) {
+	policy, err := Compile(WithConfig(PolicyConfig{Rules: []string{
+		"alice",
+		"+GROUP:operators",
+	}}))
+	require.NoError(t, err)
+
+	assert.True(t, policy.UsesMatcher(MatcherUser))
+	assert.True(t, policy.UsesMatcher(" group "))
+	assert.False(t, policy.UsesMatcher(MatcherDomain))
+	assert.False(t, (*Policy)(nil).UsesMatcher(MatcherUser))
+}
+
+func TestRegisterMatcherModifierCanBeAppliedConcurrently(t *testing.T) {
+	modifier := RegisterMatcher(" PROJECT ", func(value string) (Matcher, error) {
+		return func(context.Context, oauth.Identity) (bool, error) { return value == "enkit", nil }, nil
+	})
+
+	var wait sync.WaitGroup
+	errors := make(chan error, 16)
+	for range 16 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			policy, err := Compile(
+				WithConfig(PolicyConfig{Rules: []string{"+project:enkit"}}),
+				modifier,
+			)
+			if err == nil {
+				err = policy.Authorize(context.Background(), oauth.Identity{})
+			}
+			errors <- err
+		}()
+	}
+	wait.Wait()
+	close(errors)
+	for err := range errors {
+		assert.NoError(t, err)
 	}
 }
 
