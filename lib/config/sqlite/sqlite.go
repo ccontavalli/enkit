@@ -23,6 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
@@ -41,20 +43,50 @@ CREATE TABLE IF NOT EXISTS configs (
 `
 
 type SQLite struct {
-	db *sql.DB
+	db             *sql.DB
+	checkpointStop chan struct{}
+	checkpointDone chan struct{}
+	closeOnce      sync.Once
+	checkpointMu   sync.Mutex
+	lastCheckpoint CheckpointStatus
+}
+
+const backgroundCheckpointInterval = time.Minute
+
+type CheckpointMode string
+
+const (
+	CheckpointPassive  CheckpointMode = "PASSIVE"
+	CheckpointFull     CheckpointMode = "FULL"
+	CheckpointRestart  CheckpointMode = "RESTART"
+	CheckpointTruncate CheckpointMode = "TRUNCATE"
+)
+
+type CheckpointResult struct {
+	Busy               bool
+	LogFrames          int
+	CheckpointedFrames int
+}
+
+type CheckpointStatus struct {
+	Result CheckpointResult
+	At     time.Time
+	Error  string
 }
 
 type options struct {
 	dsn string
 
-	journalMode  string
-	synchronous  string
-	busyTimeout  int
-	maxOpenConns int
-	maxIdleConns int
-	cacheSize    int
-	mmapSize     int
-	tempStore    string
+	journalMode       string
+	synchronous       string
+	busyTimeout       int
+	maxOpenConns      int
+	maxIdleConns      int
+	cacheSize         int
+	mmapSize          int
+	tempStore         string
+	journalSizeLimit  int
+	walAutoCheckpoint int
 }
 
 type Modifier func(*options) error
@@ -85,19 +117,27 @@ type Flags struct {
 	// TempStore configures PRAGMA temp_store (DEFAULT, FILE, MEMORY). Empty
 	// skips the enkit setting, allowing a DSN _pragma value to stand.
 	TempStore string
+	// JournalSizeLimit configures PRAGMA journal_size_limit in bytes. Zero
+	// leaves SQLite's current setting unchanged.
+	JournalSizeLimit int
+	// WALAutoCheckpoint configures PRAGMA wal_autocheckpoint in pages. Zero
+	// leaves SQLite's current setting unchanged.
+	WALAutoCheckpoint int
 }
 
 // DefaultFlags returns a new Flags struct with default values.
 func DefaultFlags() *Flags {
 	return &Flags{
-		JournalMode:   "WAL",
-		Synchronous:   "NORMAL",
-		BusyTimeoutMs: 5000,
-		MaxOpenConns:  8,
-		MaxIdleConns:  8,
-		CacheSize:     -2000,
-		MmapSize:      64 * 1024 * 1024,
-		TempStore:     "MEMORY",
+		JournalMode:       "WAL",
+		Synchronous:       "NORMAL",
+		BusyTimeoutMs:     5000,
+		MaxOpenConns:      8,
+		MaxIdleConns:      8,
+		CacheSize:         -2000,
+		MmapSize:          64 * 1024 * 1024,
+		TempStore:         "MEMORY",
+		JournalSizeLimit:  256 * 1024 * 1024,
+		WALAutoCheckpoint: 1000,
 	}
 }
 
@@ -112,6 +152,8 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.IntVar(&f.CacheSize, prefix+"config-store-sqlite-cache-size", f.CacheSize, "SQLite cache_size pragma (pages; negative means KiB); overrides DSN _pragma, set 0 to leave DSN/default driver behavior unchanged")
 	set.IntVar(&f.MmapSize, prefix+"config-store-sqlite-mmap-size", f.MmapSize, "SQLite mmap_size pragma in bytes; overrides DSN _pragma, set 0 to leave DSN/default driver behavior unchanged")
 	set.StringVar(&f.TempStore, prefix+"config-store-sqlite-temp-store", f.TempStore, "SQLite temp_store pragma (DEFAULT, FILE, MEMORY); overrides DSN _pragma, set empty to leave DSN/default driver behavior unchanged")
+	set.IntVar(&f.JournalSizeLimit, prefix+"config-store-sqlite-journal-size-limit", f.JournalSizeLimit, "SQLite journal_size_limit in bytes; set 0 to leave SQLite's current setting unchanged")
+	set.IntVar(&f.WALAutoCheckpoint, prefix+"config-store-sqlite-wal-autocheckpoint", f.WALAutoCheckpoint, "SQLite WAL auto-checkpoint interval in pages; set 0 to leave SQLite's current setting unchanged")
 	return f
 }
 
@@ -132,6 +174,8 @@ func FromFlags(flags *Flags) Modifier {
 		o.cacheSize = flags.CacheSize
 		o.mmapSize = flags.MmapSize
 		o.tempStore = flags.TempStore
+		o.journalSizeLimit = flags.JournalSizeLimit
+		o.walAutoCheckpoint = flags.WALAutoCheckpoint
 		return nil
 	}
 }
@@ -219,13 +263,35 @@ func WithTempStore(mode string) Modifier {
 	}
 }
 
+// WithJournalSizeLimit sets SQLite's journal_size_limit in bytes.
+func WithJournalSizeLimit(bytes int) Modifier {
+	return func(o *options) error {
+		o.journalSizeLimit = bytes
+		return nil
+	}
+}
+
+// WithWALAutoCheckpoint sets SQLite's WAL auto-checkpoint interval in pages.
+func WithWALAutoCheckpoint(pages int) Modifier {
+	return func(o *options) error {
+		o.walAutoCheckpoint = pages
+		return nil
+	}
+}
+
 // New opens a SQLite database and ensures the schema is ready.
 func New(mods ...Modifier) (*SQLite, error) {
 	db, err := openDB(mods...)
 	if err != nil {
 		return nil, err
 	}
-	return &SQLite{db: db}, nil
+	s := &SQLite{
+		db:             db,
+		checkpointStop: make(chan struct{}),
+		checkpointDone: make(chan struct{}),
+	}
+	go s.runBackgroundCheckpoints()
+	return s, nil
 }
 
 // DefaultPath returns the default sqlite database path for an app/namespace.
@@ -239,7 +305,61 @@ func DefaultPath(app string, namespaces ...string) (string, error) {
 
 // Close releases the underlying database resources.
 func (s *SQLite) Close() error {
+	s.closeOnce.Do(func() { close(s.checkpointStop) })
+	<-s.checkpointDone
 	return s.db.Close()
+}
+
+// Checkpoint requests a WAL checkpoint and reports whether active readers
+// prevented all frames from being checkpointed.
+func (s *SQLite) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error) {
+	switch mode {
+	case CheckpointPassive, CheckpointFull, CheckpointRestart, CheckpointTruncate:
+	default:
+		return CheckpointResult{}, fmt.Errorf("invalid SQLite checkpoint mode %q", mode)
+	}
+	var busy int
+	var result CheckpointResult
+	err := s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+string(mode)+");").Scan(
+		&busy,
+		&result.LogFrames,
+		&result.CheckpointedFrames,
+	)
+	result.Busy = busy != 0
+	s.recordCheckpoint(result, err)
+	return result, err
+}
+
+func (s *SQLite) LastCheckpoint() CheckpointStatus {
+	s.checkpointMu.Lock()
+	defer s.checkpointMu.Unlock()
+	return s.lastCheckpoint
+}
+
+func (s *SQLite) recordCheckpoint(result CheckpointResult, err error) {
+	status := CheckpointStatus{Result: result, At: time.Now().UTC()}
+	if err != nil {
+		status.Error = err.Error()
+	}
+	s.checkpointMu.Lock()
+	s.lastCheckpoint = status
+	s.checkpointMu.Unlock()
+}
+
+func (s *SQLite) runBackgroundCheckpoints() {
+	defer close(s.checkpointDone)
+	ticker := time.NewTicker(backgroundCheckpointInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.checkpointStop:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = s.Checkpoint(ctx, CheckpointPassive)
+			cancel()
+		}
+	}
 }
 
 // Open returns a Loader scoped to the provided app and namespaces.
@@ -501,14 +621,16 @@ func closeStmt(stmt *sql.Stmt) error {
 
 func openDB(mods ...Modifier) (*sql.DB, error) {
 	opts := options{
-		journalMode:  "WAL",
-		synchronous:  "NORMAL",
-		busyTimeout:  5000,
-		maxOpenConns: 8,
-		maxIdleConns: 8,
-		cacheSize:    -2000,
-		mmapSize:     64 * 1024 * 1024,
-		tempStore:    "MEMORY",
+		journalMode:       "WAL",
+		synchronous:       "NORMAL",
+		busyTimeout:       5000,
+		maxOpenConns:      8,
+		maxIdleConns:      8,
+		cacheSize:         -2000,
+		mmapSize:          64 * 1024 * 1024,
+		tempStore:         "MEMORY",
+		journalSizeLimit:  256 * 1024 * 1024,
+		walAutoCheckpoint: 1000,
 	}
 	for _, m := range mods {
 		if err := m(&opts); err != nil {
@@ -594,11 +716,13 @@ type sqliteConnector struct {
 func newSQLiteConnector(opts options) *sqliteConnector {
 	sqliteDriver := &modernsqlite.Driver{}
 	pragmas := sqliteConnectionPragmas{
-		busyTimeout: opts.busyTimeout,
-		synchronous: opts.synchronous,
-		cacheSize:   opts.cacheSize,
-		mmapSize:    opts.mmapSize,
-		tempStore:   opts.tempStore,
+		busyTimeout:       opts.busyTimeout,
+		synchronous:       opts.synchronous,
+		cacheSize:         opts.cacheSize,
+		mmapSize:          opts.mmapSize,
+		tempStore:         opts.tempStore,
+		journalSizeLimit:  opts.journalSizeLimit,
+		walAutoCheckpoint: opts.walAutoCheckpoint,
 	}
 	if pragmas.enabled() {
 		sqliteDriver.RegisterConnectionHook(func(conn modernsqlite.ExecQuerierContext, dsn string) error {
@@ -613,15 +737,17 @@ func newSQLiteConnector(opts options) *sqliteConnector {
 }
 
 type sqliteConnectionPragmas struct {
-	busyTimeout int
-	synchronous string
-	cacheSize   int
-	mmapSize    int
-	tempStore   string
+	busyTimeout       int
+	synchronous       string
+	cacheSize         int
+	mmapSize          int
+	tempStore         string
+	journalSizeLimit  int
+	walAutoCheckpoint int
 }
 
 func (p sqliteConnectionPragmas) enabled() bool {
-	return p.busyTimeout > 0 || p.synchronous != "" || p.cacheSize != 0 || p.mmapSize > 0 || p.tempStore != ""
+	return p.busyTimeout > 0 || p.synchronous != "" || p.cacheSize != 0 || p.mmapSize > 0 || p.tempStore != "" || p.journalSizeLimit > 0 || p.walAutoCheckpoint > 0
 }
 
 func (p sqliteConnectionPragmas) apply(conn modernsqlite.ExecQuerierContext) error {
@@ -648,6 +774,16 @@ func (p sqliteConnectionPragmas) apply(conn modernsqlite.ExecQuerierContext) err
 	}
 	if p.tempStore != "" {
 		if _, err := conn.ExecContext(ctx, "PRAGMA temp_store="+p.tempStore+";", nil); err != nil {
+			return err
+		}
+	}
+	if p.journalSizeLimit > 0 {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA journal_size_limit=%d;", p.journalSizeLimit), nil); err != nil {
+			return err
+		}
+	}
+	if p.walAutoCheckpoint > 0 {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA wal_autocheckpoint=%d;", p.walAutoCheckpoint), nil); err != nil {
 			return err
 		}
 	}

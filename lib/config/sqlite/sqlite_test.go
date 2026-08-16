@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -190,6 +191,8 @@ func TestConnectionPragmasApplyToNewConnections(t *testing.T) {
 		WithCacheSize(-1234),
 		WithMmapSize(1048576),
 		WithTempStore(" memory "),
+		WithJournalSizeLimit(8*1024*1024),
+		WithWALAutoCheckpoint(321),
 		WithMaxOpenConns(2),
 		WithMaxIdleConns(2),
 	)
@@ -273,6 +276,27 @@ func assertConnectionPragmas(t *testing.T, ctx context.Context, conn *sql.Conn) 
 	assert.Equal(t, -1234, readIntPragma(t, ctx, conn, "cache_size"))
 	assert.Equal(t, 1048576, readIntPragma(t, ctx, conn, "mmap_size"))
 	assert.Equal(t, 2, readIntPragma(t, ctx, conn, "temp_store"))
+	assert.Equal(t, 8*1024*1024, readIntPragma(t, ctx, conn, "journal_size_limit"))
+	assert.Equal(t, 321, readIntPragma(t, ctx, conn, "wal_autocheckpoint"))
+}
+
+func TestCheckpointReportsAndTruncatesWAL(t *testing.T) {
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")))
+	require.NoError(t, err)
+	defer db.Close()
+	loader, err := db.Open("myapp", "checkpoint")
+	require.NoError(t, err)
+	defer loader.Close()
+	for i := 0; i < 100; i++ {
+		require.NoError(t, loader.Write(fmt.Sprintf("key-%03d", i), []byte("value")))
+	}
+	result, err := db.Checkpoint(context.Background(), CheckpointTruncate)
+	require.NoError(t, err)
+	assert.False(t, result.Busy)
+	assert.Equal(t, 0, result.LogFrames)
+	assert.Equal(t, 0, result.CheckpointedFrames)
+	_, err = db.Checkpoint(context.Background(), CheckpointMode("INVALID"))
+	require.EqualError(t, err, `invalid SQLite checkpoint mode "INVALID"`)
 }
 
 func readIntPragma(t *testing.T, ctx context.Context, conn *sql.Conn, name string) int {
