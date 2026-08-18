@@ -540,6 +540,55 @@ func TestValidateConfigRejectsReservedLegacyListenerName(t *testing.T) {
 	assert.Contains(t, err.Error(), "reserved for legacy flag synthesis")
 }
 
+func TestControlConfigFormatsOmitSynthesizedLegacyListeners(t *testing.T) {
+	flags := DefaultFlags()
+	setTestHTTPFlags(flags)
+
+	mods, err := RuntimeModifiersFromFlags(flags)
+	require.NoError(t, err)
+	mods = append(mods, WithConfig(Config{
+		Mapping: []Mapping{ControlMapping("", "/control")},
+	}))
+	ep, err := New(newTestRand(), mods...)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ep.Close() })
+
+	require.Len(t, ep.GetActiveConfig().Config.Listeners, 1)
+	assert.Equal(t, legacyHTTPListenerName, ep.GetActiveConfig().Config.Listeners[0].Name)
+
+	service := newControlService(ep)
+	active, err := service.GetActiveConfig(context.Background(), &controlpb.GetActiveConfigRequest{
+		Format: "yaml",
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, active.GetConfigText(), legacyHTTPListenerName)
+	assert.NotContains(t, active.GetJsonConfigText(), legacyHTTPListenerName)
+	assert.Contains(t, active.GetEffectiveConfigText(), legacyHTTPListenerName)
+	assert.Contains(t, active.GetEffectiveJsonConfigText(), legacyHTTPListenerName)
+
+	jsonResponse, err := service.ValidateConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:       "yaml",
+		OutputFormat: "json",
+		ConfigText:   active.GetConfigText(),
+	})
+	require.NoError(t, err)
+	require.True(t, jsonResponse.GetValid(), jsonResponse.GetError())
+	assert.NotContains(t, jsonResponse.GetNormalizedConfigText(), legacyHTTPListenerName)
+	assert.NotContains(t, jsonResponse.GetNormalizedJsonConfigText(), legacyHTTPListenerName)
+	assert.Contains(t, jsonResponse.GetEffectiveConfigText(), legacyHTTPListenerName)
+	assert.Contains(t, jsonResponse.GetEffectiveJsonConfigText(), legacyHTTPListenerName)
+
+	tomlResponse, err := service.ValidateConfig(context.Background(), &controlpb.ValidateConfigRequest{
+		Format:       "json",
+		OutputFormat: "toml",
+		ConfigText:   jsonResponse.GetNormalizedConfigText(),
+	})
+	require.NoError(t, err)
+	require.True(t, tomlResponse.GetValid(), tomlResponse.GetError())
+	assert.NotContains(t, tomlResponse.GetNormalizedConfigText(), legacyHTTPListenerName)
+	assert.Contains(t, tomlResponse.GetEffectiveConfigText(), legacyHTTPListenerName)
+}
+
 func TestValidateConfigRejectsDuplicateFixedListenerBind(t *testing.T) {
 	ep, err := New(newTestRand(), WithConfig(PublicConfig("frontend.test", "/", "http://backend")))
 	require.NoError(t, err)

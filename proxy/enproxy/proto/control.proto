@@ -26,6 +26,11 @@ message GetActiveConfigResponse {
   string json_config_text = 7;
   repeated ListenerStatus listener_status = 8;
   repeated ListenerError listener_errors = 9;
+  // Effective config is the read-only normalized runtime representation. It
+  // includes declarative elements synthesized from flags and must not be sent
+  // back to ApplyConfig or ValidateAndWriteConfig.
+  string effective_config_text = 10;
+  string effective_json_config_text = 11;
 }
 
 message ValidateConfigRequest {
@@ -41,6 +46,10 @@ message ValidateConfigResponse {
   string normalized_config_text = 4;
   string normalized_json_config_text = 5;
   ListenerPlan listener_plan = 6;
+  // Effective config is a read-only preview of the validated draft after
+  // defaults and flag-synthesized declarative elements have been applied.
+  string effective_config_text = 7;
+  string effective_json_config_text = 8;
 }
 
 message ReadAndApplyConfigRequest {

@@ -56,11 +56,20 @@ func (svc *controlService) ValidateConfig(ctx context.Context, req *controlpb.Va
 }
 
 func successfulValidationResponse(normalized Config, warnings Warnings, listenerPlan ListenerPlan, outputFormat string) (*controlpb.ValidateConfigResponse, error) {
-	_, text, err := marshalConfig(normalized, outputFormat)
+	editable := stripLegacyListeners(normalized)
+	_, text, err := marshalConfig(editable, outputFormat)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	_, jsonText, err := marshalConfig(normalized, "json")
+	_, jsonText, err := marshalConfig(editable, "json")
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	_, effectiveText, err := marshalConfig(normalized, outputFormat)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	_, effectiveJSONText, err := marshalConfig(normalized, "json")
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
@@ -70,6 +79,8 @@ func successfulValidationResponse(normalized Config, warnings Warnings, listener
 		NormalizedConfigText:     text,
 		NormalizedJsonConfigText: jsonText,
 		ListenerPlan:             listenerPlanProto(listenerPlan),
+		EffectiveConfigText:      effectiveText,
+		EffectiveJsonConfigText:  effectiveJSONText,
 	}, nil
 }
 
@@ -204,24 +215,35 @@ func activeConfigResponse(active ActiveConfig, requestedFormat string) (*control
 	if active.AppliedAt.IsZero() {
 		appliedAt = 0
 	}
-	format, text, err := marshalConfig(active.Config, requestedFormat)
+	editable := stripLegacyListeners(active.Config)
+	format, text, err := marshalConfig(editable, requestedFormat)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	_, jsonText, err := marshalConfig(active.Config, "json")
+	_, jsonText, err := marshalConfig(editable, "json")
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	_, effectiveText, err := marshalConfig(active.Config, requestedFormat)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	_, effectiveJSONText, err := marshalConfig(active.Config, "json")
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	return &controlpb.GetActiveConfigResponse{
-		Format:               format,
-		ConfigText:           text,
-		Warnings:             []string(active.Warnings),
-		AppliedGeneration:    active.AppliedGeneration,
-		AppliedAtUnixSeconds: appliedAt,
-		ConfigStore:          active.ConfigStore,
-		JsonConfigText:       jsonText,
-		ListenerStatus:       listenerStatusProto(active.ListenerStatus),
-		ListenerErrors:       listenerErrorsProto(active.ListenerErrors),
+		Format:                  format,
+		ConfigText:              text,
+		Warnings:                []string(active.Warnings),
+		AppliedGeneration:       active.AppliedGeneration,
+		AppliedAtUnixSeconds:    appliedAt,
+		ConfigStore:             active.ConfigStore,
+		JsonConfigText:          jsonText,
+		ListenerStatus:          listenerStatusProto(active.ListenerStatus),
+		ListenerErrors:          listenerErrorsProto(active.ListenerErrors),
+		EffectiveConfigText:     effectiveText,
+		EffectiveJsonConfigText: effectiveJSONText,
 	}, nil
 }
 
