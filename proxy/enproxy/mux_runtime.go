@@ -21,6 +21,7 @@ func buildMuxRouteTables(desired *desiredState, plans map[string]modulePlan) (ma
 					mount = *from
 				}
 
+				handler = desired.Security.wrap(route.Target, handler)
 				expanded, _ := httpp.BindingsForMapping(httpp.Mapping{
 					From: mount,
 					To:   label,

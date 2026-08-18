@@ -2,6 +2,7 @@ package enproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/knetwork/echo"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/oauth/authorization"
 	"github.com/ccontavalli/enkit/lib/token"
 	runtimepb "github.com/ccontavalli/enkit/lib/uiblocks/runtime/proto"
 	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
@@ -203,7 +205,7 @@ func GetWithHost(t *testing.T, target, host string) (*http.Response, string) {
 	return resp, string(body)
 }
 
-func PublicConfig(host, path, to string, tunnels ...string) Config {
+func PublicConfig(host, path, to string, _ ...string) Config {
 	return Config{
 		Mapping: ProxyMappings(
 			httpp.Mapping{
@@ -215,7 +217,6 @@ func PublicConfig(host, path, to string, tunnels ...string) Config {
 				To:   to,
 			},
 		),
-		Tunnels: tunnels,
 	}
 }
 
@@ -380,7 +381,6 @@ func TestNormalizeConfigMaterializesRepresentableDefaults(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}, "relay.example.com:443")
 	require.NoError(t, err)
 	require.Len(t, normalized.Mapping, 2)
@@ -549,7 +549,7 @@ func TestConfigRejectsEmptyModuleMapKeys(t *testing.T) {
 			},
 		},
 	}
-	_, _, err := (&proxyConfig).Parse()
+	_, err := (&proxyConfig).Parse()
 	assert.Regexp(t, `proxy module map cannot use an empty name.*default`, err)
 
 	nasshConfig := Config{
@@ -559,9 +559,8 @@ func TestConfigRejectsEmptyModuleMapKeys(t *testing.T) {
 		Mapping: []Mapping{
 			NasshMapping("nassh.test"),
 		},
-		Tunnels: []string{"*"},
 	}
-	_, _, err = (&nasshConfig).Parse()
+	_, err = (&nasshConfig).Parse()
 	assert.Regexp(t, `nassh module map cannot use an empty name.*default`, err)
 
 	metricsConfig := Config{
@@ -572,7 +571,7 @@ func TestConfigRejectsEmptyModuleMapKeys(t *testing.T) {
 			MetricsMapping("metrics.test", "/metrics"),
 		},
 	}
-	_, _, err = (&metricsConfig).Parse()
+	_, err = (&metricsConfig).Parse()
 	assert.Regexp(t, `metrics module map cannot use an empty name.*default`, err)
 }
 
@@ -592,9 +591,8 @@ func TestConfigRejectsDuplicateRouteNames(t *testing.T) {
 				To:   "https://backend-two.example.com",
 			},
 		),
-		Tunnels: []string{"*"},
 	}
-	_, _, err := (&config).Parse()
+	_, err := (&config).Parse()
 	assert.ErrorContains(t, err, `duplicate route name "api"`)
 }
 
@@ -613,9 +611,8 @@ func TestConfigAllowsDuplicateEmptyRouteNames(t *testing.T) {
 				To:   "https://backend-two.example.com",
 			},
 		),
-		Tunnels: []string{"*"},
 	}
-	_, _, err := (&config).Parse()
+	_, err := (&config).Parse()
 	assert.NoError(t, err)
 }
 
@@ -717,12 +714,16 @@ func TestFromFlagsRejectsProtectedMetricsWhenAuthenticationDisabled(t *testing.T
 	flags.DisabledAuthentication = true
 
 	writeDefaultConfigForFlags(t, flags.ConfigStore, Config{
+		Policies: map[string]authorization.PolicyConfig{
+			"staff": {Rules: []string{"group:staff"}},
+		},
 		Mapping: []Mapping{
 			{
 				From: httpp.HostPath{
 					Host: "metrics.test",
 					Path: "/metrics",
 				},
+				Policy: "staff",
 				Target: Target{Metrics: &MetricsTarget{}},
 			},
 		},
@@ -756,6 +757,9 @@ func TestFromFlagsAllowsProtectedMetricsWhenUnsafeAuthenticationIgnored(t *testi
 	reg := prometheus.NewPedanticRegistry()
 	ep, err := New(rand.New(rand.NewSource(1)), FromFlags(flags), WithPrometheus(reg, reg))
 	if assert.NoError(t, err) {
+		require.Len(t, ep.activeConfig.Mapping, 1)
+		assert.Equal(t, httpp.MappingPublic, ep.activeConfig.Mapping[0].Auth)
+		assert.Empty(t, ep.activeConfig.Mapping[0].Policy)
 		assert.NoError(t, ep.Close())
 	}
 }
@@ -1230,7 +1234,6 @@ func TestApplyConfigStructConcurrentReloadsPublishConsistentState(t *testing.T) 
 					Target: Target{Proxy: &ProxyTarget{}},
 				},
 			},
-			Tunnels: []string{"*"},
 		}
 	}
 
@@ -1494,7 +1497,6 @@ func TestApplyConfigStructReconcilesMixedRouteChanges(t *testing.T) {
 			NamedProxyMapping("changed", changedInitial),
 			NamedProxyMapping("removed", removedInitial),
 		},
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		ProxyModules: map[string]ProxyModule{
@@ -1507,7 +1509,6 @@ func TestApplyConfigStructReconcilesMixedRouteChanges(t *testing.T) {
 			NamedProxyMapping("changed", changedUpdated),
 			NamedProxyMapping("added", addedUpdated),
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -1677,7 +1678,6 @@ func TestApplyConfigStructRejectsNormalizedHostCollisions(t *testing.T) {
 				To:   s2,
 			},
 		),
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -1718,7 +1718,7 @@ func TestApplyConfigFileSwapsActiveRoutes(t *testing.T) {
 	assert.Equal(t, "s2", body)
 }
 
-func TestApplyConfigStructReusesNasshProxy(t *testing.T) {
+func TestApplyConfigStructReusesNasshProxyWhenRoutePolicyChanges(t *testing.T) {
 	cookie := &oauth.CredentialsCookie{
 		Identity: oauth.Identity{
 			Id:           "id",
@@ -1731,13 +1731,17 @@ func TestApplyConfigStructReusesNasshProxy(t *testing.T) {
 		Mapping: []Mapping{
 			NasshMapping(""),
 		},
-		Tunnels: []string{"tcp|10.0.0.1:22"},
+		Policies: map[string]authorization.PolicyConfig{
+			"default": {Rules: []string{"&dest-ip:10.0.0.1", "+user:username"}},
+		},
 	}
 	updated := Config{
 		Mapping: []Mapping{
 			NasshMapping(""),
 		},
-		Tunnels: []string{"tcp|10.0.0.2:22"},
+		Policies: map[string]authorization.PolicyConfig{
+			"default": {Rules: []string{"&dest-ip:10.0.0.2", "+user:username"}},
+		},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -1754,9 +1758,6 @@ func TestApplyConfigStructReusesNasshProxy(t *testing.T) {
 	registered := ep.moduleMetrics.active["nassh:default"]
 	require.NotNil(t, registered)
 
-	assert.Equal(t, utils.VerdictAllow, ep.whitelist.Allow("tcp", "10.0.0.1:22", cookie))
-	assert.Equal(t, utils.VerdictDrop, ep.whitelist.Allow("tcp", "10.0.0.2:22", cookie))
-
 	err = ep.ApplyConfigStruct(updated)
 	assert.NoError(t, err)
 	nasshUpdated, ok := ep.modules["nassh:default"]
@@ -1767,8 +1768,6 @@ func TestApplyConfigStructReusesNasshProxy(t *testing.T) {
 	assert.Same(t, nproxy.proxy, nproxyUpdated.proxy)
 	assert.Same(t, registered, ep.moduleMetrics.active["nassh:default"])
 	assert.Same(t, nproxyUpdated, ep.moduleMetrics.active["nassh:default"].module)
-	assert.Equal(t, utils.VerdictDrop, ep.whitelist.Allow("tcp", "10.0.0.1:22", cookie))
-	assert.Equal(t, utils.VerdictAllow, ep.whitelist.Allow("tcp", "10.0.0.2:22", cookie))
 }
 
 func TestOmittedNasshModuleUsesDefaultIdentity(t *testing.T) {
@@ -1779,7 +1778,6 @@ func TestOmittedNasshModuleUsesDefaultIdentity(t *testing.T) {
 		Mapping: []Mapping{
 			NasshMapping("nassh.test"),
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -1809,7 +1807,6 @@ func TestNasshMappingHostBindsAndDefinesRelayHost(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -1849,7 +1846,6 @@ func TestNasshRelayHostFromConfigOverridesGlobalDefault(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -1874,8 +1870,7 @@ func TestNasshRelayHostFromConfigOverridesGlobalDefault(t *testing.T) {
 	assert.Contains(t, resp.Header.Get("Location"), "#nasshp-enkit@module.test:8443")
 
 	resp, _ = GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "module.test:8443")
-	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
-	assert.Contains(t, resp.Header.Get("Location"), "#nasshp-enkit@module.test:8443")
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
 	resp, _ = GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "global.test:443")
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
@@ -1893,7 +1888,6 @@ func TestApplyConfigStructAllowsSharedNasshRelayHostAcrossFrontendHosts(t *testi
 				Target: Target{Nassh: &NasshTarget{RelayHost: "relay.test:8443"}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	ep, err := New(
@@ -1919,7 +1913,6 @@ func TestApplyConfigStructAllowsSharedNasshRelayHostAcrossFrontendAndRelayHosts(
 					Target: Target{Nassh: &NasshTarget{RelayHost: "relay.test:8443"}},
 				},
 			},
-			Tunnels: []string{"*"},
 		},
 		{
 			Mapping: []Mapping{
@@ -1932,7 +1925,6 @@ func TestApplyConfigStructAllowsSharedNasshRelayHostAcrossFrontendAndRelayHosts(
 					Target: Target{Nassh: &NasshTarget{RelayHost: "relay.test:8443"}},
 				},
 			},
-			Tunnels: []string{"*"},
 		},
 	} {
 		ep, err := New(
@@ -1944,6 +1936,57 @@ func TestApplyConfigStructAllowsSharedNasshRelayHostAcrossFrontendAndRelayHosts(
 		require.NoError(t, err)
 		require.NoError(t, ep.Close())
 	}
+}
+
+func TestExplicitNasshRelayRouteOwnsItsAuthentication(t *testing.T) {
+	verifyingKey, _, err := token.GenerateSigningKey(rand.New(rand.NewSource(2)))
+	require.NoError(t, err)
+	external := oauth.DefaultRedirectorFlags()
+	external.AuthURL = "https://identity.example.test/login"
+	external.SymmetricKey = bytes.Repeat([]byte{1}, 16)
+	external.TokenVerifyingKey = append([]byte(nil), verifyingKey[:]...)
+
+	config := Config{
+		AuthenticationModules: map[string]AuthenticationModule{
+			"identity": {External: external},
+		},
+		Policies: map[string]authorization.PolicyConfig{
+			"default": {Rules: []string{"+domain:example.test"}},
+		},
+		Mapping: []Mapping{
+			{
+				From:   httpp.HostPath{Host: "frontend.test", Path: "/"},
+				Auth:   httpp.MappingPublic,
+				Target: Target{Nassh: &NasshTarget{RelayHost: "relay.test:8443"}},
+			},
+			{
+				From:   httpp.HostPath{Host: "relay.test:8443", Path: "/"},
+				Auth:   httpp.MappingAuth("identity"),
+				Target: Target{Nassh: &NasshTarget{RelayHost: "relay.test:8443"}},
+			},
+		},
+	}
+
+	var frontend string
+	var wait sync.WaitGroup
+	ep, err := New(
+		rand.New(rand.NewSource(1)),
+		WithConfig(config),
+		WithTestFrontend(Server(&wait, &frontend)),
+		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
+	)
+	require.NoError(t, err)
+	RunWithFrontend(t, ep)
+
+	response, _ := GetWithHost(t, frontend+"cookie?ext=test-ext&path=html/nassh.html", "frontend.test")
+	require.NotNil(t, response)
+	assert.Equal(t, http.StatusTemporaryRedirect, response.StatusCode)
+	assert.Contains(t, response.Header.Get("Location"), "#nasshp-enkit@relay.test:8443")
+
+	response, _ = GetWithHost(t, frontend+"cookie?ext=test-ext&path=html/nassh.html", "relay.test:8443")
+	require.NotNil(t, response)
+	assert.Equal(t, http.StatusTemporaryRedirect, response.StatusCode)
+	assert.True(t, strings.HasPrefix(response.Header.Get("Location"), external.AuthURL))
 }
 
 func TestApplyConfigStructRejectsDuplicateExplicitNasshMappingsOnSameHost(t *testing.T) {
@@ -1958,7 +2001,6 @@ func TestApplyConfigStructRejectsDuplicateExplicitNasshMappingsOnSameHost(t *tes
 				Target: Target{Nassh: &NasshTarget{RelayHost: "relay.test:8443"}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	_, err := New(
@@ -1987,7 +2029,6 @@ func TestNasshTargetRelayHostDoesNotReplaceModule(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{RelayHost: "old.test:443"}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		NasshModules: map[string]NasshModule{
@@ -2003,7 +2044,6 @@ func TestNasshTargetRelayHostDoesNotReplaceModule(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{RelayHost: "new.test:443"}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2025,7 +2065,7 @@ func TestNasshTargetRelayHostDoesNotReplaceModule(t *testing.T) {
 	updatedModule, ok := ep.modules["nassh:module"].(*nasshRuntimeModule)
 	assert.True(t, ok)
 	assert.Same(t, module.proxy, updatedModule.proxy)
-	assert.ElementsMatch(t, []string{"frontend.test", "new.test"}, ep.domains)
+	assert.ElementsMatch(t, []string{"frontend.test"}, ep.domains)
 
 	RunWithFrontend(t, ep)
 
@@ -2034,14 +2074,13 @@ func TestNasshTargetRelayHostDoesNotReplaceModule(t *testing.T) {
 	assert.Contains(t, resp.Header.Get("Location"), "#nasshp-enkit@new.test:443")
 
 	resp, _ = GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "new.test:443")
-	assert.Equal(t, http.StatusTemporaryRedirect, resp.StatusCode)
-	assert.Contains(t, resp.Header.Get("Location"), "#nasshp-enkit@new.test:443")
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
 	resp, _ = GetWithHost(t, fe+"cookie?ext=test-ext&path=html/nassh.html", "old.test:443")
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
 
-func TestApplyConfigStructCollectsNasshDomains(t *testing.T) {
+func TestApplyConfigStructDoesNotCollectAdvertisedNasshRelayDomains(t *testing.T) {
 	config := Config{
 		NasshModules: map[string]NasshModule{
 			"module": {RelayHost: "relay.test:8443"},
@@ -2056,7 +2095,6 @@ func TestApplyConfigStructCollectsNasshDomains(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2067,7 +2105,7 @@ func TestApplyConfigStructCollectsNasshDomains(t *testing.T) {
 		WithNasshpMods(nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0))),
 	)
 	assert.NoError(t, err)
-	assert.ElementsMatch(t, []string{"frontend.test", "relay.test"}, ep.domains)
+	assert.ElementsMatch(t, []string{"frontend.test"}, ep.domains)
 }
 
 func TestApplyConfigStructReusesUnchangedProxyHandlers(t *testing.T) {
@@ -2089,14 +2127,12 @@ func TestApplyConfigStructReusesUnchangedProxyHandlers(t *testing.T) {
 				},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		ProxyModules: map[string]ProxyModule{
 			"default": {To: s2},
 		},
 		Mapping: initial.Mapping,
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2142,11 +2178,9 @@ func TestApplyConfigStructReplacesNamedProxyHandlerAcrossBackendChange(t *testin
 	updatedMapping.To = s2
 	initial := Config{
 		Mapping: ProxyMappings(initialMapping),
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		Mapping: ProxyMappings(updatedMapping),
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2192,7 +2226,6 @@ func TestRejectedProxyReloadDoesNotCommitStagedHandlers(t *testing.T) {
 			Auth: httpp.MappingPublic,
 			To:   s1,
 		}),
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		Mapping: ProxyMappings(
@@ -2207,7 +2240,6 @@ func TestRejectedProxyReloadDoesNotCommitStagedHandlers(t *testing.T) {
 				To:   s3,
 			},
 		),
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2240,7 +2272,6 @@ func TestRejectedNamedProxyReloadDoesNotSwapInnerHandler(t *testing.T) {
 	updatedMapping.To = s2
 	initial := Config{
 		Mapping: ProxyMappings(initialMapping),
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		Mapping: ProxyMappings(
@@ -2251,7 +2282,6 @@ func TestRejectedNamedProxyReloadDoesNotSwapInnerHandler(t *testing.T) {
 				To:   s3,
 			},
 		),
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2303,7 +2333,6 @@ func TestApplyConfigStructSharesModulesAcrossHosts(t *testing.T) {
 				To:   s1,
 			},
 		),
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2341,7 +2370,6 @@ func TestApplyConfigStructSeparatesNamedModules(t *testing.T) {
 				To:   s1,
 			}),
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -2415,9 +2443,9 @@ func TestSimpleHTTP(t *testing.T) {
 			),
 			NasshMapping(""),
 		),
-
-		// Allow any tunnel.
-		Tunnels: []string{"*"},
+		Policies: map[string]authorization.PolicyConfig{
+			"default": {Rules: []string{"+user:username"}},
+		},
 	}
 
 	cookie := &oauth.CredentialsCookie{
@@ -2581,9 +2609,9 @@ func TestPedanticMetrics(t *testing.T) {
 			),
 			NasshMapping(""),
 		),
-
-		// Allow any tunnel.
-		Tunnels: []string{"*"},
+		Policies: map[string]authorization.PolicyConfig{
+			"default": {Rules: []string{"+user:username"}},
+		},
 	}
 
 	cookie := &oauth.CredentialsCookie{
@@ -2682,7 +2710,6 @@ func TestMetricsExportEveryNasshModule(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	var proxy string
@@ -2717,7 +2744,6 @@ func TestMetricsModuleServesGathererOnProxyListener(t *testing.T) {
 			MetricsMapping("metrics.test", "/metrics"),
 			NasshMapping("nassh.test"),
 		},
-		Tunnels: []string{"*"},
 	}
 
 	var proxy string
@@ -2753,7 +2779,6 @@ func TestMetricsModuleExpandsTrailingSlashRoute(t *testing.T) {
 			MetricsMapping("metrics.test", "/metrics/"),
 			NasshMapping("nassh.test"),
 		},
-		Tunnels: []string{"*"},
 	}
 
 	var proxy string
@@ -3202,7 +3227,6 @@ func TestDisabledNasshAuthenticationPreservesHTTPAuthentication(t *testing.T) {
 				Target: Target{Metrics: &MetricsTarget{}},
 			},
 		},
-		Tunnels: []string{"*"},
 	}
 
 	var proxy string
@@ -3277,13 +3301,11 @@ func TestRemovedMetricsModuleKeepsPrivatePrometheusRegistry(t *testing.T) {
 			MetricsMapping("metrics.test", "/metrics"),
 			NasshMapping("nassh.test"),
 		},
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		Mapping: []Mapping{
 			NasshMapping("nassh.test"),
 		},
-		Tunnels: []string{"*"},
 	}
 
 	rng := rand.New(rand.NewSource(1))
@@ -3334,7 +3356,6 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"tcp|10.0.0.1:22"},
 	}
 	updated := Config{
 		NasshModules: map[string]NasshModule{
@@ -3356,7 +3377,6 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 				Target: Target{Nassh: &NasshTarget{}},
 			},
 		},
-		Tunnels: []string{"tcp|10.0.0.2:22"},
 	}
 
 	var proxy string
@@ -3376,8 +3396,6 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 	assert.NoError(t, err)
 	nasshBefore, ok := ep.modules["nassh:default"].(*nasshRuntimeModule)
 	assert.True(t, ok)
-	patternsBefore := append(utils.PatternList{}, nasshBefore.patterns...)
-
 	RunWithFrontend(t, ep)
 
 	resp, _ := GetWithHost(t, proxy+"cookie", "nassh.test")
@@ -3393,7 +3411,6 @@ func TestRejectedNasshReloadDoesNotSwapMetrics(t *testing.T) {
 	nasshAfter, ok := ep.modules["nassh:default"].(*nasshRuntimeModule)
 	assert.True(t, ok)
 	assert.Same(t, nasshBefore, nasshAfter)
-	assert.Equal(t, patternsBefore, nasshAfter.patterns)
 
 	body = ""
 	err = protocol.Get(metrics+"/metrics", protocol.Read(protocol.String(&body)))
@@ -3429,12 +3446,10 @@ func TestRemovedNasshModuleUnregistersMetrics(t *testing.T) {
 			},
 			proxyMapping,
 		},
-		Tunnels: []string{"*"},
 	}
 	updated := Config{
 		Domains: []string{"nassh.test"},
 		Mapping: []Mapping{proxyMapping},
-		Tunnels: []string{"*"},
 	}
 
 	var proxy string
@@ -3475,9 +3490,9 @@ func TestBandwidth(t *testing.T) {
 		Mapping: []Mapping{
 			NasshMapping(""),
 		},
-
-		// Allow any tunnel.
-		Tunnels: []string{"*"},
+		Policies: map[string]authorization.PolicyConfig{
+			"default": {Rules: []string{"+user:username"}},
+		},
 	}
 
 	cookie := &oauth.CredentialsCookie{

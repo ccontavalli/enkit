@@ -5,14 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"github.com/ccontavalli/enkit/lib/kflags"
-	"github.com/ccontavalli/enkit/lib/logger"
-	"github.com/ccontavalli/enkit/lib/oauth"
-	"github.com/ccontavalli/enkit/lib/srand"
-	"github.com/ccontavalli/enkit/lib/token"
-	"github.com/ccontavalli/enkit/proxy/utils"
-	"github.com/gorilla/websocket"
-	"github.com/prometheus/client_golang/prometheus"
 	"io"
 	"net"
 	"net/http"
@@ -24,6 +16,17 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ccontavalli/enkit/lib/srand"
+
+	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/logger"
+	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/oauth/authorization"
+	"github.com/ccontavalli/enkit/lib/token"
+	"github.com/ccontavalli/enkit/proxy/utils"
+	"github.com/gorilla/websocket"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 type sessions struct {
@@ -86,8 +89,8 @@ type NasshProxy struct {
 	log           logger.Logger
 	upgrader      websocket.Upgrader
 	authenticator oauth.Authenticate
+	authorizer    authorization.Authorizer
 	encoder       token.BinaryEncoder
-	filter        Filter
 	resolver      Resolver
 
 	// Timeouts to use, must be set.
@@ -327,11 +330,11 @@ func WithRelayHost(relayHost string) Modifier {
 	}
 }
 
-type Filter func(proto string, hostport string, creds *oauth.CredentialsCookie) utils.Verdict
-
-func WithFilter(filter Filter) Modifier {
+// WithAuthorizer configures destination authorization for callers that do not
+// supply a per-request authorizer with SetAuthorizer.
+func WithAuthorizer(authorizer authorization.Authorizer) Modifier {
 	return func(np *NasshProxy, o *options) error {
-		np.filter = filter
+		np.authorizer = authorizer
 		return nil
 	}
 }
@@ -407,6 +410,7 @@ func WithResolver(r Resolver) Modifier {
 // New creates a new instance of a nasshp tunnel protocol.
 //
 // rng MUST be a secure random number generator; use srand.Default in production.
+// in case of doubt to create one.
 // authenticator is optional, can be left to nil to disable authentication.
 //
 // mods MUST either contain FromFlags, to initialize all the nassh parameters from
@@ -493,7 +497,7 @@ func (np *NasshProxy) serveCookie(relayHost string, w http.ResponseWriter, r *ht
 		Fragment: "nasshp-enkit@" + relayHost,
 	}
 
-	if np.authenticator != nil {
+	if np.authenticator != nil && oauth.GetCredentials(r.Context()) == nil {
 		creds, err := np.authenticator(w, r, target)
 		if err != nil {
 			np.requestError(&np.errors.CookieInvalidAuth, w, "invalid request for: %s - %s", r.URL, err)
@@ -519,7 +523,7 @@ func (np *NasshProxy) ServeProxy(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Access-Control-Allow-Credentials", "true")
 		w.Header().Add("Access-Control-Allow-Origin", origin)
 	}
-	if np.authenticator != nil {
+	if np.authenticator != nil && oauth.GetCredentials(r.Context()) == nil {
 		creds, err := np.authenticator(w, r, nil)
 		if err != nil {
 			np.requestError(&np.errors.ProxyInvalidAuth, w, "invalid request for: %s - %s", r.URL, err)
@@ -528,6 +532,7 @@ func (np *NasshProxy) ServeProxy(w http.ResponseWriter, r *http.Request) {
 		if creds == nil {
 			return
 		}
+		r = r.WithContext(oauth.SetCredentials(r.Context(), creds))
 	}
 	resolvedHost, resolvedPort, err := np.resolver.Resolve(host, port)
 	if err != nil {
@@ -537,7 +542,7 @@ func (np *NasshProxy) ServeProxy(w http.ResponseWriter, r *http.Request) {
 
 	hostport := net.JoinHostPort(resolvedHost, resolvedPort)
 
-	_, allowed := np.allow(&np.errors.ProxyAllow, r, w, "", hostport)
+	_, _, allowed := np.allow(&np.errors.ProxyAllow, r, w, "", hostport)
 	if !allowed {
 		return
 	}
@@ -561,57 +566,95 @@ func LogId(sid string, r *http.Request, hostport string, c *oauth.CredentialsCoo
 	return fmt.Sprintf("%s[IP:%s][DEST:%s]%s", sid, r.RemoteAddr, hostport, identity)
 }
 
-func (np *NasshProxy) allow(counters *AllowErrors, r *http.Request, w http.ResponseWriter, sid, hostport string) (string, bool) {
-	logid := LogId(sid, r, hostport, nil)
-
-	var creds *oauth.CredentialsCookie
-	if np.authenticator != nil {
+func (np *NasshProxy) allow(counters *AllowErrors, r *http.Request, w http.ResponseWriter, sid, hostport string) (string, string, bool) {
+	creds := oauth.GetCredentials(r.Context())
+	logid := LogId(sid, r, hostport, creds)
+	if creds == nil && np.authenticator != nil {
 		// TODO: merge credentials checking with filtering mechanism.
 		creds, err := np.authenticator(w, r, nil)
 		if err != nil {
 			np.log.Warnf("%s - authentication error: %s", logid, err)
 			np.requestError(&counters.InvalidCookie, w, "invalid request for: %s - %s", r.URL, err)
-			return logid, false
+			return logid, "", false
 		}
 		if creds == nil {
-			return logid, false
+			return logid, "", false
 		}
 		logid = LogId(sid, r, hostport, creds)
 	}
-	if np.filter != nil {
-		host, port, err := net.SplitHostPort(hostport)
-		if err != nil {
-			np.log.Infof("%s - err %v splitting host and port %s", logid, err, hostport)
-			np.requestErrorStatus(
-				&counters.InvalidHostFormat, w, http.StatusUnauthorized,
-				"Go somewhere else, you are not allowed to connect here.")
-			return logid, false
-		}
-		res, err := net.LookupHost(host)
-		if err != nil {
-			np.log.Infof("%s - err %v looking up host %s", logid, err, host)
+	authorizer := GetAuthorizer(r.Context())
+	if authorizer == nil {
+		authorizer = np.authorizer
+	}
+	if authorizer == nil {
+		return logid, hostport, true
+	}
+	host, portValue, err := net.SplitHostPort(hostport)
+	if err != nil {
+		np.log.Infof("%s - err %v splitting host and port %s", logid, err, hostport)
+		np.requestErrorStatus(
+			&counters.InvalidHostFormat, w, http.StatusUnauthorized,
+			"Go somewhere else, you are not allowed to connect here.")
+		return logid, "", false
+	}
+	port, err := strconv.ParseUint(portValue, 10, 16)
+	if err != nil || port == 0 {
+		np.log.Infof("%s - invalid destination port %s", logid, portValue)
+		np.requestErrorStatus(
+			&counters.InvalidHostFormat, w, http.StatusUnauthorized,
+			"Go somewhere else, you are not allowed to connect here.")
+		return logid, "", false
+	}
+	lookupCtx, cancelLookup := context.WithTimeout(r.Context(), np.timeouts.ResolutionTimeout)
+	addresses, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	cancelLookup()
+	if err != nil || len(addresses) == 0 {
+		np.log.Infof("%s - err %v looking up host %s", logid, err, host)
+		np.requestErrorStatus(
+			&counters.InvalidHostName, w, http.StatusUnauthorized,
+			"Go somewhere else, you are not allowed to connect here.")
+		return logid, "", false
+	}
+	identity := oauth.Identity{}
+	if creds != nil {
+		identity = creds.Identity
+		r = r.WithContext(oauth.SetCredentials(r.Context(), creds))
+	}
+	authorizedHostport := ""
+	for _, address := range addresses {
+		ip, ok := destinationAddress(address.IP)
+		if !ok {
+			np.log.Infof("%s - invalid resolved address %s", logid, address)
 			np.requestErrorStatus(
 				&counters.InvalidHostName, w, http.StatusUnauthorized,
 				"Go somewhere else, you are not allowed to connect here.")
-			return logid, false
+			return logid, "", false
 		}
-		verdict := utils.VerdictUnknown
-		for _, u := range res {
-			// TODO(adam): make verdict merging configurable from ACL list
-			// TODO(adam): return here after making authz engine
-			verdict = verdict.MergeOnlyAcceptAllow(np.filter("tcp", net.JoinHostPort(u, port), creds))
+		if authorizedHostport == "" {
+			authorizedHostport = net.JoinHostPort(ip.String(), portValue)
 		}
-		if verdict == utils.VerdictAllow {
-			return logid, true
+		ctx := authorization.SetDestination(r.Context(), authorization.Destination{
+			Protocol: "tcp",
+			Hostname: host,
+			IP:       ip,
+			Port:     uint16(port),
+		})
+		if err := authorizer.Authorize(ctx, identity); err != nil {
+			if !errors.Is(err, authorization.ErrDenied) {
+				np.log.Warnf("%s - authorization unavailable: %v", logid, err)
+				np.requestErrorStatus(
+					&counters.AuthorizationUnavailable, w, http.StatusServiceUnavailable,
+					"Authorization is temporarily unavailable.")
+				return logid, "", false
+			}
+			np.log.Infof("%s was rejected by authorizer: %v", logid, err)
+			np.requestErrorStatus(
+				&counters.Unauthorized, w, http.StatusUnauthorized,
+				"Go somewhere else, you are not allowed to connect here.")
+			return logid, "", false
 		}
-
-		np.log.Infof("%s was rejected by filter", logid)
-		np.requestErrorStatus(
-			&counters.Unauthorized, w, http.StatusUnauthorized,
-			"Go somewhere else, you are not allowed to connect here.")
-		return logid, false
 	}
-	return logid, true
+	return logid, authorizedHostport, true
 }
 
 func (np *NasshProxy) ServeConnect(w http.ResponseWriter, r *http.Request) {
@@ -629,7 +672,7 @@ func (np *NasshProxy) ServeConnect(w http.ResponseWriter, r *http.Request) {
 
 	logid := LogId(sid, r, hostport, nil)
 
-	logid, allow := np.allow(&np.errors.ConnectAllow, r, w, sid, hostport)
+	logid, authorizedHostport, allow := np.allow(&np.errors.ConnectAllow, r, w, sid, hostport)
 	if !allow {
 		return
 	}
@@ -655,7 +698,7 @@ func (np *NasshProxy) ServeConnect(w http.ResponseWriter, r *http.Request) {
 		wack = uint32(sp)
 	}
 
-	err = np.ProxySsh(logid, r, w, sid, rack, wack, string(hostportb))
+	err = np.ProxySsh(logid, r, w, sid, rack, wack, authorizedHostport)
 	if err != nil {
 		if err != io.EOF {
 			np.log.Warnf("%s connection with %v dropped: %v", logid, r.RemoteAddr, err)

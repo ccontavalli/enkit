@@ -58,13 +58,20 @@ func (adapter proxyModuleAdapter) Build(build *moduleBuild, ix int, mapping Mapp
 		return fmt.Errorf("error in mapping entry %d - proxy target is missing", ix)
 	}
 	copy := *proxy
+	effective, err := resolveProxyTarget(module, moduleTargetFromMapping(mapping, &copy))
+	if err != nil {
+		return fmt.Errorf("error in mapping entry %d - %w", ix, err)
+	}
+	copy.To = effective.To
 
+	target := moduleTargetFromMapping(mapping, &copy)
+	target.StripAuthenticationCookies = true
 	return build.addRoute(ix, adapter.Kind(), moduleName, key, &proxyDesiredModule{
 		id:      moduleID(adapter.Kind(), moduleName),
 		key:     key,
 		module:  module,
 		builder: build.builder,
-	}, moduleTargetFromMapping(mapping, &copy))
+	}, target)
 }
 
 func resolveProxyTarget(module ProxyModule, target moduleTarget) (httpp.Mapping, error) {
@@ -89,7 +96,7 @@ func resolveProxyTarget(module ProxyModule, target moduleTarget) (httpp.Mapping,
 	return httpp.Mapping{
 		Name: target.Name,
 		From: target.From,
-		Auth: target.Auth,
+		Auth: httpp.MappingPublic,
 		To:   to,
 
 		Transform: transform,

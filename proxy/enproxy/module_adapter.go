@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/ccontavalli/enkit/proxy/httpp"
-	"github.com/ccontavalli/enkit/proxy/utils"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -88,7 +87,6 @@ type moduleBuild struct {
 	builder     *httpp.Proxy
 	ep          *Enproxy
 	config      Config
-	patterns    utils.PatternList
 	gatherer    prometheus.Gatherer
 	state       *desiredState
 	seenModules map[string]string
@@ -128,6 +126,7 @@ func newModuleKinds(defaultNasshRelayHost string) []moduleKind {
 		nasshModuleAdapter{defaultRelayHost: defaultNasshRelayHost},
 		metricsModuleAdapter{},
 		controlModuleAdapter{},
+		authenticationModuleAdapter{},
 	}
 }
 
@@ -153,6 +152,7 @@ func moduleTargetFromMapping(mapping Mapping, config any) moduleTarget {
 		Name:   mapping.Name,
 		From:   mapping.From,
 		Auth:   mapping.Auth,
+		Policy: mapping.Policy,
 		Config: config,
 	}
 }

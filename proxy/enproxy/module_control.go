@@ -10,7 +10,6 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/khttp/kassets"
 	"github.com/ccontavalli/enkit/lib/khttp/kgrpc"
-	"github.com/ccontavalli/enkit/lib/oauth"
 	runtimebackend "github.com/ccontavalli/enkit/lib/uiblocks/runtime/backend"
 	controlpb "github.com/ccontavalli/enkit/proxy/enproxy/proto"
 	controlassets "github.com/ccontavalli/enkit/proxy/enproxy/ui/control"
@@ -78,20 +77,18 @@ func (adapter controlModuleAdapter) Build(build *moduleBuild, ix int, mapping Ma
 	copy := *control
 
 	return build.addRoute(ix, adapter.Kind(), moduleName, key, &controlDesiredModule{
-		id:           moduleID(adapter.Kind(), moduleName),
-		key:          key,
-		module:       module,
-		ep:           build.ep,
-		authenticate: build.ep.authenticate,
+		id:     moduleID(adapter.Kind(), moduleName),
+		key:    key,
+		module: module,
+		ep:     build.ep,
 	}, moduleTargetFromMapping(mapping, &copy))
 }
 
 type controlDesiredModule struct {
-	id           string
-	key          string
-	module       ControlModule
-	ep           *Enproxy
-	authenticate oauth.Authenticate
+	id     string
+	key    string
+	module ControlModule
+	ep     *Enproxy
 }
 
 func (dm *controlDesiredModule) ID() string {
@@ -102,20 +99,18 @@ func (dm *controlDesiredModule) Reconcile(previous runtimeModule) (runtimeModule
 	existing, reused := previous.(*controlRuntimeModule)
 	reused = reused && existing.key == dm.key
 	return &controlRuntimeModule{
-		id:           dm.id,
-		key:          dm.key,
-		module:       dm.module,
-		ep:           dm.ep,
-		authenticate: dm.authenticate,
+		id:     dm.id,
+		key:    dm.key,
+		module: dm.module,
+		ep:     dm.ep,
 	}, false, nil
 }
 
 type controlRuntimeModule struct {
-	id           string
-	key          string
-	module       ControlModule
-	ep           *Enproxy
-	authenticate oauth.Authenticate
+	id     string
+	key    string
+	module ControlModule
+	ep     *Enproxy
 }
 
 func (cm *controlRuntimeModule) ID() string {
@@ -135,23 +130,13 @@ func (cp *controlPlan) Map(target moduleTarget, register RouteRegistrar) error {
 	if !ok || control == nil {
 		return fmt.Errorf("control target is missing")
 	}
-	if target.Auth != httpp.MappingPublic && cp.module.authenticate == nil {
-		return fmt.Errorf("control target requires authentication to be configured")
-	}
-	wrapAuth := func(handler http.Handler) http.Handler {
-		if target.Auth == httpp.MappingPublic {
-			return handler
-		}
-		return authenticateMetricsHandler(handler, cp.module.authenticate)
-	}
-
 	base := controlBasePath(target.From.Path)
 	grpcBase := joinControlPath(base, "grpc/")
 	grpcHandler, err := newControlGRPCWebHandler(cp.module.ep)
 	if err != nil {
 		return err
 	}
-	handler := wrapAuth(http.StripPrefix(strings.TrimSuffix(grpcBase, "/"), grpcHandler))
+	handler := http.StripPrefix(strings.TrimSuffix(grpcBase, "/"), grpcHandler)
 	if err := register(&httpp.HostPath{Host: target.From.Host, Path: grpcBase}, "control://grpc-web", handler); err != nil {
 		return err
 	}
@@ -162,7 +147,7 @@ func (cp *controlPlan) Map(target moduleTarget, register RouteRegistrar) error {
 		if err != nil {
 			return err
 		}
-		handler := wrapAuth(http.StripPrefix(strings.TrimSuffix(baseSlash, "/"), uiHandler))
+		handler := http.StripPrefix(strings.TrimSuffix(baseSlash, "/"), uiHandler)
 		if err := register(&httpp.HostPath{Host: target.From.Host, Path: baseSlash}, "control://ui", handler); err != nil {
 			return err
 		}
@@ -170,7 +155,6 @@ func (cp *controlPlan) Map(target moduleTarget, register RouteRegistrar) error {
 			var redirect http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, baseSlash, http.StatusPermanentRedirect)
 			})
-			redirect = wrapAuth(redirect)
 			if err := register(&httpp.HostPath{Host: target.From.Host, Path: base}, "control://ui", redirect); err != nil {
 				return err
 			}

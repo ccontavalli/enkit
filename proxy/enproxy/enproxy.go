@@ -32,6 +32,22 @@
 // You can, of course, create a proxy manually with the desired options.
 // In that case, you want to use `WithConfig` and other `With.*` modifiers
 // to set all the desired options.
+//
+// # Authorization
+//
+// Config.Policies contains shared ordered authorization policies. An
+// AuthenticationModule may reference an identity-only policy with Policy or
+// define the same rule syntax inline with Authorized. A protected Mapping may
+// independently select a route policy; when Mapping.Policy is omitted,
+// policies.default is used if it exists. This keeps the identity allowed to
+// obtain credentials separate from the resource and destination it may use.
+//
+// Route policies may use authorization's destination matchers. NASSH provides
+// protocol, requested hostname, resolved IP, and port. HTTP proxy routes provide
+// their configured backend URL; dest-ip therefore requires an IP-literal HTTP
+// backend, while dest-domain is appropriate for a hostname backend. Control,
+// metrics, and authentication UI routes do not provide destination facts.
+// Invalid combinations are rejected while parsing configuration.
 package enproxy
 
 import (
@@ -52,8 +68,10 @@ import (
 	"github.com/ccontavalli/enkit/lib/khttp/multiserver"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/oauth/authorization"
 	ocookie "github.com/ccontavalli/enkit/lib/oauth/cookie"
 	"github.com/ccontavalli/enkit/lib/srand"
+	authbackend "github.com/ccontavalli/enkit/lib/uiblocks/auth/backend"
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -76,10 +94,14 @@ type ProxyTarget struct {
 }
 
 type NasshModule struct {
+	// RelayHost is the default address advertised to NASSH clients. It does
+	// not create a route; a locally served relay needs its own mapping.
 	RelayHost string `json:"relayhost,omitempty" yaml:"relayhost,omitempty" toml:"relayhost,omitempty"`
 }
 
 type NasshTarget struct {
+	// RelayHost overrides the address advertised to NASSH clients for this
+	// route. It does not create a route.
 	RelayHost string `json:"relayhost,omitempty" yaml:"relayhost,omitempty" toml:"relayhost,omitempty"`
 }
 
@@ -96,17 +118,35 @@ type ControlTarget struct {
 	WebUI *bool `json:"webui,omitempty" yaml:"webui,omitempty" toml:"webui,omitempty"`
 }
 
+type AuthenticationTarget struct {
+	ProductName      string `json:"productname,omitempty" yaml:"productname,omitempty" toml:"productname,omitempty"`
+	Badge            string `json:"badge,omitempty" yaml:"badge,omitempty" toml:"badge,omitempty"`
+	LogoURL          string `json:"logourl,omitempty" yaml:"logourl,omitempty" toml:"logourl,omitempty"`
+	BrandHeading     string `json:"brandheading,omitempty" yaml:"brandheading,omitempty" toml:"brandheading,omitempty"`
+	BrandDescription string `json:"branddescription,omitempty" yaml:"branddescription,omitempty" toml:"branddescription,omitempty"`
+	FormHeading      string `json:"formheading,omitempty" yaml:"formheading,omitempty" toml:"formheading,omitempty"`
+	FormDescription  string `json:"formdescription,omitempty" yaml:"formdescription,omitempty" toml:"formdescription,omitempty"`
+}
+
 type Target struct {
-	Proxy   *ProxyTarget   `json:"proxy,omitempty" yaml:"proxy,omitempty" toml:"proxy,omitempty"`
-	Nassh   *NasshTarget   `json:"nassh,omitempty" yaml:"nassh,omitempty" toml:"nassh,omitempty"`
-	Metrics *MetricsTarget `json:"metrics,omitempty" yaml:"metrics,omitempty" toml:"metrics,omitempty"`
-	Control *ControlTarget `json:"control,omitempty" yaml:"control,omitempty" toml:"control,omitempty"`
+	Proxy          *ProxyTarget          `json:"proxy,omitempty" yaml:"proxy,omitempty" toml:"proxy,omitempty"`
+	Nassh          *NasshTarget          `json:"nassh,omitempty" yaml:"nassh,omitempty" toml:"nassh,omitempty"`
+	Metrics        *MetricsTarget        `json:"metrics,omitempty" yaml:"metrics,omitempty" toml:"metrics,omitempty"`
+	Control        *ControlTarget        `json:"control,omitempty" yaml:"control,omitempty" toml:"control,omitempty"`
+	Authentication *AuthenticationTarget `json:"authentication,omitempty" yaml:"authentication,omitempty" toml:"authentication,omitempty"`
 }
 
 type Mapping struct {
-	Name string            `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
-	From httpp.HostPath    `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
+	Name string         `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
+	From httpp.HostPath `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
+	// Auth is "public", empty for the implicit default authenticator, or the
+	// name of an authentication module.
 	Auth httpp.MappingAuth `json:"auth,omitempty" yaml:"auth,omitempty" toml:"auth,omitempty"`
+	// Policy selects a named authorization policy after authentication. An empty
+	// value selects policies.default when present. Without a default, ordinary
+	// routes allow any identity accepted by the authenticator, while protected
+	// NASSH routes are rejected because their destination must be authorized.
+	Policy string `json:"policy,omitempty" yaml:"policy,omitempty" toml:"policy,omitempty"`
 	// Module selects the named runtime handler instance for this route. If
 	// empty, the route uses the implicit "default" instance for the target kind.
 	Module string `json:"module,omitempty" yaml:"module,omitempty" toml:"module,omitempty"`
@@ -126,6 +166,12 @@ type Config struct {
 	NasshModules   map[string]NasshModule   `json:"nasshmodules,omitempty" yaml:"nasshmodules,omitempty" toml:"nasshmodules,omitempty"`
 	MetricsModules map[string]MetricsModule `json:"metricsmodules,omitempty" yaml:"metricsmodules,omitempty" toml:"metricsmodules,omitempty"`
 	ControlModules map[string]ControlModule `json:"controlmodules,omitempty" yaml:"controlmodules,omitempty" toml:"controlmodules,omitempty"`
+	// AuthenticationModules defines credential issuers selected by Mapping.Auth.
+	AuthenticationModules map[string]AuthenticationModule `json:"authenticationmodules,omitempty" yaml:"authenticationmodules,omitempty" toml:"authenticationmodules,omitempty"`
+	// Policies defines ordered authorization rules selected by authentication
+	// modules and mappings. Route policies may also use enproxy's destination
+	// matchers.
+	Policies map[string]authorization.PolicyConfig `json:"policies,omitempty" yaml:"policies,omitempty" toml:"policies,omitempty"`
 
 	// Which URLs to map to which modules or targets.
 	Mapping []Mapping `json:"mapping,omitempty" yaml:"mapping,omitempty" toml:"mapping,omitempty"`
@@ -156,8 +202,6 @@ type Config struct {
 	Listeners []Listener `json:"listeners,omitempty" yaml:"listeners,omitempty" toml:"listeners,omitempty"`
 	// Extra domains for which to obtain a certificate.
 	Domains []string `json:"domains,omitempty" yaml:"domains,omitempty" toml:"domains,omitempty"`
-	// List of allowed tunnels.
-	Tunnels []string `json:"tunnels,omitempty" yaml:"tunnels,omitempty" toml:"tunnels,omitempty"`
 }
 
 type MissingConfigPolicy string
@@ -250,6 +294,7 @@ func resolveModule[T any](kind string, modules map[string]T, name string) (T, er
 type ConfigNormalizer struct {
 	moduleKinds                []moduleKind
 	withoutAuthentication      bool
+	withoutNasshAuthentication bool
 	unsafeIgnoreAuthentication bool
 }
 
@@ -271,6 +316,9 @@ func NewConfigNormalizer(defaultNasshRelayHost string, withoutAuthentication, un
 func (normalizer *ConfigNormalizer) NormalizeConfig(config Config) (Config, Warnings, error) {
 	normalized := config
 	normalized.Domains = normalizeDomains(config.Domains)
+	normalized.AuthenticationModules = normalizeAuthenticationModules(
+		config.AuthenticationModules,
+	)
 	if len(config.Mapping) > 0 && len(config.Muxes[defaultMuxName].Mapping) > 0 {
 		return Config{}, nil, fmt.Errorf("config defines both top-level mapping and muxes.%s.mapping; move default routes to one place", defaultMuxName)
 	}
@@ -325,6 +373,11 @@ func (normalizer *ConfigNormalizer) normalizeMappings(config *Config, mappings [
 	for ix, mapping := range mappings {
 		normalizedMapping := mapping
 		normalizedMapping.Name = strings.TrimSpace(mapping.Name)
+		normalizedMapping.Auth = httpp.MappingAuth(strings.TrimSpace(string(mapping.Auth)))
+		if normalizedMapping.Auth == "required" {
+			normalizedMapping.Auth = httpp.MappingAuthenticated
+		}
+		normalizedMapping.Policy = strings.TrimSpace(mapping.Policy)
 		normalizedMapping.From.Host = utils.NormalizeHost(mapping.From.Host)
 		if normalizedMapping.From.Path == "" {
 			normalizedMapping.From.Path = "/"
@@ -339,12 +392,17 @@ func (normalizer *ConfigNormalizer) normalizeMappings(config *Config, mappings [
 			return nil, err
 		}
 		normalizedMapping.Target = target
-		if normalizedMapping.Auth != httpp.MappingPublic && normalizedMapping.Target.Nassh == nil && normalizer.withoutAuthentication {
+		if normalizedMapping.Target.Nassh != nil &&
+			(normalizer.withoutAuthentication || normalizer.withoutNasshAuthentication) {
+			normalizedMapping.Auth = httpp.MappingPublic
+			normalizedMapping.Policy = ""
+		} else if normalizedMapping.Auth != httpp.MappingPublic && normalizer.withoutAuthentication {
 			if !normalizer.unsafeIgnoreAuthentication {
 				return nil, fmt.Errorf("error in mapping entry %d - authentication was requested, but --without-authentication was specified; pass --unsafe-ignore-authentication to treat it as public for testing", ix)
 			}
 			warnings.Add(fmt.Sprintf("mapping entry %d requested authentication, but it is being treated as public due to --unsafe-ignore-authentication", ix))
 			normalizedMapping.Auth = httpp.MappingPublic
+			normalizedMapping.Policy = ""
 		}
 		normalized[ix] = normalizedMapping
 	}
@@ -411,28 +469,56 @@ type ActiveConfig struct {
 	ListenerErrors    []ListenerError
 }
 
-// Parse verifies and indexes a loaded Config.
-//
-// Returns the parsed whitelist of tunnels allowed, followed by a list of warnings.
-func (config *Config) Parse() (utils.PatternList, Warnings, error) {
+// Parse validates a loaded Config with enproxy's built-in matchers and returns
+// non-fatal diagnostics. Applications that register custom matchers should use
+// Enproxy.ValidateConfigStruct so those registrations participate in parsing.
+func (config *Config) Parse() (Warnings, error) {
+	return config.parse(defaultRouteAuthorizationModifiers(), nil)
+}
+
+func (config *Config) parse(routeMatchers, identityMatchers []authorization.Modifier) (Warnings, error) {
 	var warn Warnings
 
 	mappings := allMuxMappings(*config)
 	if len(mappings) <= 0 {
-		return nil, warn, kflags.NewUsageErrorf("config file: has no Mapping(s) defined")
+		return warn, kflags.NewUsageErrorf("config file: has no Mapping(s) defined")
 	}
 	for _, kind := range moduleKinds {
 		for _, name := range kind.ModuleNames(config) {
 			if err := validateModuleName(kind.Kind(), name); err != nil {
-				return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
+				return warn, kflags.NewUsageErrorf("config file: %w", err)
 			}
 		}
 	}
+	if err := validateModuleNames("authentication", config.AuthenticationModules); err != nil {
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
+	if err := validateModuleNames("policy", config.Policies); err != nil {
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
+	for name, module := range config.AuthenticationModules {
+		if err := validateAuthenticationModule(name, module, identityMatchers); err != nil {
+			return warn, kflags.NewUsageErrorf("config file: %w", err)
+		}
+	}
+	if err := validateAuthenticationCookieScopes(config.AuthenticationModules, nil); err != nil {
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
+	routePolicies, err := compilePolicies(*config, routeMatchers)
+	if err != nil {
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
+	if err := validateAuthenticationPolicyReferences(*config); err != nil {
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
+	if err := validateAuthenticationPolicies(*config, identityMatchers); err != nil {
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
+	}
 	if err := validateRouteNames(mappings); err != nil {
-		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
 	}
 	if err := validateListeners(config.Listeners); err != nil {
-		return nil, warn, kflags.NewUsageErrorf("config file: %w", err)
+		return warn, kflags.NewUsageErrorf("config file: %w", err)
 	}
 
 	for _, mux := range effectiveMuxes(*config) {
@@ -440,28 +526,33 @@ func (config *Config) Parse() (utils.PatternList, Warnings, error) {
 			label := muxMappingLabel(mux, ix)
 			kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
 			if err != nil {
-				return nil, warn, kflags.NewUsageErrorf("config file: %s %w", label, err)
+				return warn, kflags.NewUsageErrorf("config file: %s %w", label, err)
 			}
 			if err := kind.Check(config, ix, mapping, &warn); err != nil {
-				return nil, warn, kflags.NewUsageErrorf("config file: %s - %w", label, err)
+				return warn, kflags.NewUsageErrorf("config file: %s - %w", label, err)
+			}
+			if err := validateRouteSecurityReferences(*config, mapping); err != nil {
+				return warn, kflags.NewUsageErrorf("config file: %s - %w", label, err)
+			}
+			policy := routePolicies[mappingPolicyName(*config, mapping)]
+			if err := validateRouteAuthorizationCapabilities(*config, mapping, policy); err != nil {
+				return warn, kflags.NewUsageErrorf("config file: %s - %w", label, err)
 			}
 		}
 	}
 
-	wl, err := utils.NewPatternList(config.Tunnels)
-	if err != nil {
-		return nil, warn, kflags.NewUsageErrorf("config file: illegal patterns specified in tunnels: %s", err)
-	}
-
-	return wl, warn, nil
+	return warn, nil
 }
 
 // Flags represents command line flags necessary to define a proxy.
 type Flags struct {
-	Http       *khttp.Flags
-	Oauth      *oauth.RedirectorFlags
-	Nassh      *nasshp.Flags
-	Prometheus *khttp.Flags
+	Http          *khttp.Flags
+	Oauth         *oauth.RedirectorFlags
+	Auth          *authbackend.Flags
+	AuthPolicy    string
+	Authorization *authorization.Flags
+	Nassh         *nasshp.Flags
+	Prometheus    *khttp.Flags
 	// ConfigStore controls the backend used to resolve and read --config.
 	ConfigStore *factory.Flags
 
@@ -481,6 +572,8 @@ func DefaultFlags() *Flags {
 	fl := &Flags{
 		Http:          khttp.DefaultFlags(),
 		Oauth:         oauth.DefaultRedirectorFlags(),
+		Auth:          authbackend.DefaultFlags(),
+		Authorization: authorization.DefaultFlags(),
 		Nassh:         nasshp.DefaultFlags(),
 		Prometheus:    khttp.DefaultFlags(),
 		ConfigStore:   factory.DefaultAppConfigFlags(),
@@ -496,6 +589,9 @@ func DefaultFlags() *Flags {
 func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	fl.Http.Register(set, prefix)
 	fl.Oauth.Register(set, prefix)
+	fl.Auth.Register(set, prefix+"auth-")
+	set.StringVar(&fl.AuthPolicy, prefix+"auth-policy", fl.AuthPolicy, "Named policy for the implicit authentication module")
+	fl.Authorization.Register(set, prefix+"auth-")
 	fl.Nassh.Register(set, prefix)
 	fl.Prometheus.Register(set, prefix+"prometheus-")
 	fl.ConfigStore.Register(set, prefix)
@@ -547,10 +643,16 @@ type Options struct {
 	pmods []httpp.Modifier
 	nmods []nasshp.Modifier
 
-	authenticate               oauth.Authenticate
-	withoutNasshAuthentication bool
-	withoutAuthentication      bool
-	unsafeIgnoreAuthentication bool
+	authenticate                    oauth.Authenticate
+	defaultAuthentication           *AuthenticationModule
+	defaultAuthenticationAuthorizer authorization.Authorizer
+	authenticationCookieNames       []string
+	withoutNasshAuthentication      bool
+	withoutAuthentication           bool
+	unsafeIgnoreAuthentication      bool
+
+	identityAuthorizationMatchers []authorization.Modifier
+	routeAuthorizationMatchers    []authorization.Modifier
 }
 
 // Modifier updates enproxy construction options.
@@ -747,6 +849,48 @@ func WithAuthenticator(auth oauth.Authenticate) Modifier {
 	}
 }
 
+// WithDefaultAuthentication configures the implicit "default" authentication
+// instance. A config-defined instance with that name replaces this value.
+func WithDefaultAuthentication(module AuthenticationModule) Modifier {
+	return func(op *Options) error {
+		copy := module
+		op.defaultAuthentication = &copy
+		return nil
+	}
+}
+
+// WithDefaultAuthenticationAuthorizer installs an already compiled policy for
+// the implicit command-line authentication module. A config-defined module
+// named "default" replaces it together with the command-line issuer.
+func WithDefaultAuthenticationAuthorizer(authorizer authorization.Authorizer) Modifier {
+	return func(op *Options) error {
+		op.defaultAuthenticationAuthorizer = authorizer
+		return nil
+	}
+}
+
+// WithAuthorizationMatcher registers a matcher usable by both authentication
+// module policies and route policies. The matcher can inspect request context
+// in addition to the authenticated identity.
+func WithAuthorizationMatcher(kind string, compiler authorization.MatcherCompiler) Modifier {
+	return func(op *Options) error {
+		modifier := authorization.RegisterMatcher(kind, compiler)
+		op.identityAuthorizationMatchers = append(op.identityAuthorizationMatchers, modifier)
+		op.routeAuthorizationMatchers = append(op.routeAuthorizationMatchers, modifier)
+		return nil
+	}
+}
+
+// WithRouteAuthorizationMatcher registers a matcher only for route policies.
+// It is useful for facts, such as a target destination, that are unavailable
+// while an authentication issuer validates credentials.
+func WithRouteAuthorizationMatcher(kind string, compiler authorization.MatcherCompiler) Modifier {
+	return func(op *Options) error {
+		op.routeAuthorizationMatchers = append(op.routeAuthorizationMatchers, authorization.RegisterMatcher(kind, compiler))
+		return nil
+	}
+}
+
 func WithMetricsStarter(starter Starter) Modifier {
 	return func(op *Options) error {
 		op.metrics = starter
@@ -802,6 +946,7 @@ func WithOauthRedirector(rflags *oauth.RedirectorFlags) Modifier {
 		if err := WithAuthenticator(redirector.Authenticate)(op); err != nil {
 			return err
 		}
+		op.authenticationCookieNames = []string{redirector.CredentialsCookieName()}
 		return WithProxyMods(
 			httpp.WithStripCookie([]string{redirector.CredentialsCookieName()}),
 		)(op)
@@ -864,28 +1009,32 @@ func OpenConfigBinding(rng srand.Rand, flags *Flags) (config.StoreWorkspace, con
 	return workspace, store, parsed.Bind(store), explicit, nil
 }
 
-func normalizeAndParseConfig(config Config, normalizer *ConfigNormalizer) (Config, utils.PatternList, Warnings, error) {
+func normalizeAndParseConfig(config Config, normalizer *ConfigNormalizer) (Config, Warnings, error) {
 	return normalizeAndParseConfigWithFlagListeners(config, normalizer, nil)
 }
 
-func normalizeAndParseConfigWithFlagListeners(config Config, normalizer *ConfigNormalizer, flagListeners []Listener) (Config, utils.PatternList, Warnings, error) {
+func normalizeAndParseConfigWithFlagListeners(config Config, normalizer *ConfigNormalizer, flagListeners []Listener) (Config, Warnings, error) {
+	return normalizeAndParseConfigWithMatchers(config, normalizer, flagListeners, defaultRouteAuthorizationModifiers(), nil)
+}
+
+func normalizeAndParseConfigWithMatchers(config Config, normalizer *ConfigNormalizer, flagListeners []Listener, routeMatchers, identityMatchers []authorization.Modifier) (Config, Warnings, error) {
 	mergedListeners, err := mergeListeners(config.Listeners, flagListeners)
 	if err != nil {
-		return Config{}, nil, nil, err
+		return Config{}, nil, err
 	}
 	config.Listeners = mergedListeners
 
 	normalized, warnings, err := normalizer.NormalizeConfig(config)
 	if err != nil {
-		return Config{}, nil, nil, err
+		return Config{}, nil, err
 	}
 	warnings = append(warnings, legacyHTTPSCertificateWarnings(flagListeners)...)
-	wl, parseWarnings, err := normalized.Parse()
+	parseWarnings, err := normalized.parse(routeMatchers, identityMatchers)
 	if err != nil {
-		return Config{}, nil, nil, err
+		return Config{}, nil, err
 	}
 	warnings = append(warnings, parseWarnings...)
-	return normalized, wl, warnings, nil
+	return normalized, warnings, nil
 }
 
 // ParseConfigBinding loads the bound config as the current Config format,
@@ -895,7 +1044,7 @@ func (normalizer *ConfigNormalizer) ParseConfigBinding(binding config.Binding) (
 	if err := binding.Unmarshal(&loaded); err != nil {
 		return Config{}, nil, err
 	}
-	normalized, _, warnings, err := normalizeAndParseConfig(loaded, normalizer)
+	normalized, warnings, err := normalizeAndParseConfig(loaded, normalizer)
 	if err != nil {
 		return Config{}, nil, err
 	}
@@ -928,6 +1077,32 @@ func RuntimeModifiersFromFlags(flags *Flags) (Modifiers, error) {
 		WithNasshpMods(nasshp.FromFlags(flags.Nassh)),
 		WithHttpFlags(flags.Http),
 		WithMetricsFlags(flags.Prometheus),
+	}
+	inlineRules := flags.Authorization.Rules
+	if flags.Auth != nil && len(flags.Auth.Methods) > 0 {
+		if flags.Oauth.AuthURL != "" {
+			return nil, kflags.NewUsageErrorf("hosted --auth-method cannot be combined with legacy --auth-url")
+		}
+		if strings.TrimSpace(flags.AuthPolicy) != "" && len(inlineRules) > 0 {
+			return nil, kflags.NewUsageErrorf("--auth-policy cannot be combined with --auth-authorized")
+		}
+		var inlineAuthorizer authorization.Authorizer
+		if len(inlineRules) > 0 {
+			compiled, err := authorization.Compile(authorization.WithFlags(flags.Authorization))
+			if err != nil {
+				return nil, kflags.NewUsageErrorf("invalid --auth-authorized: %v", err)
+			}
+			inlineAuthorizer = compiled
+		}
+		mods = append(mods, WithDefaultAuthentication(AuthenticationModule{
+			Hosted: flags.Auth,
+			Policy: flags.AuthPolicy,
+		}))
+		if inlineAuthorizer != nil {
+			mods = append(mods, WithDefaultAuthenticationAuthorizer(inlineAuthorizer))
+		}
+	} else if strings.TrimSpace(flags.AuthPolicy) != "" || len(inlineRules) > 0 {
+		return nil, kflags.NewUsageErrorf("--auth-policy and --auth-authorized require at least one --auth-method")
 	}
 	if flags.Oauth.AuthURL != "" {
 		if flags.DisabledAuthentication {
@@ -992,7 +1167,6 @@ type Enproxy struct {
 	activeAppliedAt  time.Time
 	listenerErrors   []ListenerError
 
-	whitelist     *utils.ReplaceableWhitelist
 	modules       map[string]runtimeModule
 	moduleMetrics *moduleMetricsManager
 
@@ -1008,13 +1182,20 @@ type Enproxy struct {
 	listenerMods  []multiserver.Modifier
 	metrics       Starter
 
-	pmods                      []httpp.Modifier
-	nmods                      []nasshp.Modifier
-	normalizer                 *ConfigNormalizer
-	authenticate               oauth.Authenticate
-	withoutNasshAuthentication bool
-	withoutAuthentication      bool
-	unsafeIgnoreAuthentication bool
+	pmods                           []httpp.Modifier
+	nmods                           []nasshp.Modifier
+	normalizer                      *ConfigNormalizer
+	authenticate                    oauth.Authenticate
+	defaultAuthentication           *AuthenticationModule
+	defaultAuthenticationAuthorizer authorization.Authorizer
+	authenticationCookieNames       []string
+	authenticationCookiesToStrip    []string
+	authentications                 map[string]*authenticationInstance
+	withoutNasshAuthentication      bool
+	withoutAuthentication           bool
+	unsafeIgnoreAuthentication      bool
+	identityAuthorizationMatchers   []authorization.Modifier
+	routeAuthorizationMatchers      []authorization.Modifier
 }
 
 // New constructs an Enproxy by applying modifiers in order.
@@ -1032,22 +1213,27 @@ func New(rng srand.Rand, mods ...Modifier) (*Enproxy, error) {
 	}
 
 	ep := &Enproxy{
-		rng:                        rng,
-		log:                        op.log,
-		whitelist:                  utils.NewReplaceableWhitelist(),
-		modules:                    map[string]runtimeModule{},
-		flagListeners:              append([]Listener(nil), op.flagListeners...),
-		metrics:                    op.metrics,
-		listeners:                  nil,
-		gatherer:                   op.gatherer,
-		register:                   op.register,
-		pmods:                      append([]httpp.Modifier{httpp.WithLogging(op.log), httpp.WithAuthenticator(op.authenticate)}, op.pmods...),
-		authenticate:               op.authenticate,
-		withoutNasshAuthentication: op.withoutNasshAuthentication,
-		withoutAuthentication:      op.withoutAuthentication,
-		unsafeIgnoreAuthentication: op.unsafeIgnoreAuthentication,
+		rng:                             rng,
+		log:                             op.log,
+		modules:                         map[string]runtimeModule{},
+		authentications:                 map[string]*authenticationInstance{},
+		flagListeners:                   append([]Listener(nil), op.flagListeners...),
+		metrics:                         op.metrics,
+		listeners:                       nil,
+		gatherer:                        op.gatherer,
+		register:                        op.register,
+		pmods:                           append([]httpp.Modifier{httpp.WithLogging(op.log)}, op.pmods...),
+		authenticate:                    op.authenticate,
+		defaultAuthentication:           op.defaultAuthentication,
+		defaultAuthenticationAuthorizer: op.defaultAuthenticationAuthorizer,
+		authenticationCookieNames:       append([]string(nil), op.authenticationCookieNames...),
+		withoutNasshAuthentication:      op.withoutNasshAuthentication,
+		withoutAuthentication:           op.withoutAuthentication,
+		unsafeIgnoreAuthentication:      op.unsafeIgnoreAuthentication,
+		identityAuthorizationMatchers:   append([]authorization.Modifier(nil), op.identityAuthorizationMatchers...),
+		routeAuthorizationMatchers:      append(defaultRouteAuthorizationModifiers(), op.routeAuthorizationMatchers...),
 	}
-	ep.nmods = append([]nasshp.Modifier{nasshp.WithFilter(ep.whitelist.Allow), nasshp.WithLogging(op.log)}, op.nmods...)
+	ep.nmods = append([]nasshp.Modifier{nasshp.WithLogging(op.log)}, op.nmods...)
 	defaultRelayHost, err := nasshp.RelayHostFromModifiers(rng, ep.nmods...)
 	if err != nil {
 		return nil, err
@@ -1056,7 +1242,12 @@ func New(rng srand.Rand, mods ...Modifier) (*Enproxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	if op.authenticate == nil && !op.withoutAuthentication && !op.withoutNasshAuthentication {
+	ep.normalizer.withoutNasshAuthentication = op.withoutNasshAuthentication
+	hasAuthentication := op.authenticate != nil || op.defaultAuthentication != nil
+	if op.config != nil && len(op.config.AuthenticationModules) > 0 {
+		hasAuthentication = true
+	}
+	if !hasAuthentication && !op.withoutAuthentication && !op.withoutNasshAuthentication {
 		op.log.Warnf("ssh gateway disabled as no authentication was configured")
 	}
 	if op.withoutAuthentication {
@@ -1164,7 +1355,7 @@ func (ep *Enproxy) ValidateConfigStruct(config Config) (Config, Warnings, Listen
 }
 
 func (ep *Enproxy) validateConfigStruct(config Config) (Config, Warnings, []normalizedListenerSpec, error) {
-	normalized, wl, warns, err := normalizeAndParseConfigWithFlagListeners(config, ep.normalizer, ep.flagListeners)
+	normalized, warns, err := normalizeAndParseConfigWithMatchers(config, ep.normalizer, ep.flagListeners, ep.routeAuthorizationMatchers, ep.identityAuthorizationMatchers)
 	if err != nil {
 		return Config{}, nil, nil, err
 	}
@@ -1173,7 +1364,11 @@ func (ep *Enproxy) validateConfigStruct(config Config) (Config, Warnings, []norm
 	if err != nil {
 		return Config{}, nil, nil, err
 	}
-	desired, err := compileDesiredState(builder, ep, normalized, wl, warns)
+	security, _, err := ep.compileRouteSecurity(normalized, nil, nil)
+	if err != nil {
+		return Config{}, nil, nil, err
+	}
+	desired, err := compileDesiredState(builder, ep, normalized, warns, security)
 	if err != nil {
 		return Config{}, nil, nil, err
 	}
@@ -1290,7 +1485,7 @@ func (ep *Enproxy) ApplyConfigStruct(config Config) error {
 }
 
 func (ep *Enproxy) applyConfigStructLocked(config Config) error {
-	normalized, wl, warns, err := normalizeAndParseConfigWithFlagListeners(config, ep.normalizer, ep.flagListeners)
+	normalized, warns, err := normalizeAndParseConfigWithMatchers(config, ep.normalizer, ep.flagListeners, ep.routeAuthorizationMatchers, ep.identityAuthorizationMatchers)
 	if err != nil {
 		return err
 	}
@@ -1302,9 +1497,19 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 
 	ep.mu.Lock()
 	currentModules := ep.modules
+	currentAuthentications := ep.authentications
+	retainedAuthenticationCookies := append([]string(nil), ep.authenticationCookiesToStrip...)
 	ep.mu.Unlock()
 
-	desired, err := compileDesiredState(builder, ep, normalized, wl, warns)
+	security, authentications, err := ep.compileRouteSecurity(
+		normalized,
+		currentAuthentications,
+		retainedAuthenticationCookies,
+	)
+	if err != nil {
+		return err
+	}
+	desired, err := compileDesiredState(builder, ep, normalized, warns, security)
 	if err != nil {
 		return err
 	}
@@ -1371,8 +1576,14 @@ func (ep *Enproxy) applyConfigStructLocked(config Config) error {
 	}
 
 	commitModulePlans(orderedPlans)
+	security.commit()
 	desired.Warnings.Print(ep.log.Warnf)
 	ep.modules = modules
+	ep.authentications = authentications
+	ep.authenticationCookiesToStrip = append(
+		[]string(nil),
+		security.cookieNames...,
+	)
 	ep.domains = domains
 	ep.listeners = listeners
 	ep.listenerMods = listenerMods

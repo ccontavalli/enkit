@@ -46,7 +46,7 @@ func loadLegacyConfig(binding config.Binding, relayHost string) (legacyConfig, e
 		if err != nil {
 			return legacyConfig{}, err
 		}
-		if _, _, err := (&upgraded).Parse(); err != nil {
+		if _, err := (&upgraded).Parse(); err != nil {
 			return legacyConfig{}, err
 		}
 		return legacy, nil

@@ -20,18 +20,16 @@ func TestLegacyConfigUpgrade(t *testing.T) {
 			},
 		}},
 		Domains: []string{"extra.example.com"},
-		Tunnels: []string{"corp/*"},
 	}
 
 	upgraded, err := legacy.upgrade("relay.example.com:443")
 	require.NoError(t, err)
-	_, warnings, err := (&upgraded).Parse()
+	warnings, err := (&upgraded).Parse()
 
 	assert.NoError(t, err)
 	assert.Empty(t, warnings)
 	assert.Equal(t, []string{"extra.example.com"}, upgraded.Domains)
-	assert.Equal(t, []string{"corp/*"}, upgraded.Tunnels)
-	if assert.Len(t, upgraded.Mapping, 2) {
+	if assert.Len(t, upgraded.Mapping, 1) {
 		assert.Equal(t, "api", upgraded.Mapping[0].Name)
 		assert.Equal(t, httpp.HostPath{Host: "example.com", Path: "/api/"}, upgraded.Mapping[0].From)
 		assert.Equal(t, httpp.MappingAuth("required"), upgraded.Mapping[0].Auth)
@@ -41,35 +39,24 @@ func TestLegacyConfigUpgrade(t *testing.T) {
 				assert.True(t, upgraded.Mapping[0].Target.Proxy.Transform.Maintain)
 			}
 		}
-		assert.Equal(t, "nassh", upgraded.Mapping[1].Name)
-		assert.Equal(t, httpp.HostPath{Host: "relay.example.com", Path: "/"}, upgraded.Mapping[1].From)
-		if assert.NotNil(t, upgraded.Mapping[1].Target.Nassh) {
-			assert.Equal(t, "relay.example.com:443", upgraded.Mapping[1].Target.Nassh.RelayHost)
-		}
 	}
 }
 
-func TestLegacyConfigUpgradeOmitsRedundantRelayHost(t *testing.T) {
+func TestLegacyConfigUpgradeDoesNotSynthesizeNasshRoute(t *testing.T) {
 	legacy := legacyConfig{
 		Mapping: []httpp.Mapping{{
 			From: httpp.HostPath{Host: "example.com", Path: "/"},
 			To:   "https://backend.example.com",
 		}},
-		Tunnels: []string{"corp/*"},
 	}
 
 	upgraded, err := legacy.upgrade("relay.example.com")
 	require.NoError(t, err)
 
-	if assert.Len(t, upgraded.Mapping, 2) {
-		assert.Equal(t, httpp.HostPath{Host: "relay.example.com", Path: "/"}, upgraded.Mapping[1].From)
-		if assert.NotNil(t, upgraded.Mapping[1].Target.Nassh) {
-			assert.Empty(t, upgraded.Mapping[1].Target.Nassh.RelayHost)
-		}
-	}
+	assert.Len(t, upgraded.Mapping, 1)
 }
 
-func TestLegacyConfigUpgradeRequiresRelayHostForTunnels(t *testing.T) {
+func TestLegacyConfigUpgradeRejectsTunnelAllowlists(t *testing.T) {
 	legacy := legacyConfig{
 		Mapping: []httpp.Mapping{{
 			From: httpp.HostPath{Host: "example.com", Path: "/"},
@@ -78,8 +65,9 @@ func TestLegacyConfigUpgradeRequiresRelayHostForTunnels(t *testing.T) {
 		Tunnels: []string{"corp/*"},
 	}
 
-	_, err := legacy.upgrade("")
-	assert.ErrorContains(t, err, "--host-port")
+	_, err := legacy.upgrade("relay.example.com:443")
+	assert.ErrorContains(t, err, "no longer supported")
+	assert.ErrorContains(t, err, "destination matchers")
 }
 
 func TestLegacyConfigLooksLegacy(t *testing.T) {

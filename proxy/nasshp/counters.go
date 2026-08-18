@@ -6,10 +6,11 @@ import (
 )
 
 type AllowErrors struct {
-	InvalidCookie     utils.Counter
-	InvalidHostFormat utils.Counter
-	InvalidHostName   utils.Counter
-	Unauthorized      utils.Counter
+	InvalidCookie            utils.Counter
+	InvalidHostFormat        utils.Counter
+	InvalidHostName          utils.Counter
+	Unauthorized             utils.Counter
+	AuthorizationUnavailable utils.Counter
 }
 
 type ProxyErrors struct {
@@ -141,6 +142,7 @@ func (np *NasshProxy) RegisterMetrics(metrics utils.MetricRegistry) {
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/proxy", "error": "invalid host split", "type": "bad client"}), &errors.ProxyAllow.InvalidHostFormat)
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/proxy", "error": "invalid host name", "type": "dns"}), &errors.ProxyAllow.InvalidHostName)
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/proxy", "error": "unauthorized user", "type": "auth"}), &errors.ProxyAllow.Unauthorized)
+	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/proxy", "error": "authorization unavailable", "type": "service"}), &errors.ProxyAllow.AuthorizationUnavailable)
 
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "invalid sid", "type": "bad client"}), &errors.ConnectInvalidSID)
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "invalid ack", "type": "bad client"}), &errors.ConnectInvalidAck)
@@ -150,6 +152,7 @@ func (np *NasshProxy) RegisterMetrics(metrics utils.MetricRegistry) {
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "invalid host split", "type": "bad client"}), &errors.ConnectAllow.InvalidHostFormat)
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "invalid host name", "type": "dns"}), &errors.ConnectAllow.InvalidHostName)
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "unauthorized user", "type": "auth"}), &errors.ConnectAllow.Unauthorized)
+	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "authorization unavailable", "type": "service"}), &errors.ConnectAllow.AuthorizationUnavailable)
 
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "failed upgrade", "type": "bad client"}), &errors.SshFailedUpgrade)
 	metrics.Counter(prometheus.NewDesc("nasshp_url_errors", helpError, nil, prometheus.Labels{"url": "/connect", "error": "failed resume", "type": "bad client"}), &errors.SshResumeNoSID)

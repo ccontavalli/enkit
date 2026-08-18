@@ -3,11 +3,13 @@ package nasshp
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -19,6 +21,8 @@ import (
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/khttp/protocol"
 	"github.com/ccontavalli/enkit/lib/logger"
+	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/oauth/authorization"
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -30,6 +34,114 @@ import (
 
 type Acceptor struct {
 	c chan net.Conn
+}
+
+func TestAllowLogIDIncludesContextCredentials(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/proxy", nil)
+	request = request.WithContext(oauth.SetCredentials(
+		request.Context(),
+		&oauth.CredentialsCookie{Identity: oauth.Identity{
+			Username:     "alice",
+			Organization: "example.test",
+		}},
+	))
+	proxy := &NasshProxy{}
+
+	logID, _, allowed := proxy.allow(
+		&AllowErrors{},
+		request,
+		httptest.NewRecorder(),
+		"",
+		"host.example.test:22",
+	)
+
+	assert.True(t, allowed)
+	assert.Contains(t, logID, "[alice@example.test]")
+}
+
+func TestAllowProvidesResolvedDestinationToRouteAuthorizer(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/proxy", nil)
+	creds := &oauth.CredentialsCookie{Identity: oauth.Identity{Username: "alice"}}
+	var destination authorization.Destination
+	routeAuthorizer := authorization.AuthorizerFunc(func(ctx context.Context, identity oauth.Identity) error {
+		assert.Equal(t, creds.Identity, identity)
+		var found bool
+		destination, found = authorization.GetDestination(ctx)
+		require.True(t, found)
+		return nil
+	})
+	request = request.WithContext(SetAuthorizer(
+		oauth.SetCredentials(request.Context(), creds),
+		routeAuthorizer,
+	))
+	proxy := &NasshProxy{timeouts: DefaultTimeouts(), authorizer: authorization.AuthorizerFunc(
+		func(context.Context, oauth.Identity) error {
+			return authorization.ErrDenied
+		},
+	)}
+
+	_, authorizedHostport, allowed := proxy.allow(
+		&AllowErrors{},
+		request,
+		httptest.NewRecorder(),
+		"",
+		"127.0.0.1:22",
+	)
+
+	assert.True(t, allowed)
+	assert.Equal(t, "127.0.0.1:22", authorizedHostport)
+	assert.Equal(t, "tcp", destination.Protocol)
+	assert.Equal(t, "127.0.0.1", destination.Hostname)
+	assert.Equal(t, netip.MustParseAddr("127.0.0.1"), destination.IP)
+	assert.Equal(t, uint16(22), destination.Port)
+}
+
+func TestAllowDistinguishesDenialFromAuthorizationFailure(t *testing.T) {
+	tests := []struct {
+		name        string
+		err         error
+		status      int
+		denied      uint64
+		unavailable uint64
+	}{
+		{
+			name:   "denied",
+			err:    authorization.ErrDenied,
+			status: http.StatusUnauthorized,
+			denied: 1,
+		},
+		{
+			name:        "unavailable",
+			err:         errors.New("policy database unavailable"),
+			status:      http.StatusServiceUnavailable,
+			unavailable: 1,
+		},
+	}
+	for _, current := range tests {
+		t.Run(current.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/proxy", nil)
+			request = request.WithContext(oauth.SetCredentials(
+				request.Context(),
+				&oauth.CredentialsCookie{Identity: oauth.Identity{Username: "alice"}},
+			))
+			proxy := &NasshProxy{
+				log:      &logger.DefaultLogger{Printer: t.Logf},
+				timeouts: DefaultTimeouts(),
+				authorizer: authorization.AuthorizerFunc(
+					func(context.Context, oauth.Identity) error { return current.err },
+				),
+			}
+			counters := &AllowErrors{}
+			recorder := httptest.NewRecorder()
+
+			_, _, allowed := proxy.allow(counters, request, recorder, "", "127.0.0.1:22")
+
+			assert.False(t, allowed)
+			assert.Equal(t, current.status, recorder.Code)
+			assert.Equal(t, current.denied, counters.Unauthorized.Get())
+			assert.Equal(t, current.unavailable, counters.AuthorizationUnavailable.Get())
+		})
+	}
 }
 
 func (mc *Acceptor) Get() net.Conn {

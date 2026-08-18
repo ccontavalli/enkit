@@ -80,8 +80,6 @@ mapping:
       path: /
     target:
       nassh: {}
-tunnels:
-  - corp/*
 `), 0o660))
 
 	require.NoError(t, loadableCurrentConfig(rand.New(rand.NewSource(2)), flags, current))
@@ -204,8 +202,6 @@ mapping:
       path: /
     target:
       nassh: {}
-tunnels:
-  - corp/*
 `)
 
 	stdout, stderr, err := runRoot(t,
@@ -227,8 +223,6 @@ mapping:
       path: /
     target:
       nassh: {}
-tunnels:
-  - corp/*
 `)
 
 	stdout, stderr, err := runRoot(t,
@@ -282,8 +276,10 @@ mapping:
       path: /
     target:
       nassh: {}
-tunnels:
-  - corp/*
+policies:
+  default:
+    rules:
+      - +user:operator
 `)
 
 	stdout, stderr, err := runRoot(t,
@@ -353,7 +349,7 @@ mapping:
 	}
 }
 
-func TestConfigUpdateRewritesLegacyConfig(t *testing.T) {
+func TestConfigUpdateRejectsLegacyTunnelAllowlists(t *testing.T) {
 	path := writeTempConfig(t, `
 mapping:
   - from:
@@ -370,33 +366,6 @@ tunnels:
 		"config", "update",
 		"--config", path,
 	)
-	require.NoError(t, err)
-
-	updated, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Contains(t, string(updated), "target:")
-	assert.Contains(t, string(updated), "proxy:")
-	assert.Contains(t, string(updated), "nassh:")
-	assert.Contains(t, string(updated), "relay.example.com:443")
-
-	stdout, stderr, err := runRoot(t,
-		"--without-authentication",
-		"config", "check",
-		"--config", path,
-	)
-	require.NoError(t, err)
-	assert.Empty(t, stdout)
-	assert.Empty(t, stderr)
-
-	stdout, stderr, err = runRoot(t,
-		"config", "print",
-		"--config", path,
-		"--format", "json",
-	)
-	require.NoError(t, err)
-	assert.Empty(t, stderr)
-	cfg := decodePrintedJSONConfig(t, stdout)
-	if assert.Len(t, cfg.Mapping, 2) && assert.NotNil(t, cfg.Mapping[1].Target.Nassh) {
-		assert.Equal(t, "relay.example.com:443", cfg.Mapping[1].Target.Nassh.RelayHost)
-	}
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "legacy tunnel allowlists are no longer supported")
 }

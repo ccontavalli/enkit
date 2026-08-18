@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/ccontavalli/enkit/lib/oauth"
 	"github.com/ccontavalli/enkit/lib/srand"
+
 	"github.com/ccontavalli/enkit/proxy/httpp"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
 	"github.com/ccontavalli/enkit/proxy/utils"
@@ -49,18 +49,10 @@ func (adapter nasshModuleAdapter) Check(config *Config, ix int, mapping Mapping,
 	if path != "/" {
 		return fmt.Errorf("nassh targets must be mounted on /")
 	}
-	if len(config.Tunnels) <= 0 {
-		warnings.AddOnce("config file: empty whitelist for tunnels - no tunnel will be allowed!")
-	}
 	return nil
 }
 
 func (adapter nasshModuleAdapter) Build(build *moduleBuild, ix int, mapping Mapping) error {
-	withoutAuthentication := build.ep.withoutAuthentication || build.ep.withoutNasshAuthentication
-	if build.ep.authenticate == nil && !withoutAuthentication {
-		return fmt.Errorf("error in mapping entry %d - nassh target requires authentication to be configured", ix)
-	}
-
 	moduleName := canonicalModuleName(mapping.Module)
 	module, err := resolveModule(adapter.Kind(), build.config.NasshModules, mapping.Module)
 	if err != nil {
@@ -80,20 +72,12 @@ func (adapter nasshModuleAdapter) Build(build *moduleBuild, ix int, mapping Mapp
 		return fmt.Errorf("error in mapping entry %d - %w", ix, err)
 	}
 
-	authenticate := build.ep.authenticate
-	if withoutAuthentication {
-		authenticate = nil
-	}
-
 	copy := *nassh
 	return build.addRoute(ix, adapter.Kind(), moduleName, key, &nasshDesiredModule{
-		id:           moduleID(adapter.Kind(), moduleName),
-		key:          key,
-		rng:          build.ep.rng,
-		authenticate: authenticate,
-		mods:         build.ep.nmods,
-		whitelist:    build.ep.whitelist,
-		patterns:     build.patterns,
+		id:   moduleID(adapter.Kind(), moduleName),
+		key:  key,
+		rng:  build.ep.rng,
+		mods: build.ep.nmods,
 	}, moduleTargetFromMapping(mapping, &copy))
 }
 
@@ -136,13 +120,10 @@ func resolveNasshRelayHost(defaultRelayHost string, module NasshModule, mapping 
 }
 
 type nasshDesiredModule struct {
-	id           string
-	key          string
-	rng          srand.Rand
-	authenticate oauth.Authenticate
-	mods         []nasshp.Modifier
-	whitelist    *utils.ReplaceableWhitelist
-	patterns     utils.PatternList
+	id   string
+	key  string
+	rng  srand.Rand
+	mods []nasshp.Modifier
 }
 
 func (dm *nasshDesiredModule) ID() string {
@@ -150,56 +131,39 @@ func (dm *nasshDesiredModule) ID() string {
 }
 
 func (dm *nasshDesiredModule) Reconcile(previous runtimeModule) (runtimeModule, bool, error) {
-	if existing, ok := previous.(*nasshRuntimeModule); ok && existing.key == dm.key && existing.whitelist == dm.whitelist {
-		existing.patterns = dm.patterns
+	if existing, ok := previous.(*nasshRuntimeModule); ok && existing.key == dm.key {
 		return existing, true, nil
 	}
 
-	proxy, err := nasshp.New(dm.rng, dm.authenticate, dm.mods...)
+	proxy, err := nasshp.New(dm.rng, nil, dm.mods...)
 	if err != nil {
 		return nil, false, err
 	}
 
 	return &nasshRuntimeModule{
-		id:        dm.id,
-		key:       dm.key,
-		proxy:     proxy,
-		whitelist: dm.whitelist,
-		patterns:  dm.patterns,
+		id:    dm.id,
+		key:   dm.key,
+		proxy: proxy,
 	}, false, nil
 }
 
 type nasshRuntimeModule struct {
-	id        string
-	key       string
-	proxy     *nasshp.NasshProxy
-	whitelist *utils.ReplaceableWhitelist
-	patterns  utils.PatternList
-	cancel    context.CancelFunc
+	id     string
+	key    string
+	proxy  *nasshp.NasshProxy
+	cancel context.CancelFunc
 }
 
 func (nm *nasshRuntimeModule) ID() string {
 	return nm.id
 }
 
-type nasshHostBinding struct {
-	relayHost string
-	explicit  bool
-}
-
 func (nm *nasshRuntimeModule) Plan() (modulePlan, error) {
-	return &nasshPlan{
-		module:           nm,
-		boundHosts:       map[string]nasshHostBinding{},
-		seenRelayDomains: map[string]bool{},
-	}, nil
+	return &nasshPlan{module: nm}, nil
 }
 
 type nasshPlan struct {
-	module           *nasshRuntimeModule
-	domains          []string
-	boundHosts       map[string]nasshHostBinding
-	seenRelayDomains map[string]bool
+	module *nasshRuntimeModule
 }
 
 func (np *nasshPlan) Map(target moduleTarget, register RouteRegistrar) error {
@@ -208,72 +172,22 @@ func (np *nasshPlan) Map(target moduleTarget, register RouteRegistrar) error {
 		return fmt.Errorf("nassh target is missing")
 	}
 
-	registerHost := func(host, relayHost string) error {
-		if err := register(&httpp.HostPath{Host: host, Path: "/cookie"}, "nasshp://cookie", np.module.proxy.ServeCookieForRelayHost(relayHost)); err != nil {
-			return err
-		}
-		if err := register(&httpp.HostPath{Host: host, Path: "/proxy"}, "nasshp://proxy", http.HandlerFunc(np.module.proxy.ServeProxy)); err != nil {
-			return err
-		}
-		if err := register(&httpp.HostPath{Host: host, Path: "/connect"}, "nasshp://connect", http.HandlerFunc(np.module.proxy.ServeConnect)); err != nil {
-			return err
-		}
-		return nil
-	}
-
-	bindHost := func(host, relayHost string, explicit bool) error {
-		host = utils.NormalizeHost(host)
-		if existing, found := np.boundHosts[host]; found {
-			if existing.relayHost != relayHost {
-				return fmt.Errorf("duplicate route %q on host %q already defined for relay host %q", "/cookie", host, existing.relayHost)
-			}
-			if explicit && existing.explicit {
-				return fmt.Errorf("duplicate route %q on host %q already defined", "/cookie", host)
-			}
-			if explicit && !existing.explicit {
-				np.boundHosts[host] = nasshHostBinding{relayHost: relayHost, explicit: true}
-			}
-			return nil
-		}
-		if err := registerHost(host, relayHost); err != nil {
-			return err
-		}
-		np.boundHosts[host] = nasshHostBinding{relayHost: relayHost, explicit: explicit}
-		return nil
-	}
-
 	relayHost := utils.NormalizeHost(nassh.RelayHost)
-	for _, host := range nasshBindingHosts(target.From.Host) {
-		if err := bindHost(host, relayHost, true); err != nil {
-			return err
-		}
+	host := utils.NormalizeHost(target.From.Host)
+	if err := register(&httpp.HostPath{Host: host, Path: "/cookie"}, "nasshp://cookie", np.module.proxy.ServeCookieForRelayHost(relayHost)); err != nil {
+		return err
 	}
-	if relayHost == "" {
-		return nil
+	if err := register(&httpp.HostPath{Host: host, Path: "/proxy"}, "nasshp://proxy", http.HandlerFunc(np.module.proxy.ServeProxy)); err != nil {
+		return err
 	}
-	if !np.seenRelayDomains[relayHost] {
-		np.domains = append(np.domains, relayHost)
-		np.seenRelayDomains[relayHost] = true
+	if err := register(&httpp.HostPath{Host: host, Path: "/connect"}, "nasshp://connect", http.HandlerFunc(np.module.proxy.ServeConnect)); err != nil {
+		return err
 	}
-	return bindHost(relayHost, relayHost, false)
+	return nil
 }
 
 func (np *nasshPlan) Domains() []string {
-	return np.domains
-}
-
-func nasshBindingHosts(hosts ...string) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	for _, host := range hosts {
-		normalized := utils.NormalizeHost(host)
-		if seen[normalized] {
-			continue
-		}
-		seen[normalized] = true
-		out = append(out, normalized)
-	}
-	return out
+	return nil
 }
 
 func (np *nasshPlan) Commit() {
@@ -283,7 +197,6 @@ func (np *nasshPlan) Commit() {
 		nm.cancel = cancel
 		go nm.proxy.Run(ctx)
 	}
-	nm.whitelist.Set(nm.patterns)
 }
 
 func (nm *nasshRuntimeModule) Close() error {

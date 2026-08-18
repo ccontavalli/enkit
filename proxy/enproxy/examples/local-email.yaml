@@ -1,0 +1,39 @@
+policies:
+  default:
+    rules:
+      - +email:alice@example.com
+  backend:
+    rules:
+      - '&dest-protocol:http'
+      - '&dest-ip:127.0.0.0/8'
+      - '&dest-port:18081'
+      - +email:alice@example.com
+
+mapping:
+  - name: login
+    from:
+      host: localhost:18080
+      path: /login/
+    auth: public
+    module: default
+    target:
+      authentication:
+        productname: Enproxy local demo
+        badge: Development
+
+  - name: control
+    from:
+      host: localhost:18080
+      path: /control/
+    target:
+      control:
+        webui: true
+
+  - name: application
+    from:
+      host: localhost:18080
+      path: /
+    policy: backend
+    target:
+      proxy:
+        to: http://127.0.0.1:18081

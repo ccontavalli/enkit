@@ -14,6 +14,7 @@ type desiredState struct {
 	Domains     []string
 	Modules     []desiredModule
 	RouteTables []desiredRouteTable
+	Security    *routeSecurity
 }
 
 // desiredModule is the module-level state requested by one config load.
@@ -139,10 +140,12 @@ type desiredRouteTable struct {
 // already been parsed into the desired/runtime module; only per-target settings
 // belong here.
 type moduleTarget struct {
-	Name   string
-	From   httpp.HostPath
-	Auth   httpp.MappingAuth
-	Config any
+	Name                       string
+	From                       httpp.HostPath
+	Auth                       httpp.MappingAuth
+	Policy                     string
+	StripAuthenticationCookies bool
+	Config                     any
 }
 
 func jsonKey(value interface{}) (string, error) {
@@ -231,7 +234,7 @@ func reconcileModules(desired []desiredModule, current map[string]runtimeModule)
 	return next, stale, nil
 }
 
-func compileDesiredState(builder *httpp.Proxy, ep *Enproxy, config Config, patterns utils.PatternList, warnings Warnings) (*desiredState, error) {
+func compileDesiredState(builder *httpp.Proxy, ep *Enproxy, config Config, warnings Warnings, security *routeSecurity) (*desiredState, error) {
 	domains := append([]string{}, config.Domains...)
 
 	state := &desiredState{
@@ -239,13 +242,13 @@ func compileDesiredState(builder *httpp.Proxy, ep *Enproxy, config Config, patte
 		Domains:     domains,
 		Modules:     []desiredModule{},
 		RouteTables: []desiredRouteTable{},
+		Security:    security,
 	}
 
 	build := moduleBuild{
 		builder:     builder,
 		ep:          ep,
 		config:      config,
-		patterns:    patterns,
 		gatherer:    ep.gatherer,
 		state:       state,
 		seenModules: map[string]string{},
@@ -258,6 +261,10 @@ func compileDesiredState(builder *httpp.Proxy, ep *Enproxy, config Config, patte
 		})
 		build.routeTable = &state.RouteTables[len(state.RouteTables)-1]
 		for ix, mapping := range mux.Mapping {
+			mapping.Policy = mappingPolicyName(config, mapping)
+			if err := security.validate(mapping); err != nil {
+				return nil, fmt.Errorf("error in %s - %w", muxMappingLabel(mux, ix), err)
+			}
 			kind, err := moduleKindForTarget(moduleKinds, mapping.Target)
 			if err != nil {
 				return nil, fmt.Errorf("error in %s - %w", muxMappingLabel(mux, ix), err)
