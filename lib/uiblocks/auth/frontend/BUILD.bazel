@@ -1,0 +1,89 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "client_ts",
+    srcs = [
+        "auth_client.ts",
+        "auth_model.ts",
+    ],
+    declaration = True,
+    transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//:node_modules/@connectrpc/connect",
+        "//:node_modules/@types/node",
+        "//lib/uiblocks/auth/proto:auth_ts_proto",
+    ],
+)
+
+js_test(
+    name = "frontend_test",
+    data = glob([
+        "__tests__/**/*.test.ts",
+        "__tests__/**/*.test.tsx",
+        "*.ts",
+        "*.tsx",
+    ]) + [
+        "//:node_modules/@connectrpc/connect",
+        "//:node_modules/@mantine/core",
+        "//:node_modules/@swc/jest",
+        "//:node_modules/@testing-library/jest-dom",
+        "//:node_modules/@testing-library/react",
+        "//:node_modules/jest-cli",
+        "//:node_modules/jest-environment-jsdom",
+        "//:node_modules/react",
+        "//:node_modules/react-dom",
+        "//lib/uiblocks:frontend_test_runner",
+        "//lib/uiblocks/auth/proto:auth_ts_proto",
+    ],
+    entry_point = "auth_test_runner.cjs",
+)
+
+ts_project(
+    name = "react",
+    srcs = ["useAuth.react.ts"],
+    declaration = True,
+    transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":client_ts",
+        "//:node_modules/@types/node",
+        "//:node_modules/@types/react",
+        "//:node_modules/react",
+        "//lib/uiblocks/auth/proto:auth_ts_proto",
+    ],
+)
+
+ts_project(
+    name = "mantine",
+    srcs = [
+        "AuthGate.mantine.tsx",
+        "LoginPanel.mantine.tsx",
+        "LoginView.mantine.tsx",
+    ],
+    declaration = True,
+    transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":client_ts",
+        ":react",
+        "//:node_modules/@mantine/core",
+        "//:node_modules/@types/node",
+        "//:node_modules/@types/react",
+        "//:node_modules/react",
+        "//lib/uiblocks/auth/proto:auth_ts_proto",
+    ],
+)
