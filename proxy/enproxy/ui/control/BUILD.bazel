@@ -1,4 +1,5 @@
 load("@aspect_rules_esbuild//esbuild:defs.bzl", "esbuild")
+load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@rules_go//go:def.bzl", "go_library")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
@@ -9,7 +10,6 @@ load("//bazel/esbuild_assets:defs.bzl", "esbuild_html_template")
 ts_project(
     name = "control_ts",
     srcs = [
-        "client.ts",
         "config_editor.tsx",
         "control_main.tsx",
         "declarations.d.ts",
@@ -34,8 +34,33 @@ ts_project(
         "//:node_modules/react-dom",
         "//lib/uiblocks/runtime/frontend:client_ts",
         "//lib/uiblocks/runtime/frontend:mantine",
+        "//lib/uiblocks/frontend:browser_transport",
         "//proxy/enproxy/proto:control_ts_proto",
     ],
+)
+
+js_test(
+    name = "frontend_test",
+    data = glob(
+        [
+            "__tests__/**/*.test.ts",
+            "__tests__/**/*.test.tsx",
+            "*.ts",
+            "*.tsx",
+        ],
+        allow_empty = True,
+    ) + [
+        "//:node_modules/@mantine/core",
+        "//:node_modules/@swc/jest",
+        "//:node_modules/@testing-library/jest-dom",
+        "//:node_modules/@testing-library/react",
+        "//:node_modules/jest-cli",
+        "//:node_modules/jest-environment-jsdom",
+        "//:node_modules/react",
+        "//:node_modules/react-dom",
+        "//lib/uiblocks:frontend_test_runner",
+    ],
+    entry_point = "control_test_runner.cjs",
 )
 
 esbuild(

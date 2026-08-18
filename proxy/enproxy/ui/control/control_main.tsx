@@ -8,6 +8,7 @@ import {
   Card,
   Code,
   Container,
+  Divider,
   Group,
   MantineProvider,
   Paper,
@@ -32,9 +33,9 @@ import {
 } from "lib/uiblocks/runtime/frontend/runtime_client";
 import { formatUnix } from "lib/uiblocks/runtime/frontend/runtime_format";
 import { RuntimeDiagnosticsPanel } from "lib/uiblocks/runtime/frontend/RuntimeDiagnosticsPanel.mantine";
+import { createBrowserTransport } from "lib/uiblocks/frontend/browser_transport";
 import { EnproxyControl } from "proxy/enproxy/proto/control_connect";
 import type { GetActiveConfigResponse, ListenerPlan } from "proxy/enproxy/proto/control_pb";
-import { createTransport } from "./client";
 import {
   ConfigEditor,
   countConfigDraftRoutes,
@@ -61,6 +62,10 @@ type LoadState = {
   draftConfig: ConfigDraft | null;
   draftError: string;
   draftValidated: boolean;
+  effectiveConfigText: string;
+  effectiveConfig: ConfigDraft | null;
+  effectiveError: string;
+  effectiveFormat: TextConfigFormat;
   warnings: readonly string[];
   listenerPlan: ListenerPlan | null;
   error: string;
@@ -71,22 +76,31 @@ type LoadState = {
 
 type TextConfigFormat = "yaml" | "json" | "toml";
 type ConfigView = "graphical" | TextConfigFormat;
+type ConfigMode = "draft" | "effective";
 type ConfigDraftParse = ReturnType<typeof parseConfigDraft>;
 type EffectiveConfigLoad = {
   response: GetActiveConfigResponse;
   draft: ConfigDraftParse;
+  effective: ConfigDraftParse;
 };
 
 const bootstrap = window.__ENPROXY_CONTROL__ ?? {};
 const client = createPromiseClient(
   EnproxyControl,
-  createTransport(bootstrap.grpcBasePath ?? "./grpc"),
+  createBrowserTransport(bootstrap.grpcBasePath ?? "./grpc"),
 );
 const runtimeClient = createRuntimeDiagnosticsClient(
-  createTransport(bootstrap.grpcBasePath ?? "./grpc"),
+  createBrowserTransport(bootstrap.grpcBasePath ?? "./grpc"),
 );
 
 const theme = createTheme({
+  components: {
+    InputWrapper: {
+      defaultProps: {
+        inputWrapperOrder: ["label", "input", "description", "error"],
+      },
+    },
+  },
   fontFamily: "Verdana, Geneva, sans-serif",
   headings: { fontFamily: "Georgia, Times, serif" },
   primaryColor: "teal",
@@ -306,6 +320,7 @@ function ListenerRuntimeStatus({ activeConfig }: { activeConfig: GetActiveConfig
 
 function App() {
   const [view, setView] = React.useState<ConfigView>("graphical");
+  const [configMode, setConfigMode] = React.useState<ConfigMode>("draft");
   const [textFormat, setTextFormat] = React.useState<TextConfigFormat>("yaml");
   const [loading, setLoading] = React.useState(true);
   const [runtimeLoading, setRuntimeLoading] = React.useState(true);
@@ -320,6 +335,10 @@ function App() {
     draftConfig: null,
     draftError: "",
     draftValidated: false,
+    effectiveConfigText: "",
+    effectiveConfig: null,
+    effectiveError: "",
+    effectiveFormat: "yaml",
     warnings: [],
     listenerPlan: null,
     error: "",
@@ -327,11 +346,17 @@ function App() {
     validating: false,
     validationMessage: "",
   });
+  const configTextRef = React.useRef(state.configText);
+
+  React.useEffect(() => {
+    configTextRef.current = state.configText;
+  }, [state.configText]);
 
   function effectiveConfigLoad(response: GetActiveConfigResponse): EffectiveConfigLoad {
     return {
       response,
       draft: parseConfigDraft(response.jsonConfigText || response.configText),
+      effective: parseConfigDraft(response.effectiveJsonConfigText),
     };
   }
 
@@ -351,6 +376,10 @@ function App() {
       draftConfig: loaded.draft.config,
       draftError: loaded.draft.error,
       draftValidated: loaded.draft.config != null,
+      effectiveConfigText: loaded.response.effectiveConfigText,
+      effectiveConfig: loaded.effective.config,
+      effectiveError: loaded.effective.error,
+      effectiveFormat: loaded.response.format as TextConfigFormat,
       warnings: loaded.response.warnings,
       listenerPlan: null,
       error: "",
@@ -374,6 +403,7 @@ function App() {
     try {
       const loaded = await readEffectiveConfig(nextFormat);
       setTextFormat(nextFormat);
+      setConfigMode("draft");
       setState((current) => stateWithEffectiveConfig(current, loaded, ""));
     } catch (error) {
       setState((current) => ({ ...current, error: errorMessage(error) }));
@@ -402,6 +432,7 @@ function App() {
     setReloading(true);
     try {
       const response = await client.readAndApplyConfig({ format: textFormat });
+      setConfigMode("draft");
       setState((current) => stateWithEffectiveConfig(
         current,
         effectiveConfigLoad(response),
@@ -421,11 +452,19 @@ function App() {
       const response = await client.validateConfig({
         format: textFormat,
         configText: requestedText,
-        outputFormat: textFormat,
+        outputFormat: view === "graphical" ? textFormat : view,
       });
       const draft = response.valid && response.normalizedJsonConfigText
         ? parseConfigDraft(response.normalizedJsonConfigText)
         : { config: null, error: "" };
+      const effective = response.valid && response.effectiveJsonConfigText
+        ? parseConfigDraft(response.effectiveJsonConfigText)
+        : { config: null, error: "" };
+      if (!response.valid) {
+        setConfigMode("draft");
+      } else if (configTextRef.current === requestedText) {
+        setConfigMode("effective");
+      }
       setState((current) => {
         const stale = current.configText !== requestedText;
         return {
@@ -434,6 +473,18 @@ function App() {
           draftConfig: !stale && response.valid ? draft.config : current.draftConfig,
           draftError: !stale && response.valid ? draft.error : current.draftError,
           draftValidated: !stale && response.valid && draft.config != null,
+          effectiveConfigText: !stale
+            ? (response.valid ? response.effectiveConfigText : "")
+            : current.effectiveConfigText,
+          effectiveConfig: !stale
+            ? (response.valid ? effective.config : null)
+            : current.effectiveConfig,
+          effectiveError: !stale
+            ? (response.valid ? effective.error : "")
+            : current.effectiveError,
+          effectiveFormat: !stale && response.valid
+            ? (view === "graphical" ? textFormat : view)
+            : current.effectiveFormat,
           warnings: !stale && response.valid ? response.warnings : current.warnings,
           listenerPlan: !stale ? (response.valid ? response.listenerPlan ?? null : null) : current.listenerPlan,
           validationMessage: stale
@@ -458,6 +509,7 @@ function App() {
         configText: state.configText,
         outputFormat: textFormat,
       });
+      setConfigMode("draft");
       setState((current) => stateWithEffectiveConfig(
         current,
         effectiveConfigLoad(response),
@@ -490,9 +542,13 @@ function App() {
         outputFormat: textFormat,
       });
       if (!response.valid) {
+        setConfigMode("draft");
         setState((current) => ({
           ...current,
           draftValidated: false,
+          effectiveConfigText: "",
+          effectiveConfig: null,
+          effectiveError: "",
           listenerPlan: null,
           validationMessage: `Invalid config: ${response.error}`,
         }));
@@ -503,12 +559,19 @@ function App() {
           config: current.draftConfig,
           error: current.draftError,
         });
+        const effective = response.effectiveJsonConfigText
+          ? parseConfigDraft(response.effectiveJsonConfigText)
+          : { config: null, error: "" };
         return {
           ...current,
           configText: response.normalizedConfigText || current.configText,
           draftConfig: draft.config,
           draftError: draft.error,
           draftValidated: true,
+          effectiveConfigText: response.effectiveConfigText,
+          effectiveConfig: effective.config,
+          effectiveError: effective.error,
+          effectiveFormat: textFormat,
           warnings: response.warnings,
           listenerPlan: response.listenerPlan ?? null,
           validationMessage: "Saved validated draft to the configured store.",
@@ -535,9 +598,13 @@ function App() {
         outputFormat: nextFormat,
       });
       if (!response.valid) {
+        setConfigMode("draft");
         setState((current) => ({
           ...current,
           draftValidated: false,
+          effectiveConfigText: "",
+          effectiveConfig: null,
+          effectiveError: "",
           validationMessage: `Cannot render as ${nextFormat.toUpperCase()}: ${response.error}`,
         }));
         return;
@@ -550,12 +617,19 @@ function App() {
           config: current.draftConfig,
           error: current.draftError,
         });
+        const effective = response.effectiveJsonConfigText
+          ? parseConfigDraft(response.effectiveJsonConfigText)
+          : { config: null, error: "" };
         return {
           ...current,
           configText: response.normalizedConfigText || current.configText,
           draftConfig: draft.config,
           draftError: draft.error,
           draftValidated: draft.config != null,
+          effectiveConfigText: response.effectiveConfigText,
+          effectiveConfig: effective.config,
+          effectiveError: effective.error,
+          effectiveFormat: nextFormat,
           warnings: response.warnings,
           listenerPlan: response.listenerPlan ?? null,
           validationMessage: "",
@@ -568,7 +642,51 @@ function App() {
     }
   }
 
+  async function renderEffectiveAs(nextFormat: TextConfigFormat) {
+    setLoading(true);
+    try {
+      const response = await client.validateConfig({
+        format: textFormat,
+        configText: state.configText,
+        outputFormat: nextFormat,
+      });
+      if (!response.valid) {
+        setConfigMode("draft");
+        setState((current) => ({
+          ...current,
+          draftValidated: false,
+          validationMessage: `Cannot preview effective config: ${response.error}`,
+        }));
+        return;
+      }
+      const effective = parseConfigDraft(response.effectiveJsonConfigText);
+      setView(nextFormat);
+      setState((current) => ({
+        ...current,
+        effectiveConfigText: response.effectiveConfigText,
+        effectiveConfig: effective.config,
+        effectiveError: effective.error,
+        effectiveFormat: nextFormat,
+        warnings: response.warnings,
+        listenerPlan: response.listenerPlan ?? null,
+        validationMessage: "",
+      }));
+    } catch (error) {
+      setState((current) => ({ ...current, error: errorMessage(error) }));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   function selectView(nextView: string) {
+    if (configMode === "effective") {
+      if (nextView === "graphical") {
+        setView("graphical");
+        return;
+      }
+      void renderEffectiveAs(nextView as TextConfigFormat);
+      return;
+    }
     if (nextView === "graphical") {
       setView("graphical");
       return;
@@ -577,18 +695,23 @@ function App() {
   }
 
   function updateConfigText(nextText: string) {
+    setConfigMode("draft");
     setState((current) => ({
       ...current,
       configText: nextText,
       draftConfig: null,
       draftError: "Text draft changed outside the graphical editor.",
       draftValidated: false,
+      effectiveConfigText: "",
+      effectiveConfig: null,
+      effectiveError: "",
       listenerPlan: null,
       validationMessage: "",
     }));
   }
 
   function updateGraphicalConfig(nextConfig: ConfigDraft) {
+    setConfigMode("draft");
     setView("graphical");
     setTextFormat("json");
     setState((current) => ({
@@ -597,6 +720,9 @@ function App() {
       draftConfig: nextConfig,
       draftError: "",
       draftValidated: false,
+      effectiveConfigText: "",
+      effectiveConfig: null,
+      effectiveError: "",
       listenerPlan: null,
       validationMessage: "",
     }));
@@ -654,74 +780,114 @@ function App() {
                 <Stack gap="lg">
                   <Paper p="lg" radius="xl" shadow="sm" withBorder>
                     <Stack>
-                      <Group justify="space-between" align="flex-start">
-                        <Stack gap={2}>
-                          <Title order={3}>Config draft</Title>
-                          <Text c="dimmed" size="sm">
-                            Read from runtime loads the active config. Read from store reloads the configured store into runtime.
-                          </Text>
-                        </Stack>
-                        <SegmentedControl
-                          value={view}
-                          onChange={selectView}
-                          data={[
-                            { label: "Graphical", value: "graphical" },
-                            { label: "YAML", value: "yaml" },
-                            { label: "JSON", value: "json" },
-                            { label: "TOML", value: "toml" },
-                          ]}
-                        />
-                      </Group>
+                      <Paper
+                        aria-label="Configuration actions"
+                        bg="gray.0"
+                        p="sm"
+                        radius="md"
+                        role="toolbar"
+                        withBorder
+                      >
+                        <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+                          <Group gap="xs">
+                            <Button size="xs" variant="light" onClick={() => void load(textFormat)} loading={loading}>
+                              Read from runtime
+                            </Button>
+                            <Button
+                              size="xs"
+                              onClick={() => void applyConfig()}
+                              loading={applying}
+                              disabled={configMode === "effective" || !state.draftValidated}
+                              title={configMode === "effective"
+                                ? "Return to Edit draft before applying changes."
+                                : !state.draftValidated ? "Validate the draft before applying it." : undefined}
+                            >
+                              Apply to runtime
+                            </Button>
+                            <Divider orientation="vertical" h={24} />
+                            <Button size="xs" variant="outline" onClick={() => void validateConfig()} loading={state.validating}>
+                              Validate and preview
+                            </Button>
+                            <Divider orientation="vertical" h={24} />
+                            <Button
+                              size="xs"
+                              variant="light"
+                              onClick={() => void reloadConfig()}
+                              loading={reloading}
+                              disabled={state.activeConfig == null || state.activeConfig.configStore.trim() === ""}
+                              title={state.activeConfig != null && state.activeConfig.configStore.trim() === ""
+                                ? "No configuration store is configured."
+                                : undefined}
+                            >
+                              Read from store
+                            </Button>
+                            <Button
+                              size="xs"
+                              onClick={() => void saveConfig()}
+                              loading={saving}
+                              disabled={configMode === "effective" || !state.draftValidated || state.activeConfig == null || state.activeConfig.configStore.trim() === ""}
+                              title={configMode === "effective"
+                                ? "Return to Edit draft before saving changes."
+                                : !state.draftValidated
+                                  ? "Validate the draft before saving it."
+                                  : state.activeConfig != null && state.activeConfig.configStore.trim() === ""
+                                    ? "No configuration store is configured."
+                                    : undefined}
+                            >
+                              Save to store
+                            </Button>
+                          </Group>
 
-                      <Group justify="space-between" align="center">
-                        <Group>
-                          <Button variant="light" onClick={() => void load(textFormat)} loading={loading}>
-                            Read from runtime
-                          </Button>
-                          <Button
-                            onClick={() => void applyConfig()}
-                            loading={applying}
-                            disabled={!state.draftValidated}
-                          >
-                            Apply to runtime
-                          </Button>
+                          <Group gap="xs" wrap="nowrap">
+                            <SegmentedControl
+                              size="xs"
+                              value={configMode}
+                              onChange={(value) => setConfigMode(value as ConfigMode)}
+                              data={[
+                                { label: "Edit draft", value: "draft" },
+                                {
+                                  label: "Effective preview",
+                                  value: "effective",
+                                  disabled: state.effectiveConfig == null,
+                                },
+                              ]}
+                            />
+                            <SegmentedControl
+                              size="xs"
+                              value={view}
+                              onChange={selectView}
+                              data={[
+                                { label: "Graphical", value: "graphical" },
+                                { label: "YAML", value: "yaml" },
+                                { label: "JSON", value: "json" },
+                                { label: "TOML", value: "toml" },
+                              ]}
+                            />
+                          </Group>
                         </Group>
+                      </Paper>
 
-                        <Button variant="outline" onClick={() => void validateConfig()} loading={state.validating}>
-                          Validate and preview
-                        </Button>
-
-                        <Group>
-                          <Button
-                            variant="light"
-                            onClick={() => void reloadConfig()}
-                            loading={reloading}
-                            disabled={state.activeConfig != null && state.activeConfig.configStore.trim() === ""}
-                          >
-                            Read from store
-                          </Button>
-                          <Button
-                            onClick={() => void saveConfig()}
-                            loading={saving}
-                            disabled={!state.draftValidated || state.activeConfig == null || state.activeConfig.configStore.trim() === ""}
-                          >
-                            Save to store
-                          </Button>
-                        </Group>
-                      </Group>
+                      {configMode === "effective" ? (
+                        <Alert color="blue" variant="light" title="Read-only effective configuration">
+                          This preview includes normalized defaults and declarative elements synthesized from command-line flags.
+                          Return to Edit draft to make changes; effective configuration cannot be applied or saved directly.
+                        </Alert>
+                      ) : null}
 
                       {view === "graphical" ? (
                         <ConfigEditor
-                          config={state.draftConfig}
-                          error={state.draftError}
+                          config={configMode === "effective" ? state.effectiveConfig : state.draftConfig}
+                          error={configMode === "effective" ? state.effectiveError : state.draftError}
                           onChange={updateGraphicalConfig}
+                          readOnly={configMode === "effective"}
                         />
                       ) : (
                         <ScrollArea.Autosize mah={520}>
                           <Textarea
                             autosize
                             minRows={18}
-                            value={state.configText}
+                            value={configMode === "effective" ? state.effectiveConfigText : state.configText}
+                            readOnly={configMode === "effective"}
                             onChange={(event) => updateConfigText(event.currentTarget.value)}
                             styles={{ input: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" } }}
                           />
