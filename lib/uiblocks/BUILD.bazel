@@ -1,0 +1,7 @@
+load("@aspect_rules_js//js:defs.bzl", "js_library")
+
+js_library(
+    name = "frontend_test_runner",
+    srcs = ["frontend_test_runner.cjs"],
+    visibility = ["//visibility:public"],
+)

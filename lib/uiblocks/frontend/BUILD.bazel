@@ -1,0 +1,18 @@
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+
+ts_project(
+    name = "browser_transport",
+    srcs = ["browser_transport.ts"],
+    declaration = True,
+    transpiler = "tsc",
+    tsc = "@enkit_npm_typescript//:tsc",
+    tsc_worker = "@enkit_npm_typescript//:tsc_worker",
+    tsconfig = "//:tsconfig",
+    validator = "@enkit_npm_typescript//:validator",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//:node_modules/@connectrpc/connect",
+        "//:node_modules/@connectrpc/connect-web",
+        "//:node_modules/@types/node",
+    ],
+)
