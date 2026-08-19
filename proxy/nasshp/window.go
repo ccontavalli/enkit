@@ -6,6 +6,20 @@ import (
 	"sync"
 )
 
+const (
+	// WireCounterBits is the number of counter bits carried by the legacy
+	// corp-relay protocol. The high byte of the uint32 wire value is reserved
+	// for errors.
+	WireCounterBits  = 24
+	WireCounterSpace = uint64(1) << WireCounterBits
+	WireCounterMask  = uint32(WireCounterSpace - 1)
+
+	// noWindowLimit is used by the legacy non-blocking relay data plane, which
+	// cannot wait for capacity without also preventing ACK processing. It can be
+	// removed when that path migrates to the blocking data plane.
+	noWindowLimit = ^uint64(0)
+)
+
 // blist implements a bi-directional linked list of buffer nodes.
 //
 // The list is conveniently represented as a node, where next points
@@ -185,6 +199,7 @@ type SendWindow struct {
 	Emptied uint64 // Absolute counter of bytes consumed from this window.
 
 	acknowledged uint64 // Absolute counter of bytes acknowledged from this window.
+	max          uint64 // Maximum number of unacknowledged bytes.
 
 	pool    *BufferPool
 	buffer  blist
@@ -200,8 +215,8 @@ func (sw *SendWindow) Drop() {
 	})
 }
 
-func NewSendWindow(pool *BufferPool) *SendWindow {
-	w := &SendWindow{pool: pool}
+func NewSendWindow(pool *BufferPool, max uint64) *SendWindow {
+	w := &SendWindow{pool: pool, max: max}
 
 	w.buffer.Init()
 	w.pending.Init()
@@ -209,13 +224,21 @@ func NewSendWindow(pool *BufferPool) *SendWindow {
 }
 
 func (w *SendWindow) ToFill() []byte {
-	last := w.buffer.Last()
-	if cap(last.data) > len(last.data) {
-		return last.data[len(last.data):cap(last.data)]
+	used := w.Filled - w.acknowledged
+	if used >= w.max {
+		return nil
 	}
 
-	last = w.buffer.Append(w.pool.Get())
-	return last.data[:cap(last.data)]
+	last := w.buffer.Last()
+	if len(last.data) == cap(last.data) {
+		last = w.buffer.Append(w.pool.Get())
+	}
+	available := min(uint64(cap(last.data)-len(last.data)), w.max-used)
+	return last.data[len(last.data) : len(last.data)+int(available)]
+}
+
+func (w *SendWindow) Full() bool {
+	return w.Filled-w.acknowledged >= w.max
 }
 
 func (w *SendWindow) Fill(size int) uint64 {
@@ -298,24 +321,18 @@ func (w *SendWindow) Acknowledge(size int) {
 }
 
 func (w *SendWindow) AcknowledgeUntil(trunc uint32) (uint64, error) {
-	value := ToAbsolute(w.acknowledged, trunc)
-	if value > w.Emptied {
-		return w.acknowledged, fmt.Errorf("impossible ack: acknowledges data that was never sent (ack: %d, emptied: %d)", value, w.Emptied)
-	}
-	if value < w.acknowledged {
-		return w.acknowledged, fmt.Errorf("political ack: the data had been acked already (and freed), but this ack claims it never was (ack: %d, acknowledged: %d)", value, w.acknowledged)
+	value, err := ToAbsoluteWithin(w.acknowledged, w.Emptied, trunc)
+	if err != nil {
+		return w.acknowledged, err
 	}
 	w.Acknowledge(int(value - w.acknowledged))
 	return w.acknowledged, nil
 }
 
 func (w *SendWindow) Reset(trunc uint32) error {
-	value := ToAbsolute(w.acknowledged, trunc)
-	if value > w.Emptied {
-		return fmt.Errorf("invalid ack, puts us past send buffer (ack: %d, emptied: %d)", value, w.Emptied)
-	}
-	if value < w.acknowledged {
-		return fmt.Errorf("invalid ack, requires going before last ack, for which we have no buffer (ack: %d, acked: %d)", value, w.acknowledged)
+	value, err := ToAbsoluteWithin(w.acknowledged, w.Emptied, trunc)
+	if err != nil {
+		return err
 	}
 	w.Acknowledge(int(value - w.acknowledged))
 
@@ -346,10 +363,35 @@ func ToAbsolute(reference uint64, trunc uint32) uint64 {
 	return topbits | uint64(trunc)
 }
 
+// ToAbsoluteWithin expands a 24-bit wire counter to the unique absolute value
+// in the inclusive interval [minimum, maximum]. Intervals spanning a complete
+// wire-counter space are ambiguous and rejected.
+func ToAbsoluteWithin(minimum, maximum uint64, trunc uint32) (uint64, error) {
+	if trunc > WireCounterMask {
+		return 0, fmt.Errorf("counter %08x exceeds the 24-bit wire range", trunc)
+	}
+	if maximum < minimum {
+		return 0, fmt.Errorf("invalid counter interval [%d, %d]", minimum, maximum)
+	}
+	if maximum-minimum >= WireCounterSpace {
+		return 0, fmt.Errorf("counter interval [%d, %d] is ambiguous", minimum, maximum)
+	}
+
+	value := (minimum & ^uint64(WireCounterMask)) | uint64(trunc)
+	if value < minimum {
+		value += WireCounterSpace
+	}
+	if value > maximum {
+		return 0, fmt.Errorf("counter %06x is outside valid interval [%d, %d]", trunc, minimum, maximum)
+	}
+	return value, nil
+}
+
 type ReceiveWindow struct {
 	Filled  uint64 // Absolute counter of bytes Filled.
 	reset   uint64 // Reset position
 	Emptied uint64 // Absolute counter of bytes Emptied.
+	max     uint64 // Maximum number of bytes waiting to be emptied.
 
 	pool   *BufferPool
 	buffer blist
@@ -361,21 +403,26 @@ func (sw *ReceiveWindow) Drop() {
 	})
 }
 
-func NewReceiveWindow(pool *BufferPool) *ReceiveWindow {
+func NewReceiveWindow(pool *BufferPool, max uint64) *ReceiveWindow {
 	rw := &ReceiveWindow{
 		pool: pool,
+		max:  max,
 	}
 	rw.buffer.Init()
 	return rw
 }
 
 func (w *ReceiveWindow) Reset(wack uint32) error {
-	value := ToAbsolute(w.Emptied, wack)
+	minimum := uint64(0)
+	if w.Filled >= WireCounterSpace {
+		minimum = w.Filled - (WireCounterSpace - 1)
+	}
+	value, err := ToAbsoluteWithin(minimum, w.Filled, wack)
+	if err != nil {
+		return err
+	}
 	if value == w.Filled {
 		return nil
-	}
-	if value > w.Filled {
-		return fmt.Errorf("can't leave gaps in receive buffer - have been asked to reset past data received (ack: %d, Filled: %d)", value, w.Filled)
 	}
 
 	// We are moving back in time, preparing to fill the buffer with data that was already
@@ -396,13 +443,21 @@ func (w *ReceiveWindow) Reset(wack uint32) error {
 }
 
 func (w *ReceiveWindow) ToFill() []byte {
-	last := w.buffer.Last()
-	if cap(last.data) > len(last.data) {
-		return last.data[len(last.data):cap(last.data)]
+	used := w.Filled - w.Emptied
+	if used >= w.max {
+		return nil
 	}
 
-	last = w.buffer.Append(w.pool.Get())
-	return last.data[:cap(last.data)]
+	last := w.buffer.Last()
+	if len(last.data) == cap(last.data) {
+		last = w.buffer.Append(w.pool.Get())
+	}
+	available := min(uint64(cap(last.data)-len(last.data)), w.max-used)
+	return last.data[len(last.data) : len(last.data)+int(available)]
+}
+
+func (w *ReceiveWindow) Full() bool {
+	return w.Filled-w.Emptied >= w.max
 }
 
 func (w *ReceiveWindow) Fill(size int) uint64 {

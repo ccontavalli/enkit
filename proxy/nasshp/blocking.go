@@ -88,10 +88,8 @@ func (w *Waiter) WaitFor(d time.Duration) error {
 //
 // Note that the BlockingSendWindow still supports at most one sender and at most one receiver, not more.
 type BlockingSendWindow struct {
-	w SendWindow
+	w *SendWindow
 	l sync.Mutex
-
-	max uint64 // Maximum amount of pending bytes.
 
 	cf *Waiter // Wait for fill to be ready.
 	ce *Waiter // Wait for empty to be ready.
@@ -104,10 +102,8 @@ type BlockingSendWindow struct {
 //
 // Having more than one filling or more than one empting goroutine is unsupported.
 type BlockingReceiveWindow struct {
-	w ReceiveWindow
+	w *ReceiveWindow
 	l sync.Mutex
-
-	max uint64 // Maximum amount of pending bytes.
 
 	cf *Waiter // Wait for fill to be ready.
 	ce *Waiter // Wait for empty to be ready.
@@ -115,18 +111,16 @@ type BlockingReceiveWindow struct {
 
 func NewBlockingReceiveWindow(pool *BufferPool, max uint64) *BlockingReceiveWindow {
 	bw := &BlockingReceiveWindow{}
-	bw.w.pool = pool
-	bw.w.buffer.Init()
+	bw.w = NewReceiveWindow(pool, max)
 	bw.ce = NewWaiter(&bw.l)
 	bw.cf = NewWaiter(&bw.l)
-	bw.max = max
 	return bw
 }
 
 func (b *BlockingReceiveWindow) WaitToFill() error {
 	b.l.Lock()
 	defer b.l.Unlock()
-	for (b.w.Filled - b.w.Emptied) >= b.max {
+	for b.w.Full() {
 		if err := b.cf.Wait(); err != nil {
 			return err
 		}
@@ -148,8 +142,7 @@ func (b *BlockingReceiveWindow) WaitToEmpty() error {
 func (b *BlockingReceiveWindow) ToFill() []byte {
 	b.l.Lock()
 	defer b.l.Unlock()
-	data := b.w.ToFill()
-	return data
+	return b.w.ToFill()
 }
 
 func (b *BlockingReceiveWindow) Fill(size int) uint64 {
@@ -187,20 +180,16 @@ func (b *BlockingReceiveWindow) Fail(err error) {
 
 func NewBlockingSendWindow(pool *BufferPool, max uint64) *BlockingSendWindow {
 	bw := &BlockingSendWindow{}
-	bw.w.pool = pool
-	bw.w.buffer.Init()
-	bw.w.pending.Init()
+	bw.w = NewSendWindow(pool, max)
 	bw.ce = NewWaiter(&bw.l)
 	bw.cf = NewWaiter(&bw.l)
-	bw.max = max
 	return bw
 }
 
 func (b *BlockingSendWindow) ToFill() []byte {
 	b.l.Lock()
 	defer b.l.Unlock()
-	data := b.w.ToFill()
-	return data
+	return b.w.ToFill()
 }
 
 func (b *BlockingSendWindow) Fill(size int) uint64 {
@@ -229,7 +218,7 @@ func (b *BlockingSendWindow) AcknowledgeUntil(wu uint32) (uint64, error) {
 func (b *BlockingSendWindow) WaitToFill() error {
 	b.l.Lock()
 	defer b.l.Unlock()
-	for (b.w.Filled - b.w.acknowledged) >= b.max {
+	for b.w.Full() {
 		if err := b.cf.Wait(); err != nil {
 			return err
 		}

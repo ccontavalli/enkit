@@ -782,7 +782,7 @@ func (np *readWriter) proxyFromBrowser(ssh net.Conn) (err error) {
 
 	ackbuffer := [4]byte{}
 
-	wrecv := NewReceiveWindow(np.pool)
+	wrecv := NewReceiveWindow(np.pool, noWindowLimit)
 
 	defer ssh.Close()
 	defer wrecv.Drop()
@@ -909,7 +909,7 @@ func (np *readWriter) proxyToBrowser(ssh net.Conn) (err error) {
 
 	lastWriteAck := uint32(0)
 	writeAckBuffer := [4]byte{}
-	wsend := NewSendWindow(np.pool)
+	wsend := NewSendWindow(np.pool, noWindowLimit)
 
 	defer ssh.Close()
 	defer wsend.Drop()

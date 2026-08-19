@@ -39,6 +39,8 @@ go_test(
         "//lib/khttp/ktest",
         "//lib/khttp/protocol",
         "//lib/logger",
+        "//lib/oauth",
+        "//lib/oauth/authorization",
         "//lib/srand",
         "//lib/token",
         "//proxy/nasshp",

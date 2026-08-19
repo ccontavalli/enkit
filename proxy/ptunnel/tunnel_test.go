@@ -1,6 +1,7 @@
 package ptunnel
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +18,8 @@ import (
 	"github.com/ccontavalli/enkit/lib/khttp/ktest"
 	"github.com/ccontavalli/enkit/lib/khttp/protocol"
 	"github.com/ccontavalli/enkit/lib/logger"
+	"github.com/ccontavalli/enkit/lib/oauth"
+	"github.com/ccontavalli/enkit/lib/oauth/authorization"
 	"github.com/ccontavalli/enkit/lib/srand"
 	"github.com/ccontavalli/enkit/lib/token"
 	"github.com/ccontavalli/enkit/proxy/nasshp"
@@ -165,11 +168,22 @@ func TestHostLookup(t *testing.T) {
 	}
 	pList, err := utils.NewPatternList(testList)
 	assert.Nil(t, err)
+	authorizer := authorization.AuthorizerFunc(func(ctx context.Context, _ oauth.Identity) error {
+		destination, found := authorization.GetDestination(ctx)
+		if !found {
+			return fmt.Errorf("destination is unavailable")
+		}
+		hostport := net.JoinHostPort(destination.IP.String(), strconv.Itoa(int(destination.Port)))
+		if pList.Allow(destination.Protocol, hostport, nil) != utils.VerdictAllow {
+			return authorization.ErrDenied
+		}
+		return nil
+	})
 	nassh, err := nasshp.New(srand.Default, nil,
 		nasshp.WithLogging(&logger.DefaultLogger{Printer: log.Printf}),
 		nasshp.WithSymmetricOptions(token.WithGeneratedSymmetricKey(0)),
 		nasshp.WithOriginChecker(func(r *http.Request) bool { return true }),
-		nasshp.WithFilter(pList.Allow),
+		nasshp.WithAuthorizer(authorizer),
 	)
 	assert.Nil(t, err)
 	m := http.NewServeMux()

@@ -11,7 +11,7 @@ var quote = "There are no facts, only interpretations."
 func TestSendWindowSimpleAcknowledge(t *testing.T) {
 	bsize := 32 // Small buffer size to trigger as many buffer transition as possible.
 	p := NewBufferPool(bsize)
-	w := NewSendWindow(p)
+	w := NewSendWindow(p, noWindowLimit)
 
 	_, err := w.AcknowledgeUntil(0)
 	assert.Nil(t, err)
@@ -110,7 +110,7 @@ func TestSendWindowSimple(t *testing.T) {
 
 	bsize := 32 // Small buffer size to trigger as many buffer transition as possible.
 	p := NewBufferPool(bsize)
-	w := NewSendWindow(p)
+	w := NewSendWindow(p, noWindowLimit)
 
 	// Fill the entire buffer with quotes.
 	loops := 0
@@ -218,7 +218,7 @@ func TestSendWindowSimple(t *testing.T) {
 func TestReceiveWindowSimple(t *testing.T) {
 	bsize := 8192
 	p := NewBufferPool(bsize)
-	w := NewReceiveWindow(p)
+	w := NewReceiveWindow(p, noWindowLimit)
 
 	data := w.ToFill()
 	assert.Equal(t, bsize, len(data))
@@ -245,7 +245,7 @@ func TestReceiveWindowSimple(t *testing.T) {
 func TestReceiveWindowLoop(t *testing.T) {
 	bsize := 8192
 	p := NewBufferPool(bsize)
-	w := NewReceiveWindow(p)
+	w := NewReceiveWindow(p, noWindowLimit)
 
 	assert.Equal(t, len(w.buffer.data), 0)
 	assert.Equal(t, cap(w.buffer.data), 0)
@@ -270,7 +270,7 @@ func TestReceiveWindowLoop(t *testing.T) {
 func TestReceiveWindowReset(t *testing.T) {
 	bsize := 8192
 	p := NewBufferPool(bsize)
-	w := NewReceiveWindow(p)
+	w := NewReceiveWindow(p, noWindowLimit)
 
 	// Fill 41 bytes of data (length of the quote)
 	data := w.ToFill()
@@ -348,7 +348,7 @@ func TestReceiveWindowResetComplex(t *testing.T) {
 	// Small buffer size used by the window library, so we stress the buffer chaining.
 	bsize := 32
 	p := NewBufferPool(bsize)
-	w := NewReceiveWindow(p)
+	w := NewReceiveWindow(p, noWindowLimit)
 
 	// Fill the entire buffer with quotes.
 	loops := 0
