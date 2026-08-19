@@ -471,14 +471,15 @@ func assertConnectionPragmas(t *testing.T, ctx context.Context, conn *sql.Conn) 
 }
 
 func TestCheckpointReportsAndTruncatesWAL(t *testing.T) {
-	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")))
+	db, err := New(WithPath(filepath.Join(t.TempDir(), "config.db")), WithRng(testRng()))
 	require.NoError(t, err)
 	defer db.Close()
 	loader, err := db.Open("myapp", "checkpoint")
 	require.NoError(t, err)
 	defer loader.Close()
 	for i := 0; i < 100; i++ {
-		require.NoError(t, loader.Write(fmt.Sprintf("key-%03d", i), []byte("value")))
+		_, err := loader.Write(config.Key(fmt.Sprintf("key-%03d", i)), []byte("value"))
+		require.NoError(t, err)
 	}
 	result, err := db.Checkpoint(context.Background(), CheckpointTruncate)
 	require.NoError(t, err)
