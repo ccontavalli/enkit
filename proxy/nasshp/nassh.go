@@ -1055,12 +1055,11 @@ func (np *NasshProxy) ProxySsh(logid string, r *http.Request, w http.ResponseWri
 
 	// Watch out: after upgrade, can't change the http status anymore!
 	c, err := np.upgrader.Upgrade(w, r, nil)
-	defer c.Close()
-
 	if err != nil {
 		np.errors.SshFailedUpgrade.Increment()
 		return fmt.Errorf("failed to upgrade web socket %w", err)
 	}
+	defer c.Close()
 
 	var waiter waiter
 	if rw == nil {

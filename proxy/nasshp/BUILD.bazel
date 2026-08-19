@@ -32,6 +32,7 @@ go_test(
         "blocking_test.go",
         "browser_hardening_test.go",
         "nassh_test.go",
+        "upgrade_hardening_test.go",
         "window_hardening_test.go",
         "window_test.go",
     ],
