@@ -5,6 +5,7 @@ package bbolt
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -17,6 +18,16 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	bolt "go.etcd.io/bbolt"
+)
+
+var (
+	metadataBucket = []byte("\x00enkit-config-metadata")
+	formatKey      = []byte("format")
+	atomicFormat   = []byte("revision-prefixed-v1")
+
+	// ErrAtomicFormatMismatch indicates that a database written in atomic mode
+	// was opened with atomic support disabled, or has an unknown format marker.
+	ErrAtomicFormatMismatch = errors.New("bbolt config atomic format mismatch")
 )
 
 type Bolt struct {
@@ -134,6 +145,10 @@ func New(mods ...Modifier) (*Bolt, error) {
 	}
 	db, err := openDB(opts)
 	if err != nil {
+		return nil, err
+	}
+	if err := ensureFormat(db, revisions); err != nil {
+		db.Close()
 		return nil, err
 	}
 	return &Bolt{db: db, revisions: revisions}, nil
@@ -479,6 +494,50 @@ func openDB(opts options) (*bolt.DB, error) {
 		boltOpts.Timeout = opts.timeout
 	}
 	return bolt.Open(opts.path, 0660, boltOpts)
+}
+
+func ensureFormat(db *bolt.DB, revisions *revision.Generator) error {
+	return db.Update(func(tx *bolt.Tx) error {
+		metadata := tx.Bucket(metadataBucket)
+		if metadata != nil {
+			format := metadata.Get(formatKey)
+			if !bytes.Equal(format, atomicFormat) {
+				return fmt.Errorf("%w: unsupported marker %q", ErrAtomicFormatMismatch, format)
+			}
+			if revisions == nil {
+				return fmt.Errorf("%w: database requires atomic mode", ErrAtomicFormatMismatch)
+			}
+			return nil
+		}
+		if revisions == nil {
+			return nil
+		}
+
+		// Legacy bbolt stores contain raw values. Upgrade every value and install
+		// the marker in the same transaction so interrupted migrations roll back.
+		if err := tx.ForEach(func(name []byte, bucket *bolt.Bucket) error {
+			if bytes.Equal(name, metadataBucket) {
+				return nil
+			}
+			cursor := bucket.Cursor()
+			for key, value := cursor.First(); key != nil; key, value = cursor.Next() {
+				if value == nil {
+					continue
+				}
+				if err := bucket.Put(key, revision.EncodeData(revisions.New(), value)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		metadata, err := tx.CreateBucket(metadataBucket)
+		if err != nil {
+			return err
+		}
+		return metadata.Put(formatKey, atomicFormat)
+	})
 }
 
 func newLoader(db *bolt.DB, scope string, revisions *revision.Generator) (*Loader, error) {
