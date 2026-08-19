@@ -30,6 +30,7 @@ go_test(
     name = "nasshp_test",
     srcs = [
         "blocking_test.go",
+        "browser_hardening_test.go",
         "nassh_test.go",
         "window_hardening_test.go",
         "window_test.go",

@@ -660,8 +660,16 @@ func (np *NasshProxy) allow(counters *AllowErrors, r *http.Request, w http.Respo
 func (np *NasshProxy) ServeConnect(w http.ResponseWriter, r *http.Request) {
 	params := r.URL.Query()
 	sid := params.Get("sid")
-	ack := strings.TrimSpace(params.Get("ack"))
-	pos := strings.TrimSpace(params.Get("pos"))
+	rack, err := parseWireCounter(params, "ack")
+	if err != nil {
+		np.requestError(&np.errors.ConnectInvalidAck, w, "%s", err)
+		return
+	}
+	wack, err := parseWireCounter(params, "pos")
+	if err != nil {
+		np.requestError(&np.errors.ConnectInvalidPos, w, "%s", err)
+		return
+	}
 
 	_, hostportb, err := np.encoder.Decode(context.Background(), []byte(sid))
 	if err != nil {
@@ -678,26 +686,6 @@ func (np *NasshProxy) ServeConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	np.log.Infof("%s - connect allowed", logid)
 
-	rack := uint32(0)
-	if ack != "" {
-		sp, err := strconv.ParseUint(ack, 10, 32)
-		if err != nil {
-			np.requestError(&np.errors.ConnectInvalidAck, w, "invalid ack requested: %s - %s", ack, err)
-			return
-		}
-		rack = uint32(sp)
-	}
-
-	wack := uint32(0)
-	if pos != "" {
-		sp, err := strconv.ParseUint(pos, 10, 32)
-		if err != nil {
-			np.requestError(&np.errors.ConnectInvalidPos, w, "invalid pos requested: %s - %s", pos, err)
-			return
-		}
-		wack = uint32(sp)
-	}
-
 	err = np.ProxySsh(logid, r, w, sid, rack, wack, authorizedHostport)
 	if err != nil {
 		if err != io.EOF {
@@ -705,6 +693,22 @@ func (np *NasshProxy) ServeConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+}
+
+func parseWireCounter(params url.Values, name string) (uint32, error) {
+	values, found := params[name]
+	if !found || len(values) == 0 {
+		return pendingCounterUnset, nil
+	}
+	value := strings.TrimSpace(values[0])
+	if value == "" {
+		return 0, fmt.Errorf("invalid %s requested: empty value", name)
+	}
+	parsed, err := strconv.ParseUint(value, 10, WireCounterBits)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s requested: %s - %w", name, value, err)
+	}
+	return uint32(parsed), nil
 }
 
 // readWriter holds the state to read from an ssh connection and writes to the browser.
@@ -741,15 +745,19 @@ type readWriter struct {
 	pendingReadAck  uint32
 	pendingWriteAck uint32
 
-	browser ReplaceableBrowser
+	browser *ReplaceableBrowser
 	conn    net.Conn
 
 	waiter waiter
 }
 
 func newReadWriter(log logger.Logger, pool *BufferPool, timeouts *Timeouts, counters *ReadWriterCounters) *readWriter {
-	rw := &readWriter{ReadWriterCounters: counters, Timeouts: timeouts, pool: pool}
-	rw.browser.Init(log, &counters.BrowserWindowCounters)
+	rw := &readWriter{
+		ReadWriterCounters: counters,
+		Timeouts:           timeouts,
+		pool:               pool,
+		browser:            NewReplaceableBrowser(log, &counters.BrowserWindowCounters),
+	}
 	return rw
 }
 
@@ -790,11 +798,11 @@ func (np *readWriter) proxyFromBrowser(ssh net.Conn) (err error) {
 retry:
 	for {
 		// The browser WACK is the server RACK.
-		wc, rack, wack, err := np.browser.GetRack()
+		wc, rack, _, err := np.browser.GetRack()
 		if err != nil {
 			return err
 		}
-		if rack != 0 {
+		if rack != pendingCounterUnset {
 			atomic.StoreUint32(&np.browserReadAck, uint32(rack)&0xffffff)
 			if err := wrecv.Reset(rack); err != nil {
 				err := fmt.Errorf("browser ack reset failed: %w", err)
@@ -821,7 +829,7 @@ retry:
 			ackread += read
 		}
 
-		wack = binary.BigEndian.Uint32(ackbuffer[:])
+		wack := binary.BigEndian.Uint32(ackbuffer[:])
 		if wack&0xff000000 != 0 {
 			np.browser.Error(wc, fmt.Errorf("browser told us there was an error by setting bits %01x", (wack&0xff000000)>>24))
 			continue
@@ -865,11 +873,13 @@ retry:
 func (np *readWriter) Connect(ssh net.Conn, wc *websocket.Conn) waiter {
 	go np.proxyToBrowser(ssh)
 	go np.proxyFromBrowser(ssh)
-	return np.browser.Set(wc, 0, 0)
+	return np.browser.SetNew(wc)
 }
 
-func (np *readWriter) Attach(wc *websocket.Conn, wack, rack uint32) waiter {
-	return np.browser.Set(wc, rack, wack)
+func (np *readWriter) Attach(wc *websocket.Conn, rack, wack uint32) waiter {
+	// The browser's read ACK resets the server send window (WACK), while its
+	// write position resets the server receive window (RACK).
+	return np.browser.Set(wc, wack, rack)
 }
 
 // writeToBrowser blocks reading from the ssh connection, and writes to whichever
@@ -949,7 +959,7 @@ func (np *readWriter) proxyToBrowser(ssh net.Conn) (err error) {
 			if err != nil {
 				return err
 			}
-			if wack != 0 {
+			if wack != pendingCounterUnset {
 				atomic.StoreUint32(&np.browserWriteAck, wack)
 				if err := wsend.Reset(wack); err != nil {
 					err := fmt.Errorf("client ack reset failed: %w", err)
@@ -981,7 +991,7 @@ func (np *readWriter) proxyToBrowser(ssh net.Conn) (err error) {
 			// At the same time, browserReadAck is updated by a separate thread, we can't safely
 			// overwrite it from here. So we stick to the ack the client asked for for as long as
 			// we know the other thread has not processed it.
-			if wack != 0 {
+			if wack != pendingCounterUnset && rack != pendingCounterUnset {
 				lastWriteAck = rack
 			} else {
 				lastWriteAck = atomic.LoadUint32(&np.browserReadAck)
@@ -1038,7 +1048,7 @@ func (np *NasshProxy) ProxySsh(logid string, r *http.Request, w http.ResponseWri
 	np.log.Infof("%s rack %08x wack %08x - connects %s", logid, rack, wack, hostport)
 
 	rw := np.sessions.Get(sid)
-	if rw == nil && (rack != 0 || wack != 0) {
+	if rw == nil && ((rack != pendingCounterUnset && rack != 0) || (wack != pendingCounterUnset && wack != 0)) {
 		np.requestErrorStatus(&np.errors.SshResumeNoSID, w, http.StatusGone, "request to resume connection, but sid is unknown")
 		return fmt.Errorf("request to resume connection, but sid is unknown")
 	}

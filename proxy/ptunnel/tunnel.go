@@ -396,6 +396,13 @@ func NewTunnel(pool *nasshp.BufferPool, mods ...Modifier) (*Tunnel, error) {
 	return tl, nil
 }
 
+// Attach installs a WebSocket transport using the supplied resume counters.
+// It is role-neutral and is also used by tests to exercise relay-side framing.
+func (t *Tunnel) Attach(conn *websocket.Conn, writtenUntil, readUntil uint32) <-chan error {
+	waiter := t.browser.Set(conn, readUntil, writtenUntil)
+	return waiter.Channel()
+}
+
 // CloseRequested error is returned to interrupt Reads/Writes once a Close()
 // has been requested by the user.
 var CloseRequested = errors.New("close requested")
@@ -447,8 +454,8 @@ func (t *Tunnel) KeepConnected(proxy *url.URL, host string, port uint16, mods ..
 			return nil
 		})
 
-		waiter := t.browser.Set(conn, ack, pos)
-		if err := waiter.Wait(); !errors.Is(err, CloseRequested) {
+		waiter := t.Attach(conn, pos, ack)
+		if err := <-waiter; !errors.Is(err, CloseRequested) {
 			return err
 		}
 		return nil
@@ -482,11 +489,10 @@ outer:
 			}
 			conn = nconn
 		} else {
-			if acked, err := t.SendWin.AcknowledgeUntil(wu); err != nil {
-				t.browser.PushWrittenUntil((uint32)(acked & 0xffffff))
-				// TODO: fix the recovery problem on the server side.
-				//t.browser.Close(fmt.Errorf("stopping browser write after failed acknowledge: %w", err))
-				//return err
+			if _, err := t.SendWin.AcknowledgeUntil(wu); err != nil {
+				err = fmt.Errorf("stopping browser write after invalid acknowledge: %w", err)
+				t.browser.Close(err)
+				return err
 			}
 		}
 
@@ -557,7 +563,7 @@ retry:
 			return err
 		}
 
-		nconn, ru, err := t.browser.GetForReceive()
+		nconn, ru, generation, err := t.browser.GetForReceive()
 		if err != nil {
 			t.browser.Close(fmt.Errorf("stopping browser read: %w", err))
 			return err
@@ -594,7 +600,9 @@ retry:
 			t.browser.Error(conn, fmt.Errorf("browser read resulted in ack requesting connection reset (%08x)", ack))
 			continue
 		}
-		t.browser.PushWrittenUntil(ack)
+		if !t.browser.PushWrittenUntil(generation, ack) {
+			continue
+		}
 
 		for {
 			buffer := t.ReceiveWin.ToFill()
@@ -611,7 +619,9 @@ retry:
 			}
 			conn.SetReadDeadline(t.timeouts.Now().Add(t.timeouts.BrowserPingTimeout))
 			filled := t.ReceiveWin.Fill(size)
-			t.browser.PushReadUntil((uint32)(filled) & 0xffffff)
+			if !t.browser.PushReadUntil(generation, uint32(filled)&nasshp.WireCounterMask) {
+				continue retry
+			}
 		}
 	}
 }
