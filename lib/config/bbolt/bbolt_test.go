@@ -11,6 +11,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/marshal"
 	"github.com/ccontavalli/enkit/lib/config/revision"
 	"github.com/stretchr/testify/assert"
+	bolt "go.etcd.io/bbolt"
 )
 
 func testRng() *rand.Rand { return rand.New(rand.NewSource(1)) }
@@ -25,6 +26,54 @@ func TestBoltRequiresRNGOnlyWhenAtomic(t *testing.T) {
 	if assert.NoError(t, err) {
 		assert.NoError(t, db.Close())
 	}
+}
+
+func TestAtomicOpenMigratesLegacyValuesTransactionally(t *testing.T) {
+	path := t.TempDir() + "/config.bbolt"
+	legacy, err := New(WithPath(path), WithAtomic(false))
+	assert.NoError(t, err)
+	loader, err := legacy.Open("myapp", "legacy")
+	assert.NoError(t, err)
+	_, err = loader.Write(config.Key("item"), []byte("legacy value"))
+	assert.NoError(t, err)
+	assert.NoError(t, legacy.Close())
+
+	db, err := New(WithPath(path), WithRng(testRng()))
+	assert.NoError(t, err)
+	loader, err = db.Open("myapp", "legacy")
+	assert.NoError(t, err)
+	desc, value, err := loader.Read(config.Atomic(config.Key("item")))
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("legacy value"), value)
+	written, err := loader.Write(desc, []byte("updated"))
+	assert.NoError(t, err)
+	assert.True(t, config.IsAtomic(written))
+	assert.NoError(t, db.Close())
+
+	_, err = New(WithPath(path), WithAtomic(false))
+	assert.ErrorIs(t, err, ErrAtomicFormatMismatch)
+
+	reopened, err := New(WithPath(path), WithRng(testRng()))
+	assert.NoError(t, err)
+	defer reopened.Close()
+	loader, err = reopened.Open("myapp", "legacy")
+	assert.NoError(t, err)
+	_, value, err = loader.Read(config.Key("item"))
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("updated"), value)
+}
+
+func TestAtomicOpenRejectsUnknownFormat(t *testing.T) {
+	path := t.TempDir() + "/config.bbolt"
+	db, err := New(WithPath(path), WithRng(testRng()))
+	assert.NoError(t, err)
+	assert.NoError(t, db.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(metadataBucket).Put(formatKey, []byte("future-format"))
+	}))
+	assert.NoError(t, db.Close())
+
+	_, err = New(WithPath(path), WithRng(testRng()))
+	assert.ErrorIs(t, err, ErrAtomicFormatMismatch)
 }
 
 func TestBoltStoreRoundTrip(t *testing.T) {
