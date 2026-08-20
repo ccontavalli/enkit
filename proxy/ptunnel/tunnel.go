@@ -1,6 +1,7 @@
 package ptunnel
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -24,6 +25,27 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jackpal/gateway"
+)
+
+const (
+	// defaultWindowSize preserves ptunnel's existing 1 MiB send and receive
+	// window default. It is a historical tuning value, not a protocol limit,
+	// and remains comfortably below the 24-bit ambiguity boundary.
+	defaultWindowSize = 1 << 20
+
+	// maxWindowSize is one less than the legacy protocol's 24-bit counter
+	// space. Keeping each outstanding window below a complete counter cycle
+	// makes a wrapped ACK uniquely expandable to an absolute byte count.
+	maxWindowSize = (1 << 24) - 1
+
+	// maxMessageSize follows both the legacy /connect protocol specification
+	// (outgoing data is split into 32 KiB chunks including the ACK) and the
+	// upstream NASSH client's RelayCorpWsStream.maxMessageLength setting.
+	maxMessageSize = 32 * 1024
+
+	// Every binary message starts with a four-byte ACK, leaving the remainder
+	// of maxMessageSize for tunneled data.
+	maxPayloadSize = maxMessageSize - 4
 )
 
 type Tunnel struct {
@@ -303,8 +325,8 @@ func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 
 func DefaultFlags() *Flags {
 	return &Flags{
-		MaxReceiveWindow: 1048576,
-		MaxSendWindow:    1048576,
+		MaxReceiveWindow: defaultWindowSize,
+		MaxSendWindow:    defaultWindowSize,
 		Timeouts:         DefaultTimeouts(),
 	}
 }
@@ -344,6 +366,12 @@ func FromFlags(fl *Flags) Modifier {
 		if fl.MaxReceiveWindow < 16 {
 			return kflags.NewUsageErrorf("invalid max-recv-window provided, must be >= 16")
 		}
+		if fl.MaxSendWindow > maxWindowSize {
+			return kflags.NewUsageErrorf("invalid max-send-window provided, must be < %d", 1<<24)
+		}
+		if fl.MaxReceiveWindow > maxWindowSize {
+			return kflags.NewUsageErrorf("invalid max-recv-window provided, must be < %d", 1<<24)
+		}
 
 		mods := Modifiers{
 			WithWindowSize(fl.MaxSendWindow, fl.MaxReceiveWindow),
@@ -380,6 +408,12 @@ func NewTunnel(pool *nasshp.BufferPool, mods ...Modifier) (*Tunnel, error) {
 
 	if err := Modifiers(mods).Apply(options); err != nil {
 		return nil, err
+	}
+	if options.MaxSendWindow < 16 || options.MaxSendWindow > maxWindowSize {
+		return nil, kflags.NewUsageErrorf("invalid max-send-window provided, must be between 16 and %d", maxWindowSize)
+	}
+	if options.MaxReceiveWindow < 16 || options.MaxReceiveWindow > maxWindowSize {
+		return nil, kflags.NewUsageErrorf("invalid max-recv-window provided, must be between 16 and %d", maxWindowSize)
 	}
 
 	tl := &Tunnel{
@@ -529,16 +563,21 @@ outer:
 			continue
 		}
 
-		for {
+		remaining := maxPayloadSize
+		for remaining > 0 {
+			if len(buffer) > remaining {
+				buffer = buffer[:remaining]
+			}
 			written, err = writer.Write(buffer)
 			if err != nil {
 				t.browser.Error(conn, fmt.Errorf("browser data write resulted in error %w", err))
 				continue outer
 			}
 			t.SendWin.Empty(written)
+			remaining -= written
 
 			buffer = t.SendWin.ToEmpty()
-			if len(buffer) == 0 {
+			if len(buffer) == 0 || remaining == 0 {
 				break
 			}
 
@@ -577,10 +616,22 @@ retry:
 			conn = nconn
 		}
 
-		_, r, err := conn.NextReader()
+		messageType, r, err := conn.NextReader()
 		if err != nil {
 			t.browser.Error(conn, fmt.Errorf("websocket NextReader returned error: %w", err))
 			continue
+		}
+		if messageType == websocket.TextMessage {
+			if err := consumeLatencyReport(r); err != nil {
+				t.browser.Close(fmt.Errorf("invalid relay text message: %w", err))
+				return err
+			}
+			continue
+		}
+		if messageType != websocket.BinaryMessage {
+			err := fmt.Errorf("unexpected websocket message type %d", messageType)
+			t.browser.Close(err)
+			return err
 		}
 
 		// Retry the read until the ack (4 bytes, unit32) has been read fully.
@@ -624,6 +675,28 @@ retry:
 			}
 		}
 	}
+}
+
+func consumeLatencyReport(r io.Reader) error {
+	// A valid report is "A:" or "R:" followed by a decimal integer. A uint64
+	// needs at most 20 digits, so 64 bytes deliberately leaves room for
+	// whitespace while still bounding an otherwise untrusted text message.
+	const maximumReportSize = 64
+	data, err := io.ReadAll(io.LimitReader(r, maximumReportSize+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maximumReportSize {
+		return fmt.Errorf("latency report is too long")
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) < 3 || (data[0] != 'A' && data[0] != 'R') || data[1] != ':' {
+		return fmt.Errorf("unrecognized latency report %q", data)
+	}
+	if _, err := strconv.ParseUint(string(data[2:]), 10, 64); err != nil {
+		return fmt.Errorf("invalid latency report %q: %w", data, err)
+	}
+	return nil
 }
 
 func (t *Tunnel) Send(file io.Reader) error {
