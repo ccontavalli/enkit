@@ -112,6 +112,7 @@
 package blob
 
 import (
+	"context"
 	"io"
 	"net/url"
 	"time"
@@ -238,6 +239,38 @@ type Store interface {
 
 	// Close releases any resources owned by the store.
 	Close() error
+}
+
+// ComposeSource selects one immutable byte range from a blob in the same
+// Store. Size must be positive; Offset is zero based.
+type ComposeSource struct {
+	Descriptor Descriptor
+	Offset     int64
+	Size       int64
+}
+
+// ComposeSession identifies one backend-owned, durable composition. Session
+// values are opaque but serializable so callers can checkpoint them between
+// attempts or processes.
+type ComposeSession struct {
+	ID string `json:"id"`
+}
+
+// Composer incrementally publishes one blob from immutable source ranges.
+//
+// BeginCompose replaces any incomplete composition for target. ComposePart is
+// idempotent for one session and part number: replay replaces that part.
+// Parts are numbered consecutively starting at one. CompleteCompose atomically
+// publishes exactly partCount parts and is idempotent after publication.
+// AbortCompose removes temporary state but never deletes a published target.
+//
+// Implementations may impose limits inherent to their backend, such as S3's
+// multipart object limits, but must not introduce lower application limits.
+type Composer interface {
+	BeginCompose(ctx context.Context, target Descriptor, opts ...TransferOption) (ComposeSession, error)
+	ComposePart(ctx context.Context, session ComposeSession, partNumber int, sources []ComposeSource) (int64, error)
+	CompleteCompose(ctx context.Context, session ComposeSession, partCount int) (Stat, error)
+	AbortCompose(ctx context.Context, session ComposeSession, partCount int) error
 }
 
 // Stat describes backend-observed blob metadata.

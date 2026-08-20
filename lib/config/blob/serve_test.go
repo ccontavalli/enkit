@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -171,6 +172,81 @@ func TestServeStoreUploadDownload(t *testing.T) {
 	resp = fetch(t, overrideURL.String(), nil)
 	assert.Equal(t, "application/octet-stream", resp.headers.Get("Content-Type"), "unexpected override content-type")
 	assert.Contains(t, resp.headers.Get("Content-Disposition"), "override.bin", "unexpected override content-disposition")
+}
+
+func TestServeStoreCompositionIsReplayableAndAtomic(t *testing.T) {
+	dir := t.TempDir()
+	loader, err := directory.OpenDir(dir)
+	require.NoError(t, err)
+	mux := http.NewServeMux()
+	baseURL, err := ktest.StartURL(mux)
+	require.NoError(t, err)
+	store, err := BuildServeStore(mustHeaderLayout(t, WrapStreamingLoader(loader)), baseURL, WithPrefix("/blobs/"))
+	require.NoError(t, err)
+	require.NoError(t, store.Register(mux.HandleFunc))
+
+	for key, body := range map[string]string{"a": "012345", "b": "abcdef", "target": "old"} {
+		upload, err := store.UploadURL(Key(key))
+		require.NoError(t, err)
+		require.NoError(t, doRequest(http.MethodPut, upload, body))
+	}
+
+	ctx := context.Background()
+	session, err := store.BeginCompose(ctx, Key("target"), WithFilename("joined.bin"), WithContentType("application/x-joined"))
+	require.NoError(t, err)
+	partOne := []ComposeSource{
+		{Descriptor: Key("a"), Offset: 1, Size: 3},
+		{Descriptor: Key("b"), Offset: 2, Size: 2},
+	}
+	size, err := store.ComposePart(ctx, session, 1, partOne)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), size)
+	// Replaying a checkpointed part replaces it instead of appending it.
+	_, err = store.ComposePart(ctx, session, 1, partOne)
+	require.NoError(t, err)
+	_, err = store.ComposePart(ctx, session, 2, []ComposeSource{{Descriptor: Key("b"), Offset: 4, Size: 2}})
+	require.NoError(t, err)
+
+	download, err := store.DownloadURL(Key("target"))
+	require.NoError(t, err)
+	assert.Equal(t, "old", string(fetch(t, download.String(), nil).body), "parts must remain invisible before completion")
+
+	stat, err := store.CompleteCompose(ctx, session, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), stat.Size)
+	// Completion is replayable while temporary parts remain available.
+	stat, err = store.CompleteCompose(ctx, session, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), stat.Size)
+
+	response := fetch(t, download.String(), nil)
+	assert.Equal(t, "123cdef", string(response.body))
+	assert.Equal(t, "application/x-joined", response.headers.Get("Content-Type"))
+	assert.Contains(t, response.headers.Get("Content-Disposition"), "joined.bin")
+	require.NoError(t, store.AbortCompose(ctx, session, 2))
+	assert.Equal(t, "123cdef", string(fetch(t, download.String(), nil).body), "aborting session state must preserve the published target")
+}
+
+func TestServeStoreCompositionRejectsMissingPart(t *testing.T) {
+	loader := memoryLoaderTest()
+	layout, err := NewStreamLayout(WrapStreamingLoader(loader))
+	require.NoError(t, err)
+	baseURL, err := url.Parse("http://example.test")
+	require.NoError(t, err)
+	store, err := BuildServeStore(layout, baseURL)
+	require.NoError(t, err)
+
+	writer, err := layout.Writer("source")
+	require.NoError(t, err)
+	_, err = io.WriteString(writer.Payload(), "source")
+	require.NoError(t, err)
+	require.NoError(t, writer.Commit())
+	session, err := store.BeginCompose(context.Background(), Key("target"))
+	require.NoError(t, err)
+	_, err = store.ComposePart(context.Background(), session, 2, []ComposeSource{{Descriptor: Key("source"), Size: 6}})
+	require.NoError(t, err)
+	_, err = store.CompleteCompose(context.Background(), session, 2)
+	require.ErrorContains(t, err, "composition part 1")
 }
 
 func TestScopedStorePrefixKeepsHierarchyComponentsOpaque(t *testing.T) {

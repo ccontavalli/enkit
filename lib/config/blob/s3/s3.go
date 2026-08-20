@@ -1,16 +1,22 @@
 // Package s3 provides a lean S3-backed blob store that returns presigned URLs.
 //
 // For parallel uploads/downloads, use HTTP range requests with DownloadURL and
-// multipart uploads with UploadURL. Multipart uploads can be supported by
-// adding helpers that return presigned URLs for UploadPart and CompleteMultipart.
+// multipart uploads with UploadURL. Composer provides durable multipart
+// assembly from immutable ranges already stored in the same bucket.
 package s3
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -25,8 +31,17 @@ import (
 )
 
 const (
-	defaultExpiry = 15 * time.Minute
+	defaultExpiry         = 15 * time.Minute
+	composeSessionVersion = 1
+	composeMetadataKey    = "enkit-compose-id"
 )
+
+type composeSession struct {
+	Version  int    `json:"v"`
+	Key      string `json:"k"`
+	UploadID string `json:"u"`
+	Token    string `json:"i"`
+}
 
 type Store struct {
 	client  *s3.Client
@@ -362,6 +377,245 @@ func (s *Store) UploadURL(desc blob.Descriptor, opts ...blob.TransferOption) (*u
 	return url.Parse(resp.URL)
 }
 
+func encodeComposeSession(session composeSession) (blob.ComposeSession, error) {
+	raw, err := json.Marshal(session)
+	if err != nil {
+		return blob.ComposeSession{}, err
+	}
+	return blob.ComposeSession{ID: base64.RawURLEncoding.EncodeToString(raw)}, nil
+}
+
+func decodeComposeSession(session blob.ComposeSession) (composeSession, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(session.ID)
+	if err != nil {
+		return composeSession{}, fmt.Errorf("decode S3 composition session: %w", err)
+	}
+	var decoded composeSession
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return composeSession{}, fmt.Errorf("decode S3 composition session: %w", err)
+	}
+	if decoded.Version != composeSessionVersion || decoded.Key == "" || decoded.UploadID == "" || decoded.Token == "" {
+		return composeSession{}, fmt.Errorf("unsupported S3 composition session")
+	}
+	return decoded, nil
+}
+
+func (s *Store) BeginCompose(ctx context.Context, target blob.Descriptor, opts ...blob.TransferOption) (blob.ComposeSession, error) {
+	if target == nil || target.Key() == "" {
+		return blob.ComposeSession{}, fmt.Errorf("composition target is required")
+	}
+	key, err := s.objectKey(target.Key())
+	if err != nil {
+		return blob.ComposeSession{}, err
+	}
+	// A target has one active composition. Clear abandoned uploads before
+	// starting so a crash before the caller checkpoints the upload ID does not
+	// leak unbounded multipart state.
+	paginator := s3.NewListMultipartUploadsPaginator(s.client, &s3.ListMultipartUploadsInput{
+		Bucket: aws.String(s.bucket),
+		Prefix: aws.String(key),
+	})
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return blob.ComposeSession{}, err
+		}
+		for _, upload := range page.Uploads {
+			if upload.Key == nil || upload.UploadId == nil || *upload.Key != key {
+				continue
+			}
+			if _, err := s.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+				Bucket: aws.String(s.bucket), Key: aws.String(key), UploadId: upload.UploadId,
+			}); err != nil && !strings.Contains(err.Error(), "NoSuchUpload") {
+				return blob.ComposeSession{}, err
+			}
+		}
+	}
+	params := blob.TransferOptions(opts).Apply()
+	tokenBytes := make([]byte, 24)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return blob.ComposeSession{}, err
+	}
+	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
+	input := &s3.CreateMultipartUploadInput{
+		Bucket:   aws.String(s.bucket),
+		Key:      aws.String(key),
+		Metadata: map[string]string{composeMetadataKey: token},
+	}
+	if params.ContentType != "" {
+		input.ContentType = aws.String(params.ContentType)
+	}
+	if params.Filename != "" {
+		input.ContentDisposition = aws.String(contentDisposition(params.Filename))
+	}
+	created, err := s.client.CreateMultipartUpload(ctx, input)
+	if err != nil {
+		return blob.ComposeSession{}, err
+	}
+	if created.UploadId == nil || *created.UploadId == "" {
+		return blob.ComposeSession{}, fmt.Errorf("S3 multipart upload returned no upload ID")
+	}
+	return encodeComposeSession(composeSession{
+		Version: composeSessionVersion, Key: key, UploadID: *created.UploadId, Token: token,
+	})
+}
+
+func validateS3ComposeSources(sources []blob.ComposeSource) error {
+	if len(sources) == 0 {
+		return fmt.Errorf("composition part requires at least one source")
+	}
+	for index, source := range sources {
+		if source.Descriptor == nil || source.Descriptor.Key() == "" {
+			return fmt.Errorf("composition source %d requires a key", index)
+		}
+		if source.Offset < 0 || source.Size <= 0 || source.Offset > math.MaxInt64-source.Size {
+			return fmt.Errorf("composition source %d requires a non-negative offset and positive size", index)
+		}
+	}
+	return nil
+}
+
+func (s *Store) ComposePart(ctx context.Context, opaque blob.ComposeSession, partNumber int, sources []blob.ComposeSource) (int64, error) {
+	if partNumber < 1 || int64(partNumber) > int64(math.MaxInt32) {
+		return 0, fmt.Errorf("S3 composition part number must be from 1 through %d", int64(math.MaxInt32))
+	}
+	if err := validateS3ComposeSources(sources); err != nil {
+		return 0, err
+	}
+	session, err := decodeComposeSession(opaque)
+	if err != nil {
+		return 0, err
+	}
+	temp, err := os.CreateTemp("", "enkit-s3-compose-part-*")
+	if err != nil {
+		return 0, err
+	}
+	name := temp.Name()
+	defer os.Remove(name)
+	defer temp.Close()
+	var total int64
+	for _, source := range sources {
+		key, err := s.objectKey(source.Descriptor.Key())
+		if err != nil {
+			return 0, err
+		}
+		last := source.Offset + source.Size - 1
+		object, err := s.client.GetObject(ctx, &s3.GetObjectInput{
+			Bucket: aws.String(s.bucket), Key: aws.String(key),
+			Range: aws.String(fmt.Sprintf("bytes=%d-%d", source.Offset, last)),
+		})
+		if err != nil {
+			return 0, err
+		}
+		copied, copyErr := io.CopyN(temp, object.Body, source.Size)
+		closeErr := object.Body.Close()
+		if copyErr != nil {
+			return 0, fmt.Errorf("copy S3 composition source %q after %d of %d bytes: %w", source.Descriptor.Key(), copied, source.Size, copyErr)
+		}
+		if closeErr != nil {
+			return 0, closeErr
+		}
+		total += copied
+	}
+	if _, err := temp.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	number := int32(partNumber)
+	_, err = s.client.UploadPart(ctx, &s3.UploadPartInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(session.Key), UploadId: aws.String(session.UploadID),
+		PartNumber: &number, ContentLength: aws.Int64(total), Body: temp,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+func (s *Store) completedComposition(ctx context.Context, session composeSession) (blob.Stat, bool, error) {
+	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(session.Key),
+	})
+	if err != nil {
+		return blob.Stat{}, false, err
+	}
+	if head.Metadata == nil || head.Metadata[composeMetadataKey] != session.Token {
+		return blob.Stat{}, false, nil
+	}
+	stat := blob.Stat{}
+	if head.ContentLength != nil {
+		stat.Size = *head.ContentLength
+	}
+	if head.LastModified != nil {
+		stat.LastModified = *head.LastModified
+	}
+	return stat, true, nil
+}
+
+func (s *Store) CompleteCompose(ctx context.Context, opaque blob.ComposeSession, partCount int) (blob.Stat, error) {
+	if partCount < 1 {
+		return blob.Stat{}, fmt.Errorf("composition requires at least one part")
+	}
+	session, err := decodeComposeSession(opaque)
+	if err != nil {
+		return blob.Stat{}, err
+	}
+	paginator := s3.NewListPartsPaginator(s.client, &s3.ListPartsInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(session.Key), UploadId: aws.String(session.UploadID),
+	})
+	parts := make([]types.CompletedPart, 0, partCount)
+	var total int64
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			if stat, completed, headErr := s.completedComposition(ctx, session); headErr == nil && completed {
+				return stat, nil
+			}
+			return blob.Stat{}, err
+		}
+		for _, part := range page.Parts {
+			if part.PartNumber == nil || part.ETag == nil {
+				return blob.Stat{}, fmt.Errorf("S3 multipart upload returned an incomplete part")
+			}
+			parts = append(parts, types.CompletedPart{PartNumber: part.PartNumber, ETag: part.ETag})
+			if part.Size != nil {
+				total += *part.Size
+			}
+		}
+	}
+	if len(parts) != partCount {
+		return blob.Stat{}, fmt.Errorf("composition has %d parts, want %d", len(parts), partCount)
+	}
+	for index, part := range parts {
+		if part.PartNumber == nil || int(*part.PartNumber) != index+1 {
+			return blob.Stat{}, fmt.Errorf("composition part %d is missing", index+1)
+		}
+	}
+	if _, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(session.Key), UploadId: aws.String(session.UploadID),
+		MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	}); err != nil {
+		if stat, completed, headErr := s.completedComposition(ctx, session); headErr == nil && completed {
+			return stat, nil
+		}
+		return blob.Stat{}, err
+	}
+	return blob.Stat{Size: total, LastModified: time.Now()}, nil
+}
+
+func (s *Store) AbortCompose(ctx context.Context, opaque blob.ComposeSession, _ int) error {
+	session, err := decodeComposeSession(opaque)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		Bucket: aws.String(s.bucket), Key: aws.String(session.Key), UploadId: aws.String(session.UploadID),
+	})
+	if err != nil && !strings.Contains(err.Error(), "NoSuchUpload") {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) Delete(desc blob.Descriptor) error {
 	key, err := s.objectKey(desc.Key())
 	if err != nil {
@@ -406,4 +660,5 @@ func contentDisposition(filename string) string {
 }
 
 var _ blob.Store = (*Store)(nil)
+var _ blob.Composer = (*Store)(nil)
 var _ blob.Workspace = (*Workspace)(nil)

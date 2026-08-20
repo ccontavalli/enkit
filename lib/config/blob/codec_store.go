@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 
@@ -126,8 +127,57 @@ func (s *CodecStore) Delete(desc Descriptor) error {
 	return s.store.Delete(Key(key))
 }
 
+func (s *CodecStore) BeginCompose(ctx context.Context, target Descriptor, opts ...TransferOption) (ComposeSession, error) {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return ComposeSession{}, fmt.Errorf("wrapped blob store does not support composition")
+	}
+	key, err := s.codec.Encode(target.Key())
+	if err != nil {
+		return ComposeSession{}, err
+	}
+	return composer.BeginCompose(ctx, Key(key), opts...)
+}
+
+func (s *CodecStore) ComposePart(ctx context.Context, session ComposeSession, partNumber int, sources []ComposeSource) (int64, error) {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return 0, fmt.Errorf("wrapped blob store does not support composition")
+	}
+	encoded := make([]ComposeSource, len(sources))
+	for index, source := range sources {
+		if source.Descriptor == nil {
+			return 0, fmt.Errorf("composition source %d requires a key", index)
+		}
+		key, err := s.codec.Encode(source.Descriptor.Key())
+		if err != nil {
+			return 0, err
+		}
+		encoded[index] = source
+		encoded[index].Descriptor = Key(key)
+	}
+	return composer.ComposePart(ctx, session, partNumber, encoded)
+}
+
+func (s *CodecStore) CompleteCompose(ctx context.Context, session ComposeSession, partCount int) (Stat, error) {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return Stat{}, fmt.Errorf("wrapped blob store does not support composition")
+	}
+	return composer.CompleteCompose(ctx, session, partCount)
+}
+
+func (s *CodecStore) AbortCompose(ctx context.Context, session ComposeSession, partCount int) error {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return fmt.Errorf("wrapped blob store does not support composition")
+	}
+	return composer.AbortCompose(ctx, session, partCount)
+}
+
 func (s *CodecStore) Close() error {
 	return s.store.Close()
 }
 
 var _ Store = (*CodecStore)(nil)
+var _ Composer = (*CodecStore)(nil)

@@ -1,6 +1,7 @@
 package blob
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -139,7 +140,49 @@ func (s *prefixedStore) Delete(desc Descriptor) error {
 	return s.store.Delete(Key(s.prefix + desc.Key()))
 }
 
+func (s *prefixedStore) BeginCompose(ctx context.Context, target Descriptor, opts ...TransferOption) (ComposeSession, error) {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return ComposeSession{}, fmt.Errorf("wrapped blob store does not support composition")
+	}
+	return composer.BeginCompose(ctx, Key(s.prefix+target.Key()), opts...)
+}
+
+func (s *prefixedStore) ComposePart(ctx context.Context, session ComposeSession, partNumber int, sources []ComposeSource) (int64, error) {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return 0, fmt.Errorf("wrapped blob store does not support composition")
+	}
+	prefixed := make([]ComposeSource, len(sources))
+	for index, source := range sources {
+		if source.Descriptor == nil {
+			return 0, fmt.Errorf("composition source %d requires a key", index)
+		}
+		prefixed[index] = source
+		prefixed[index].Descriptor = Key(s.prefix + source.Descriptor.Key())
+	}
+	return composer.ComposePart(ctx, session, partNumber, prefixed)
+}
+
+func (s *prefixedStore) CompleteCompose(ctx context.Context, session ComposeSession, partCount int) (Stat, error) {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return Stat{}, fmt.Errorf("wrapped blob store does not support composition")
+	}
+	return composer.CompleteCompose(ctx, session, partCount)
+}
+
+func (s *prefixedStore) AbortCompose(ctx context.Context, session ComposeSession, partCount int) error {
+	composer, ok := s.store.(Composer)
+	if !ok {
+		return fmt.Errorf("wrapped blob store does not support composition")
+	}
+	return composer.AbortCompose(ctx, session, partCount)
+}
+
 func (s *prefixedStore) Close() error { return nil }
+
+var _ Composer = (*prefixedStore)(nil)
 
 type prefixedStreamLoader struct {
 	loader StreamLoader

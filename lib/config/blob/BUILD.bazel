@@ -4,6 +4,7 @@ go_library(
     name = "blob",
     srcs = [
         "blob.go",
+		"compose.go",
         "codec_store.go",
         "layout.go",
         "layout_serve.go",

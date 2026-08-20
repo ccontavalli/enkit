@@ -1,10 +1,16 @@
 package s3
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -174,4 +180,132 @@ func TestStatFromHeadRejectsClientProvidedChecksumKinds(t *testing.T) {
 	checksum := "sha256value"
 	_, err := statFromHead(&awss3.HeadObjectOutput{ChecksumSHA256: &checksum})
 	assert.EqualError(t, err, "object has no backend checksum metadata")
+}
+
+func TestMultipartCompositionSurvivesCompletionReplay(t *testing.T) {
+	var mu sync.Mutex
+	sources := map[string][]byte{
+		"base/one": []byte("012345"),
+		"base/two": []byte("abcdef"),
+	}
+	parts := map[int][]byte{}
+	composeToken := ""
+	completed := []byte(nil)
+	uploadComplete := false
+
+	store := newListTestStore(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/bucket/")
+		query := r.URL.Query()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/bucket" && query.Has("uploads"):
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>bucket</Bucket><MaxUploads>1000</MaxUploads><IsTruncated>false</IsTruncated></ListMultipartUploadsResult>`)
+		case r.Method == http.MethodPost && query.Has("uploads"):
+			mu.Lock()
+			composeToken = r.Header.Get("X-Amz-Meta-Enkit-Compose-Id")
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>bucket</Bucket><Key>base/target</Key><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodGet && query.Get("uploadId") == "upload-1":
+			mu.Lock()
+			done := uploadComplete
+			partNumbers := make([]int, 0, len(parts))
+			for number := range parts {
+				partNumbers = append(partNumbers, number)
+			}
+			sort.Ints(partNumbers)
+			var body strings.Builder
+			for _, number := range partNumbers {
+				fmt.Fprintf(&body, "<Part><PartNumber>%d</PartNumber><LastModified>2026-08-20T00:00:00Z</LastModified><ETag>&quot;etag-%d&quot;</ETag><Size>%d</Size></Part>", number, number, len(parts[number]))
+			}
+			mu.Unlock()
+			if done {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `<Error><Code>NoSuchUpload</Code><Message>missing</Message></Error>`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><ListPartsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>bucket</Bucket><Key>base/target</Key><UploadId>upload-1</UploadId><PartNumberMarker>0</PartNumberMarker><NextPartNumberMarker>0</NextPartNumberMarker><MaxParts>1000</MaxParts><IsTruncated>false</IsTruncated>%s</ListPartsResult>`, body.String())
+		case r.Method == http.MethodPut && query.Get("uploadId") == "upload-1":
+			number, _ := strconv.Atoi(query.Get("partNumber"))
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			parts[number] = body
+			mu.Unlock()
+			w.Header().Set("ETag", fmt.Sprintf("\"etag-%d\"", number))
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && query.Get("uploadId") == "upload-1":
+			mu.Lock()
+			partNumbers := make([]int, 0, len(parts))
+			for number := range parts {
+				partNumbers = append(partNumbers, number)
+			}
+			sort.Ints(partNumbers)
+			completed = completed[:0]
+			for _, number := range partNumbers {
+				completed = append(completed, parts[number]...)
+			}
+			uploadComplete = true
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Location>http://example.test/target</Location><Bucket>bucket</Bucket><Key>base/target</Key><ETag>&quot;complete&quot;</ETag></CompleteMultipartUploadResult>`)
+		case r.Method == http.MethodHead && key == "base/target":
+			mu.Lock()
+			body := append([]byte(nil), completed...)
+			token := composeToken
+			mu.Unlock()
+			if body == nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			w.Header().Set("X-Amz-Meta-Enkit-Compose-Id", token)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && query.Get("uploadId") == "upload-1":
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `<Error><Code>NoSuchUpload</Code><Message>missing</Message></Error>`)
+		case r.Method == http.MethodGet:
+			mu.Lock()
+			body, ok := sources[key]
+			mu.Unlock()
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			var start, end int
+			if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil || start < 0 || end < start || end >= len(body) {
+				http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(end-start+1))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(body[start : end+1])
+		default:
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
+	}))
+
+	ctx := context.Background()
+	session, err := store.BeginCompose(ctx, blob.Key("target"), blob.WithContentType("application/zip"))
+	require.NoError(t, err)
+	size, err := store.ComposePart(ctx, session, 1, []blob.ComposeSource{
+		{Descriptor: blob.Key("one"), Offset: 1, Size: 3},
+		{Descriptor: blob.Key("two"), Offset: 2, Size: 2},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), size)
+	stat, err := store.CompleteCompose(ctx, session, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), stat.Size)
+	stat, err = store.CompleteCompose(ctx, session, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), stat.Size)
+	require.NoError(t, store.AbortCompose(ctx, session, 1))
+
+	mu.Lock()
+	assert.Equal(t, []byte("123cd"), completed)
+	assert.NotEmpty(t, composeToken)
+	mu.Unlock()
 }
