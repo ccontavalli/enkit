@@ -8,10 +8,10 @@ import (
 
 // Waiter is similar to sync.CondWait as it can be used exactly
 // the same way, except:
-// - it only supports a single waiter.
-//   Having more than one waiter will lead to undefined behavior.
-// - it allows to configure wait timeouts.
-// - it allows to propagate error failures.
+//   - it only supports a single waiter.
+//     Having more than one waiter will lead to undefined behavior.
+//   - it allows to configure wait timeouts.
+//   - it allows to propagate error failures.
 type Waiter struct {
 	l sync.Locker
 	c chan bool
@@ -235,6 +235,20 @@ func (b *BlockingSendWindow) WaitToEmpty(d time.Duration) error {
 		}
 	}
 	return nil
+}
+
+// WaitForEvent waits for data, an explicit wake-up, failure, or timeout. It is
+// used by protocol writers that must react to ACK changes independently of
+// payload availability.
+func (b *BlockingSendWindow) WaitForEvent(d time.Duration) error {
+	b.l.Lock()
+	defer b.l.Unlock()
+	return b.ce.WaitFor(d)
+}
+
+// Wake wakes the protocol writer without adding payload data.
+func (b *BlockingSendWindow) Wake() {
+	b.ce.Signal()
 }
 
 func (b *BlockingSendWindow) ToEmpty() []byte {

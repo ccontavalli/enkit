@@ -434,6 +434,7 @@ func NewTunnel(pool *nasshp.BufferPool, mods ...Modifier) (*Tunnel, error) {
 // It is role-neutral and is also used by tests to exercise relay-side framing.
 func (t *Tunnel) Attach(conn *websocket.Conn, writtenUntil, readUntil uint32) <-chan error {
 	waiter := t.browser.Set(conn, readUntil, writtenUntil)
+	t.SendWin.Wake()
 	return waiter.Channel()
 }
 
@@ -505,7 +506,7 @@ func (t *Tunnel) BrowserSend() error {
 
 outer:
 	for {
-		if err := t.SendWin.WaitToEmpty(t.timeouts.BrowserAckInterval); err != nil && err != nasshp.ErrorExpired {
+		if err := t.SendWin.WaitForEvent(t.timeouts.BrowserAckInterval); err != nil && err != nasshp.ErrorExpired {
 			t.browser.Close(fmt.Errorf("stopping browser write - reader returned %s", err))
 			return err
 		}
@@ -544,7 +545,6 @@ outer:
 		if len(buffer) == 0 && ru == oldru {
 			continue
 		}
-		oldru = ru
 
 		writer, err := conn.NextWriter(websocket.BinaryMessage)
 		if err != nil {
@@ -588,6 +588,10 @@ outer:
 			t.browser.Error(conn, fmt.Errorf("browser data flush resulted in error %w", err))
 			continue
 		}
+		oldru = ru
+		if len(t.SendWin.ToEmpty()) != 0 {
+			t.SendWin.Wake()
+		}
 	}
 }
 
@@ -597,11 +601,6 @@ func (t *Tunnel) BrowserReceive() error {
 
 retry:
 	for {
-		if err := t.ReceiveWin.WaitToFill(); err != nil {
-			t.browser.Close(fmt.Errorf("stopping browser read - writer returned: %w", err))
-			return err
-		}
-
 		nconn, ru, generation, err := t.browser.GetForReceive()
 		if err != nil {
 			t.browser.Close(fmt.Errorf("stopping browser read: %w", err))
@@ -656,6 +655,10 @@ retry:
 		}
 
 		for {
+			if err := t.ReceiveWin.WaitToFill(); err != nil {
+				t.browser.Close(fmt.Errorf("stopping browser read - writer returned: %w", err))
+				return err
+			}
 			buffer := t.ReceiveWin.ToFill()
 			if len(buffer) == 0 {
 				break

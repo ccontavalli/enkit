@@ -21,6 +21,7 @@ go_library(
 go_test(
     name = "ptunnel_test",
     srcs = [
+        "ack_hardening_test.go",
         "hardening_test.go",
         "resume_hardening_test.go",
         "tunnel_test.go",
