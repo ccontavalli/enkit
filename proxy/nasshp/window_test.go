@@ -336,6 +336,23 @@ func TestReceiveWindowReset(t *testing.T) {
 	w.Empty(len(data))
 }
 
+func TestReceiveWindowResetToZeroDiscardsReplay(t *testing.T) {
+	p := NewBufferPool(8192)
+	w := NewReceiveWindow(p, noWindowLimit)
+
+	data := w.ToFill()
+	w.Fill(copy(data, quote))
+	w.Empty(len(quote))
+
+	assert.NoError(t, w.Reset(0))
+	data = w.ToFill()
+	w.Fill(copy(data, quote))
+
+	assert.Empty(t, w.ToEmpty())
+	assert.Equal(t, uint64(len(quote)), w.Filled)
+	assert.Equal(t, uint64(len(quote)), w.Emptied)
+}
+
 func TestReceiveWindowResetComplex(t *testing.T) {
 	wrong := "Wrong is wrong, no matter who does it or says it."
 
@@ -364,7 +381,6 @@ func TestReceiveWindowResetComplex(t *testing.T) {
 	assert.Equal(t, len(qb)/bsize+1, loops)
 	assert.Equal(t, w.Filled, uint64(len(qb)))
 	assert.Equal(t, w.Emptied, uint64(0))
-	assert.Equal(t, w.reset, uint64(0))
 
 	// Empty a part of the buffer.
 	loops = 0
@@ -379,7 +395,6 @@ func TestReceiveWindowResetComplex(t *testing.T) {
 
 	assert.Equal(t, w.Filled, uint64(len(qb)))
 	assert.Equal(t, w.Emptied, uint64(emptied))
-	assert.Equal(t, w.reset, uint64(0))
 
 	const resetValue = 53
 	err := w.Reset(resetValue)
@@ -405,7 +420,6 @@ func TestReceiveWindowResetComplex(t *testing.T) {
 
 	assert.Equal(t, w.Filled, uint64(loops*bsize)+resetValue, "extra %x %x", resetValue+loops*bsize, resetValue+copied-len(qb))
 	assert.Equal(t, w.Emptied, uint64(emptied))
-	assert.Equal(t, w.reset, uint64(0))
 
 	// We emptied half the buffer earlier, but not the rest. We reset the cursor to 53.
 	// Now the data that was already filled should still be unchanged, but past that, we

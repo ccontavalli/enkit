@@ -389,13 +389,18 @@ func ToAbsoluteWithin(minimum, maximum uint64, trunc uint32) (uint64, error) {
 
 type ReceiveWindow struct {
 	Filled  uint64 // Absolute counter of bytes Filled.
-	reset   uint64 // Reset position
+	reset   uint64 // Reset position, or receiveWindowResetUnset.
 	Emptied uint64 // Absolute counter of bytes Emptied.
 	max     uint64 // Maximum number of bytes waiting to be emptied.
 
 	pool   *BufferPool
 	buffer blist
 }
+
+// Zero is a valid absolute resume position, so the reset marker needs an
+// out-of-band value. Absolute progress cannot reach this value without first
+// overflowing every counter used by the process.
+const receiveWindowResetUnset = ^uint64(0)
 
 func (sw *ReceiveWindow) Drop() {
 	sw.buffer.Iterate(func(buffer *buffer) {
@@ -405,8 +410,9 @@ func (sw *ReceiveWindow) Drop() {
 
 func NewReceiveWindow(pool *BufferPool, max uint64) *ReceiveWindow {
 	rw := &ReceiveWindow{
-		pool: pool,
-		max:  max,
+		pool:  pool,
+		max:   max,
+		reset: receiveWindowResetUnset,
 	}
 	rw.buffer.Init()
 	return rw
@@ -464,14 +470,14 @@ func (w *ReceiveWindow) Fill(size int) uint64 {
 	last := w.buffer.Last()
 
 	// If we already emptied this data, we need to discard it.
-	if w.reset != 0 && w.reset < w.Filled {
+	if w.reset != receiveWindowResetUnset && w.reset < w.Filled {
 		sentalready := w.Filled - w.reset
 		if sentalready > uint64(size) {
 			w.reset += uint64(size)
 			return w.reset
 		}
 		last.offset = int(sentalready) // Skip the first sentalready bytes of the buffer when ToEmpty is called.
-		w.reset = 0
+		w.reset = receiveWindowResetUnset
 
 		w.Filled += uint64(size) - sentalready
 	} else {
@@ -484,7 +490,7 @@ func (w *ReceiveWindow) Fill(size int) uint64 {
 
 func (w *ReceiveWindow) ToEmpty() []byte {
 	first := w.buffer.First()
-	if w.reset != 0 && first.next == w.buffer.End() {
+	if w.reset != receiveWindowResetUnset && first.next == w.buffer.End() {
 		return nil
 	}
 

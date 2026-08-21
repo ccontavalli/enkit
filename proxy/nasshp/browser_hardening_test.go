@@ -3,6 +3,7 @@ package nasshp
 import (
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gorilla/websocket"
@@ -55,7 +56,9 @@ func TestResumePreservesExplicitWrappedZero(t *testing.T) {
 
 func TestAttachRoutesAndPreservesBothResumeCounters(t *testing.T) {
 	rw := &readWriter{browser: NewReplaceableBrowser(nil, nil)}
+	atomic.StoreUint32(&rw.browserReadAck, 99)
 	rw.Attach(&websocket.Conn{}, 11, 22)
+	assert.Equal(t, uint32(22), atomic.LoadUint32(&rw.browserReadAck))
 
 	_, rack, _, err := rw.browser.GetRack()
 	require.NoError(t, err)

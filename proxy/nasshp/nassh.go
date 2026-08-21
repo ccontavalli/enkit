@@ -846,7 +846,16 @@ retry:
 				break
 			}
 			np.BrowserBytesRead.Add(uint64(read))
-			wrecv.Fill(read)
+			filled := wrecv.Fill(read)
+			// Reset may cause replayed bytes to be discarded before they reach
+			// the backend. They were committed before the disconnect, so ACK
+			// their replay progress immediately. Without this, a replay gap as
+			// large as the client's send window deadlocks: the client cannot
+			// send enough replay to catch up, and the server never advances the
+			// ACK that would release window capacity.
+			if filled <= wrecv.Emptied {
+				atomic.StoreUint32(&np.browserReadAck, uint32(filled)&WireCounterMask)
+			}
 			buffer = buffer[:read]
 
 			for {
@@ -879,6 +888,12 @@ func (np *readWriter) Connect(ssh net.Conn, wc *websocket.Conn) waiter {
 func (np *readWriter) Attach(wc *websocket.Conn, rack, wack uint32) waiter {
 	// The browser's read ACK resets the server send window (WACK), while its
 	// write position resets the server receive window (RACK).
+	//
+	// Publish the receive ACK before publishing the WebSocket. The browser
+	// writer may send more than one frame before the reader observes the new
+	// connection; every one of those frames must carry the resumed ACK rather
+	// than the stale value from the connection being replaced.
+	atomic.StoreUint32(&np.browserReadAck, wack&WireCounterMask)
 	return np.browser.Set(wc, wack, rack)
 }
 
