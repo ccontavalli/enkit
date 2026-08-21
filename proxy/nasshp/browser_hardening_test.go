@@ -123,3 +123,68 @@ func TestProgressGenerationConcurrentInvalidation(t *testing.T) {
 	assert.True(t, browser.PushReadUntil(newGeneration, 2))
 	assert.True(t, browser.PushWrittenUntil(newGeneration, 2))
 }
+
+func TestGetForSendReturnsCountersForItsConnection(t *testing.T) {
+	browser := NewReplaceableBrowser(nil, nil)
+	first := &websocket.Conn{}
+	second := &websocket.Conn{}
+
+	browser.lock.Lock()
+	browser.wc = first
+	browser.writtenUntil.SetCounter(1)
+	browser.readUntil.SetCounter(1)
+	browser.lock.Unlock()
+
+	done := make(chan struct{})
+	mismatch := make(chan struct{}, 1)
+	var readers sync.WaitGroup
+	for reader := 0; reader < 8; reader++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+
+				conn, written, read, err := browser.GetForSend()
+				if err != nil {
+					return
+				}
+				expected := uint32(1)
+				if conn == second {
+					expected = 2
+				}
+				if written != expected || read != expected {
+					select {
+					case mismatch <- struct{}{}:
+					default:
+					}
+					return
+				}
+			}
+		}()
+	}
+
+	for iteration := 0; iteration < 100000; iteration++ {
+		conn, counter := first, uint32(1)
+		if iteration&1 != 0 {
+			conn, counter = second, 2
+		}
+		browser.lock.Lock()
+		browser.wc = conn
+		browser.writtenUntil.SetCounter(counter)
+		browser.readUntil.SetCounter(counter)
+		browser.lock.Unlock()
+	}
+	close(done)
+	readers.Wait()
+
+	select {
+	case <-mismatch:
+		t.Fatal("GetForSend returned counters from a different connection generation")
+	default:
+	}
+}

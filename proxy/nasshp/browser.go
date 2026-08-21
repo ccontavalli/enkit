@@ -246,12 +246,11 @@ func (gb *ReplaceableBrowser) GetForReceive() (*websocket.Conn, uint32, uint64, 
 
 func (gb *ReplaceableBrowser) GetForSend() (*websocket.Conn, uint32, uint32, error) {
 	gb.cond.L.Lock() // This is a read only lock, see how cond is created.
+	defer gb.cond.L.Unlock()
 	for gb.wc == nil && gb.err == nil {
 		gb.cond.Wait()
 	}
-	wc, err := gb.wc, gb.err
-	gb.cond.L.Unlock()
-	return wc, gb.writtenUntil.Counter(), gb.readUntil.Counter(), err
+	return gb.wc, gb.writtenUntil.Counter(), gb.readUntil.Counter(), gb.err
 }
 
 // PushReadUntil commits a counter only if generation is still active.
