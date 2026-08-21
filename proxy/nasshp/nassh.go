@@ -1025,13 +1025,22 @@ func (np *readWriter) proxyToBrowser(ssh net.Conn) (err error) {
 			}
 
 			written, err = writer.Write(toWrite)
+			if written != 0 {
+				// io.Writer may return data and an error together. Those bytes can
+				// already be visible to (and ACKed by) the peer, so commit them
+				// before replacing the connection.
+				wsend.Empty(written)
+			}
 			if err != nil {
 				np.browser.Error(wc, err)
 				continue
 			}
+			if written != len(toWrite) {
+				np.browser.Error(wc, io.ErrShortWrite)
+				continue
+			}
 
 			np.BrowserBytesWrite.Add(uint64(written))
-			wsend.Empty(written)
 
 			if err := writer.Close(); err != nil {
 				np.browser.Error(wc, err)

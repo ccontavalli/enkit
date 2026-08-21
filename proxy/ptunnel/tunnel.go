@@ -574,11 +574,20 @@ outer:
 				buffer = buffer[:remaining]
 			}
 			written, err = writer.Write(buffer)
+			if written != 0 {
+				// io.Writer may return data and an error together. Those bytes can
+				// already be visible to (and ACKed by) the peer, so commit them
+				// before replacing the connection.
+				t.SendWin.Empty(written)
+			}
 			if err != nil {
 				t.browser.Error(conn, fmt.Errorf("browser data write resulted in error %w", err))
 				continue outer
 			}
-			t.SendWin.Empty(written)
+			if written != len(buffer) {
+				t.browser.Error(conn, io.ErrShortWrite)
+				continue outer
+			}
 			remaining -= written
 
 			buffer = t.SendWin.ToEmpty()
