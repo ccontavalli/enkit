@@ -88,7 +88,7 @@ func NewLogin(base *client.BaseFlags, rng srand.Rand, populator kflags.Populator
 	login.Flags().BoolVarP(&login.Debug, "debug", "d", false, "Print extra debugging information. Mostly useful for development")
 	login.Flags().BoolVarP(&login.NoDefault, "no-default", "n", false, "Do not mark this identity as the default identity to use")
 
-	klflags := &kcobra.FlagSet{login.Flags()}
+	klflags := &kcobra.FlagSet{FlagSet: login.Flags()}
 	login.agent.Register(klflags, "")
 	login.retry.Register(klflags, "login-")
 

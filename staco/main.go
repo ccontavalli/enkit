@@ -88,13 +88,13 @@ an empty/skeleton --json, and always update the content via
 	}
 
 	gh := github.DefaultRepoClientFlags()
-	gh.Register(&kcobra.FlagSet{cmd.Flags()}, "")
+	gh.Register(&kcobra.FlagSet{FlagSet: cmd.Flags()}, "")
 
 	tf := github.DefaultStableCommentTransformerFlags()
-	tf.Register(&kcobra.FlagSet{cmd.Flags()}, "")
+	tf.Register(&kcobra.FlagSet{FlagSet: cmd.Flags()}, "")
 
 	scf := github.DefaultStableCommentFlags()
-	scf.Register(&kcobra.FlagSet{cmd.Flags()}, "")
+	scf.Register(&kcobra.FlagSet{FlagSet: cmd.Flags()}, "")
 
 	var pr int
 	cmd.Flags().IntVar(&pr, "pr", 0, "PR Number to update")
@@ -258,7 +258,7 @@ pipe it back to the post command.`,
 	}
 
 	gh := github.DefaultRepoClientFlags()
-	gh.Register(&kcobra.FlagSet{cmd.Flags()}, "")
+	gh.Register(&kcobra.FlagSet{FlagSet: cmd.Flags()}, "")
 
 	var pr int
 	cmd.Flags().IntVar(&pr, "pr", 0, "PR Number to update")

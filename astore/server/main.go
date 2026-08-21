@@ -286,13 +286,13 @@ func main() {
 		Short: "astore-server is an artifact and authentication server, usable as the backend for the 'astore' CLI tool",
 	}
 
-	astoreFlags := astore.DefaultFlags().Register(&kcobra.FlagSet{command.Flags()}, "")
-	authFlags := auth.DefaultFlags().Register(&kcobra.FlagSet{command.Flags()}, "")
-	oauthFlags := providers.DefaultFlags().Register(&kcobra.FlagSet{command.Flags()}, "")
+	astoreFlags := astore.DefaultFlags().Register(&kcobra.FlagSet{FlagSet: command.Flags()}, "")
+	authFlags := auth.DefaultFlags().Register(&kcobra.FlagSet{FlagSet: command.Flags()}, "")
+	oauthFlags := providers.DefaultFlags().Register(&kcobra.FlagSet{FlagSet: command.Flags()}, "")
 
 	optAuthFlags := providers.DefaultFlags()
 	optAuthFlags.Provider = "github" // Secondary provider is github by default.
-	optAuthFlags.Register(&kcobra.FlagSet{command.Flags()}, "opt-")
+	optAuthFlags.Register(&kcobra.FlagSet{FlagSet: command.Flags()}, "opt-")
 
 	targetURL := ""
 	cookieDomain := ""

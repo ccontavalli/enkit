@@ -23,7 +23,7 @@ func Verify(rng srand.Rand) *cobra.Command {
 		*oauth.ExtractorFlags
 	}{}
 
-	options.ExtractorFlags = oauth.DefaultExtractorFlags().Register(&kcobra.FlagSet{cmd.Flags()}, "")
+	options.ExtractorFlags = oauth.DefaultExtractorFlags().Register(&kcobra.FlagSet{FlagSet: cmd.Flags()}, "")
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(options.TokenVerifyingKey) <= 0 {
@@ -74,7 +74,7 @@ func Generate(rng srand.Rand) *cobra.Command {
 		Organization string
 	}{}
 
-	options.SigningExtractorFlags = oauth.DefaultSigningExtractorFlags().Register(&kcobra.FlagSet{cmd.Flags()}, "")
+	options.SigningExtractorFlags = oauth.DefaultSigningExtractorFlags().Register(&kcobra.FlagSet{FlagSet: cmd.Flags()}, "")
 	cmd.Flags().StringVar(&options.Id, "id", "", "Unique ID of the user to hard code in the token")
 	cmd.Flags().StringVar(&options.Username, "username", "", "Username to hard code in the token")
 	cmd.Flags().StringVar(&options.Organization, "organization", "", "Organization to hard code in the token")
