@@ -131,6 +131,14 @@ func (gb *ReplaceableBrowser) SetNew(wc *websocket.Conn) waiter {
 func (gb *ReplaceableBrowser) Set(wc *websocket.Conn, rack, wack uint32) waiter {
 	gb.lock.Lock() // This is an exclusive write lock.
 	defer gb.lock.Unlock()
+	if gb.err != nil {
+		if wc != nil {
+			_ = wc.Close()
+		}
+		notifier := make(waiter, 1)
+		notifier <- &TerminatingError{error: gb.err}
+		return notifier
+	}
 	if gb.wc == wc {
 		return gb.notifier
 	}

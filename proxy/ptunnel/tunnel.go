@@ -490,10 +490,15 @@ func (t *Tunnel) KeepConnected(proxy *url.URL, host string, port uint16, mods ..
 		})
 
 		waiter := t.Attach(conn, pos, ack)
-		if err := <-waiter; !errors.Is(err, CloseRequested) {
-			return err
+		err = <-waiter
+		if errors.Is(err, CloseRequested) {
+			return nil
 		}
-		return nil
+		var terminating *nasshp.TerminatingError
+		if errors.As(err, &terminating) {
+			return retry.Fatal(err)
+		}
+		return err
 	})
 }
 

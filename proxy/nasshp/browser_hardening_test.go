@@ -1,6 +1,7 @@
 package nasshp
 
 import (
+	"errors"
 	"net/url"
 	"sync"
 	"sync/atomic"
@@ -187,4 +188,16 @@ func TestGetForSendReturnsCountersForItsConnection(t *testing.T) {
 		t.Fatal("GetForSend returned counters from a different connection generation")
 	default:
 	}
+}
+
+func TestTerminalBrowserRejectsAnotherAttachment(t *testing.T) {
+	browser := NewReplaceableBrowser(nil, nil)
+	terminal := errors.New("terminal")
+	browser.Close(terminal)
+
+	err := (<-browser.Set(nil, 0, 0))
+	assert.ErrorIs(t, err, terminal)
+	var terminating *TerminatingError
+	assert.ErrorAs(t, err, &terminating)
+	assert.Nil(t, browser.wc)
 }
