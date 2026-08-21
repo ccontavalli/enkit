@@ -1,0 +1,17 @@
+load("@rules_go//go:def.bzl", "go_test")
+
+go_test(
+    name = "relay_e2e_test",
+    srcs = ["relay_e2e_test.go"],
+    data = [
+        "//enkit:enkit",
+        "//proxy:enproxy",
+    ],
+    size = "large",
+    tags = [
+        # The test starts several TCP listeners on localhost.
+        "no-remote-exec",
+    ],
+    timeout = "long",
+    deps = ["@rules_go//go/runfiles"],
+)
