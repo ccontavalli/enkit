@@ -152,11 +152,7 @@ func (c *TokenParamsOnlyCodec) Encode(key string, params url.Values) (string, ur
 }
 
 func (c *TokenParamsOnlyCodec) Decode(key string, encodedParams url.Values) (string, url.Values, error) {
-	values := url.Values{}
-	for k, v := range encodedParams {
-		values[k] = append([]string(nil), v...)
-	}
-	tokenValue := values.Get(c.paramName)
+	tokenValue := encodedParams.Get(c.paramName)
 	if tokenValue == "" {
 		return "", nil, fmt.Errorf("missing signed params token %q", c.paramName)
 	}
@@ -203,11 +199,7 @@ func (c *TokenParamsCodec) Encode(key string, params url.Values) (string, url.Va
 }
 
 func (c *TokenParamsCodec) Decode(key string, encodedParams url.Values) (string, url.Values, error) {
-	values := url.Values{}
-	for k, v := range encodedParams {
-		values[k] = append([]string(nil), v...)
-	}
-	tokenValue := values.Get(c.paramName)
+	tokenValue := encodedParams.Get(c.paramName)
 	if tokenValue == "" {
 		return "", nil, fmt.Errorf("missing signed params token %q", c.paramName)
 	}
@@ -311,7 +303,7 @@ func (c TokenPathCodec) Decode(encodedKey string, encodedParams url.Values) (str
 		if _, signed := params[k]; signed {
 			continue
 		}
-		params[k] = append([]string(nil), v...)
+		params[k] = v
 	}
 	return payload.Key, params, nil
 }
@@ -586,7 +578,7 @@ func BuildTokenEncoder(rng srand.Rand, mods ...TokenEncoderOption) (token.Binary
 func encodeTransferHeaders(headers http.Header) url.Values {
 	values := url.Values{}
 	for name, headerValues := range headers {
-		values[queryHeaderPrefix+name] = append([]string(nil), headerValues...)
+		values[queryHeaderPrefix+name] = headerValues
 	}
 	return values
 }
@@ -599,7 +591,13 @@ func decodeTransferHeaders(values url.Values) http.Header {
 			continue
 		}
 		canonical := http.CanonicalHeaderKey(name)
-		headers[canonical] = append(headers[canonical], headerValues...)
+		if existing, ok := headers[canonical]; ok {
+			combined := make([]string, 0, len(existing)+len(headerValues))
+			combined = append(combined, existing...)
+			headers[canonical] = append(combined, headerValues...)
+		} else {
+			headers[canonical] = headerValues
+		}
 	}
 	return headers
 }
@@ -615,8 +613,7 @@ func encodeTokenParams(values url.Values) []tokenParamEntry {
 	sort.Strings(keys)
 	entries := make([]tokenParamEntry, 0, len(keys))
 	for _, key := range keys {
-		vals := append([]string(nil), values[key]...)
-		entries = append(entries, tokenParamEntry{Key: key, Values: vals})
+		entries = append(entries, tokenParamEntry{Key: key, Values: values[key]})
 	}
 	return entries
 }

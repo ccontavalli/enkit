@@ -281,7 +281,7 @@ func (s *ServeStore) UploadURL(desc Descriptor, mods ...UploadModifier) (*url.UR
 	if err != nil {
 		return nil, nil, err
 	}
-	return u, opts.Headers.Clone(), nil
+	return u, opts.Headers, nil
 }
 
 func (s *ServeStore) Delete(desc Descriptor) error {
@@ -340,7 +340,7 @@ func (s *ServeStore) handleDownloadFromKey(key string, overrides http.Header, w 
 	}
 	data := reader.Payload()
 
-	headers := state.Metadata.Headers.Clone()
+	headers := state.Metadata.Headers
 	if headers == nil {
 		headers = http.Header{}
 	}
@@ -349,10 +349,10 @@ func (s *ServeStore) handleDownloadFromKey(key string, overrides http.Header, w 
 		return
 	}
 	for name, values := range overrides {
-		headers[name] = append([]string(nil), values...)
+		headers[name] = values
 	}
 	for name, values := range headers {
-		w.Header()[name] = append([]string(nil), values...)
+		w.Header()[name] = values
 	}
 	if rs, ok := data.(io.ReadSeeker); ok {
 		http.ServeContent(w, r, "", time.Time{}, rs)
@@ -491,7 +491,7 @@ func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 func uploadMetadata(expected http.Header, r *http.Request) Metadata {
-	headers := expected.Clone()
+	headers := expected
 	if headers == nil {
 		headers = http.Header{}
 	}

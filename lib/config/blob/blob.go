@@ -432,7 +432,7 @@ func (mods DownloadModifiers) Apply(opts *DownloadOptions) error {
 // validation are backend-specific and may be deferred to the object service.
 func WithUploadHeader(name string, values ...string) UploadModifier {
 	return func(opts *UploadOptions) error {
-		opts.Headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		opts.Headers[http.CanonicalHeaderKey(name)] = values
 		return nil
 	}
 }
@@ -442,7 +442,7 @@ func WithUploadHeader(name string, values ...string) UploadModifier {
 // object service.
 func WithDownloadHeader(name string, values ...string) DownloadModifier {
 	return func(opts *DownloadOptions) error {
-		opts.Headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+		opts.Headers[http.CanonicalHeaderKey(name)] = values
 		return nil
 	}
 }

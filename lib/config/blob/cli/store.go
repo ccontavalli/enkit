@@ -227,7 +227,7 @@ func selfServeMetadata(metadata blob.Metadata) blob.Metadata {
 	for name, values := range metadata.Headers {
 		canonical := http.CanonicalHeaderKey(name)
 		if selfServeMetadataHeaders[canonical] {
-			filtered.Headers[canonical] = append([]string(nil), values...)
+			filtered.Headers[canonical] = values
 		}
 	}
 	return filtered
@@ -317,12 +317,12 @@ func (s *remoteObjectStore) OpenReader(ctx context.Context, desc blob.Descriptor
 		"Expires",
 	} {
 		if values := resp.Header.Values(name); len(values) > 0 {
-			state.Metadata.Headers[name] = append([]string(nil), values...)
+			state.Metadata.Headers[name] = values
 		}
 	}
 	for name, values := range resp.Header {
 		if strings.HasPrefix(strings.ToLower(name), "x-amz-meta-") {
-			state.Metadata.Headers[http.CanonicalHeaderKey(name)] = append([]string(nil), values...)
+			state.Metadata.Headers[http.CanonicalHeaderKey(name)] = values
 		}
 	}
 	if modified, err := http.ParseTime(resp.Header.Get("Last-Modified")); err == nil {
