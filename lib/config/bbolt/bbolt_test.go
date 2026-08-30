@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
@@ -25,6 +26,19 @@ func TestBoltRequiresRNGOnlyWhenAtomic(t *testing.T) {
 	if assert.NoError(t, err) {
 		assert.NoError(t, db.Close())
 	}
+}
+
+func TestBoltOpenLockTimesOutByDefault(t *testing.T) {
+	path := t.TempDir() + "/config.bbolt"
+	first, err := New(WithPath(path), WithAtomic(false))
+	assert.NoError(t, err)
+	defer first.Close()
+
+	started := time.Now()
+	second, err := New(WithPath(path), WithAtomic(false))
+	assert.Nil(t, second)
+	assert.Error(t, err)
+	assert.Less(t, time.Since(started), 5*time.Second)
 }
 
 func TestBoltStoreRoundTrip(t *testing.T) {

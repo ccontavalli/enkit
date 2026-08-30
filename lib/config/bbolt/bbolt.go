@@ -38,6 +38,9 @@ type options struct {
 	rng     srand.Rand
 }
 
+// DefaultTimeout bounds how long opening an exclusively locked database waits.
+const DefaultTimeout = time.Second
+
 type Modifier func(*options) error
 type Modifiers []Modifier
 
@@ -51,7 +54,7 @@ type Flags struct {
 
 // DefaultFlags returns a new Flags struct with default values.
 func DefaultFlags() *Flags {
-	return &Flags{}
+	return &Flags{Timeout: DefaultTimeout}
 }
 
 // Register registers the bbolt flags with the provided FlagSet.
@@ -121,7 +124,7 @@ func DefaultPath(app string, namespaces ...string) (string, error) {
 
 // New opens a bbolt database.
 func New(mods ...Modifier) (*Bolt, error) {
-	opts := options{atomic: true}
+	opts := options{atomic: true, timeout: DefaultTimeout}
 	if err := Modifiers(mods).Apply(&opts); err != nil {
 		return nil, err
 	}
