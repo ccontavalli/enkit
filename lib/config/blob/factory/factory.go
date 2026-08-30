@@ -50,14 +50,21 @@ type Flags struct {
 	Remote      *RemoteFlags
 }
 
+// ServedEndpointFlags configures the common URL representation of a served
+// blob endpoint.
+type ServedEndpointFlags struct {
+	BaseURL  string
+	Prefix   string
+	URLCodec string
+	URLToken *blob.TokenCodecFlags
+}
+
 // ServeClientFlags configures a client for a self-served blob endpoint.
 type ServeClientFlags struct {
-	BaseURL               string
+	ServedEndpointFlags
+
 	StatListDeleteBaseURL string
-	Prefix                string
 	StatListDeletePrefix  string
-	URLCodec              string
-	URLToken              *blob.TokenCodecFlags
 	Client                *kclient.Flags
 	Request               *krequest.Flags
 }
@@ -71,18 +78,16 @@ type RemoteFlags struct {
 // SelfServeFlags configures a blob workspace served through application HTTP
 // handlers.
 type SelfServeFlags struct {
+	ServedEndpointFlags
+
 	// StreamStore configures the payload stream backend.
 	StreamStore *configfactory.Flags
 	// MetadataStore configures the metadata store used by sidecar layout.
 	MetadataStore *configfactory.Flags
 
 	Layout               string
-	BaseURL              string
-	Prefix               string
 	StatListDelete       bool
 	StatListDeletePrefix string
-	URLCodec             string
-	URLToken             *blob.TokenCodecFlags
 
 	Encryption *EncryptionFlags
 }
@@ -218,11 +223,9 @@ func DefaultFlags() *Flags {
 // DefaultServeClientFlags returns the default served-endpoint client flags.
 func DefaultServeClientFlags() *ServeClientFlags {
 	return &ServeClientFlags{
-		Prefix:   blob.DefaultServePrefix,
-		URLCodec: URLCodecPlain,
-		URLToken: blob.DefaultTokenCodecFlags(),
-		Client:   kclient.DefaultFlags(),
-		Request:  krequest.DefaultFlags(),
+		ServedEndpointFlags: defaultServedEndpointFlags(),
+		Client:              kclient.DefaultFlags(),
+		Request:             krequest.DefaultFlags(),
 	}
 }
 
@@ -242,13 +245,19 @@ func DefaultSelfServeFlags() *SelfServeFlags {
 	metadata.StoreType = "directory:json"
 
 	return &SelfServeFlags{
-		StreamStore:   payload,
-		MetadataStore: metadata,
-		Layout:        LayoutHeader,
-		Prefix:        blob.DefaultServePrefix,
-		URLCodec:      URLCodecPlain,
-		URLToken:      blob.DefaultTokenCodecFlags(),
-		Encryption:    DefaultEncryptionFlags(),
+		ServedEndpointFlags: defaultServedEndpointFlags(),
+		StreamStore:         payload,
+		MetadataStore:       metadata,
+		Layout:              LayoutHeader,
+		Encryption:          DefaultEncryptionFlags(),
+	}
+}
+
+func defaultServedEndpointFlags() ServedEndpointFlags {
+	return ServedEndpointFlags{
+		Prefix:   blob.DefaultServePrefix,
+		URLCodec: URLCodecPlain,
+		URLToken: blob.DefaultTokenCodecFlags(),
 	}
 }
 
@@ -269,12 +278,9 @@ func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 
 // Register registers served-endpoint client flags.
 func (f *ServeClientFlags) Register(set kflags.FlagSet, prefix string) *ServeClientFlags {
-	set.StringVar(&f.BaseURL, prefix+"blob-serveclient-base-url", f.BaseURL, "Base URL of the served blob endpoint")
+	f.ServedEndpointFlags.Register(set, prefix+"blob-serveclient-")
 	set.StringVar(&f.StatListDeleteBaseURL, prefix+"blob-serveclient-stat-list-delete-base-url", f.StatListDeleteBaseURL, "Optional private base URL for List, Stat, and Delete; empty uses the upload/download base URL")
-	set.StringVar(&f.Prefix, prefix+"blob-serveclient-prefix", f.Prefix, "HTTP path prefix of the served blob endpoint")
 	set.StringVar(&f.StatListDeletePrefix, prefix+"blob-serveclient-stat-list-delete-prefix", f.StatListDeletePrefix, "Optional path prefix for List, Stat, and Delete; empty uses the upload/download prefix")
-	set.StringVar(&f.URLCodec, prefix+"blob-serveclient-url-codec", f.URLCodec, "Served blob URL protection: plain or token")
-	f.URLToken.Register(set, prefix+"blob-serveclient-url-")
 	if f.Client == nil {
 		f.Client = kclient.DefaultFlags()
 	}
@@ -286,6 +292,16 @@ func (f *ServeClientFlags) Register(set kflags.FlagSet, prefix string) *ServeCli
 	return f
 }
 
+// Register registers flags for a served blob endpoint. Prefix should identify
+// the owning self-server or client so their flag namespaces remain distinct.
+func (f *ServedEndpointFlags) Register(set kflags.FlagSet, prefix string) *ServedEndpointFlags {
+	set.StringVar(&f.BaseURL, prefix+"base-url", f.BaseURL, "Base URL of the served blob endpoint")
+	set.StringVar(&f.Prefix, prefix+"prefix", f.Prefix, "HTTP path prefix of the served blob endpoint")
+	set.StringVar(&f.URLCodec, prefix+"url-codec", f.URLCodec, "Served blob URL protection: plain or token")
+	f.URLToken.Register(set, prefix+"url-")
+	return f
+}
+
 // Register registers remote-provider blob flags.
 func (f *RemoteFlags) Register(set kflags.FlagSet, prefix string) *RemoteFlags {
 	f.S3.Register(set, prefix)
@@ -294,15 +310,12 @@ func (f *RemoteFlags) Register(set kflags.FlagSet, prefix string) *RemoteFlags {
 
 // Register registers self-served blob flags.
 func (f *SelfServeFlags) Register(set kflags.FlagSet, prefix string) *SelfServeFlags {
-	set.StringVar(&f.BaseURL, prefix+"blob-selfserve-base-url", f.BaseURL, "Public base URL used to build self-served blob upload and download URLs, for example https://example.com")
-	set.StringVar(&f.Prefix, prefix+"blob-selfserve-prefix", f.Prefix, "HTTP path prefix where self-served blob upload/download handlers are registered")
+	f.ServedEndpointFlags.Register(set, prefix+"blob-selfserve-")
 	set.BoolVar(&f.StatListDelete, prefix+"blob-selfserve-stat-list-delete", f.StatListDelete, "Expose self-served blob Stat, List, and Delete operations using the upload/download prefix")
 	set.StringVar(&f.StatListDeletePrefix, prefix+"blob-selfserve-stat-list-delete-prefix", f.StatListDeletePrefix, "Expose self-served blob Stat, List, and Delete operations at this path prefix; a non-empty value enables them")
 	set.StringVar(&f.Layout, prefix+"blob-selfserve-layout", f.Layout, "Self-served blob object layout. header stores metadata and payload in one seekable object with a clear fixed-size header; sidecar stores payload and metadata as separate records, useful for non-seekable or separately managed metadata backends; stream stores only payload bytes and does not support stored metadata/stat metadata")
-	set.StringVar(&f.URLCodec, prefix+"blob-selfserve-url-codec", f.URLCodec, "Self-served blob URL protection. plain keeps blob paths and transfer parameters readable and editable in URLs; token encrypts/signs blob paths and transfer parameters so generated URLs cannot be tampered with")
 	f.StreamStore.Register(set, prefix+"blob-selfserve-payload-")
 	f.MetadataStore.Register(set, prefix+"blob-selfserve-metadata-")
-	f.URLToken.Register(set, prefix+"blob-selfserve-url-")
 	f.Encryption.Register(set, prefix)
 	return f
 }
