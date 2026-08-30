@@ -1,13 +1,28 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "kclient",
-    srcs = ["client.go"],
+    srcs = [
+        "client.go",
+        "retry.go",
+    ],
     importpath = "github.com/ccontavalli/enkit/lib/khttp/kclient",
     visibility = ["//visibility:public"],
     deps = [
         "//lib/kflags",
         "//lib/khttp/ktls",
         "//lib/khttp/ktransport",
+        "//lib/retry",
+    ],
+)
+
+go_test(
+    name = "kclient_test",
+    srcs = ["client_test.go"],
+    embed = [":kclient"],
+    deps = [
+        "//lib/retry",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
     ],
 )

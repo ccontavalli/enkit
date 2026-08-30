@@ -116,9 +116,21 @@ func NewH2C(mods ...Modifier2) (*http2.Transport, error) {
 type Flags struct {
 	ExpectContinueTimeout time.Duration
 	TLSHandshakeTimeout   time.Duration
+	ResponseHeaderTimeout time.Duration
 	IdleConnTimeout       time.Duration
 	MaxIdleConns          int
+	MaxIdleConnsPerHost   int
+	MaxConnsPerHost       int
+	DialTimeout           time.Duration
+	DialKeepAlive         time.Duration
+	ForceAttemptHTTP2     bool
+	ProxyFromEnvironment  bool
 }
+
+const (
+	defaultDialTimeout   = 30 * time.Second
+	defaultDialKeepAlive = 30 * time.Second
+)
 
 func DefaultFlags() *Flags {
 	flags := &Flags{}
@@ -131,9 +143,16 @@ func DefaultFlags() *Flags {
 	if ok {
 		flags.ExpectContinueTimeout = transport.ExpectContinueTimeout
 		flags.TLSHandshakeTimeout = transport.TLSHandshakeTimeout
+		flags.ResponseHeaderTimeout = transport.ResponseHeaderTimeout
 		flags.IdleConnTimeout = transport.IdleConnTimeout
 		flags.MaxIdleConns = transport.MaxIdleConns
+		flags.MaxIdleConnsPerHost = transport.MaxIdleConnsPerHost
+		flags.MaxConnsPerHost = transport.MaxConnsPerHost
+		flags.ForceAttemptHTTP2 = transport.ForceAttemptHTTP2
 	}
+	flags.DialTimeout = defaultDialTimeout
+	flags.DialKeepAlive = defaultDialKeepAlive
+	flags.ProxyFromEnvironment = true
 
 	return flags
 }
@@ -142,11 +161,25 @@ func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.DurationVar(&fl.ExpectContinueTimeout, prefix+"http-expect-continue-timeout",
 		fl.ExpectContinueTimeout, "How long to wait for a continue in a persistent http connection")
 	set.DurationVar(&fl.TLSHandshakeTimeout, prefix+"http-tls-handshake-timeout",
-		fl.TLSHandshakeTimeout, "How long to wait for the TLS Handshke to complete")
+		fl.TLSHandshakeTimeout, "How long to wait for the TLS handshake to complete")
+	set.DurationVar(&fl.ResponseHeaderTimeout, prefix+"http-response-header-timeout",
+		fl.ResponseHeaderTimeout, "How long to wait for response headers after sending a request")
 	set.DurationVar(&fl.IdleConnTimeout, prefix+"http-idle-conn-timeout",
 		fl.IdleConnTimeout, "How long to keep a connection open before closing it")
 	set.IntVar(&fl.MaxIdleConns, prefix+"http-max-idle-conns",
 		fl.MaxIdleConns, "How many idle connections to keep at most")
+	set.IntVar(&fl.MaxIdleConnsPerHost, prefix+"http-max-idle-conns-per-host",
+		fl.MaxIdleConnsPerHost, "How many idle connections to keep per host")
+	set.IntVar(&fl.MaxConnsPerHost, prefix+"http-max-conns-per-host",
+		fl.MaxConnsPerHost, "How many total connections to allow per host; zero is unlimited")
+	set.DurationVar(&fl.DialTimeout, prefix+"http-dial-timeout",
+		fl.DialTimeout, "How long to wait while establishing a network connection")
+	set.DurationVar(&fl.DialKeepAlive, prefix+"http-dial-keep-alive",
+		fl.DialKeepAlive, "TCP keep-alive interval for established connections")
+	set.BoolVar(&fl.ForceAttemptHTTP2, prefix+"http-force-attempt-http2",
+		fl.ForceAttemptHTTP2, "Attempt HTTP/2 when custom dial or TLS settings are configured")
+	set.BoolVar(&fl.ProxyFromEnvironment, prefix+"http-proxy-from-environment",
+		fl.ProxyFromEnvironment, "Use HTTP_PROXY, HTTPS_PROXY, and NO_PROXY for outbound requests")
 	return fl
 }
 
@@ -154,10 +187,22 @@ func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 //
 // Returns true if the flags match the configured object, false otherwise.
 func (fl *Flags) Matches(transport *http.Transport) bool {
-	if transport.ExpectContinueTimeout != fl.ExpectContinueTimeout || transport.TLSHandshakeTimeout != fl.TLSHandshakeTimeout || transport.IdleConnTimeout != fl.IdleConnTimeout {
+	if transport.ExpectContinueTimeout != fl.ExpectContinueTimeout ||
+		transport.TLSHandshakeTimeout != fl.TLSHandshakeTimeout ||
+		transport.ResponseHeaderTimeout != fl.ResponseHeaderTimeout ||
+		transport.IdleConnTimeout != fl.IdleConnTimeout {
 		return false
 	}
-	if transport.MaxIdleConns != fl.MaxIdleConns {
+	if transport.MaxIdleConns != fl.MaxIdleConns ||
+		transport.MaxIdleConnsPerHost != fl.MaxIdleConnsPerHost ||
+		transport.MaxConnsPerHost != fl.MaxConnsPerHost ||
+		transport.ForceAttemptHTTP2 != fl.ForceAttemptHTTP2 {
+		return false
+	}
+	if fl.DialTimeout != defaultDialTimeout || fl.DialKeepAlive != defaultDialKeepAlive {
+		return false
+	}
+	if !fl.ProxyFromEnvironment {
 		return false
 	}
 
@@ -173,8 +218,19 @@ func FromFlags(flags *Flags) Modifier {
 
 		transport.ExpectContinueTimeout = flags.ExpectContinueTimeout
 		transport.TLSHandshakeTimeout = flags.TLSHandshakeTimeout
+		transport.ResponseHeaderTimeout = flags.ResponseHeaderTimeout
 		transport.IdleConnTimeout = flags.IdleConnTimeout
 		transport.MaxIdleConns = flags.MaxIdleConns
+		transport.MaxIdleConnsPerHost = flags.MaxIdleConnsPerHost
+		transport.MaxConnsPerHost = flags.MaxConnsPerHost
+		transport.ForceAttemptHTTP2 = flags.ForceAttemptHTTP2
+		if flags.ProxyFromEnvironment {
+			transport.Proxy = http.ProxyFromEnvironment
+		} else {
+			transport.Proxy = nil
+		}
+		dialer := &net.Dialer{Timeout: flags.DialTimeout, KeepAlive: flags.DialKeepAlive}
+		transport.DialContext = dialer.DialContext
 
 		return nil
 	}
@@ -466,6 +522,15 @@ func WithTLSHandshakeTimeout(timeout time.Duration) Modifier {
 	}
 }
 
+// WithResponseHeaderTimeout configures how long an http.Transport waits for
+// response headers after sending a request.
+func WithResponseHeaderTimeout(timeout time.Duration) Modifier {
+	return func(transport *http.Transport) error {
+		transport.ResponseHeaderTimeout = timeout
+		return nil
+	}
+}
+
 // WithIdleConnTimeout configures an http.Transport IdleConnTimeout.
 func WithIdleConnTimeout(timeout time.Duration) Modifier {
 	return func(transport *http.Transport) error {
@@ -478,6 +543,31 @@ func WithIdleConnTimeout(timeout time.Duration) Modifier {
 func WithMaxIdleConns(value int) Modifier {
 	return func(transport *http.Transport) error {
 		transport.MaxIdleConns = value
+		return nil
+	}
+}
+
+// WithMaxIdleConnsPerHost configures an http.Transport MaxIdleConnsPerHost.
+func WithMaxIdleConnsPerHost(value int) Modifier {
+	return func(transport *http.Transport) error {
+		transport.MaxIdleConnsPerHost = value
+		return nil
+	}
+}
+
+// WithMaxConnsPerHost configures an http.Transport MaxConnsPerHost.
+func WithMaxConnsPerHost(value int) Modifier {
+	return func(transport *http.Transport) error {
+		transport.MaxConnsPerHost = value
+		return nil
+	}
+}
+
+// WithDialer configures connection establishment and TCP keep-alive timeouts.
+func WithDialer(timeout, keepAlive time.Duration) Modifier {
+	return func(transport *http.Transport) error {
+		dialer := &net.Dialer{Timeout: timeout, KeepAlive: keepAlive}
+		transport.DialContext = dialer.DialContext
 		return nil
 	}
 }

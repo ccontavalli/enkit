@@ -1,10 +1,13 @@
 package kclient
 
 import (
+	"net/http"
+	"time"
+
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp/ktls"
 	"github.com/ccontavalli/enkit/lib/khttp/ktransport"
-	"net/http"
+	"github.com/ccontavalli/enkit/lib/retry"
 )
 
 type Modifier func(c *http.Client) error
@@ -13,11 +16,16 @@ type Modifiers []Modifier
 
 type Flags struct {
 	*ktransport.RTFlags
+	Timeout time.Duration
+	Retry   *retry.Flags
 }
 
 func DefaultFlags() *Flags {
+	retryFlags := retry.DefaultFlags()
+	retryFlags.AtMost = 1
 	flags := &Flags{
 		RTFlags: ktransport.DefaultRTFlags(),
+		Retry:   retryFlags,
 	}
 
 	return flags
@@ -25,6 +33,12 @@ func DefaultFlags() *Flags {
 
 func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	fl.RTFlags.Register(set, prefix)
+	set.DurationVar(&fl.Timeout, prefix+"http-timeout", fl.Timeout, "Overall timeout for an HTTP request, including reading its response body; zero disables it")
+	if fl.Retry == nil {
+		fl.Retry = retry.DefaultFlags()
+		fl.Retry.AtMost = 1
+	}
+	fl.Retry.Register(set, prefix+"http-")
 	return fl
 }
 
@@ -47,8 +61,21 @@ func FromFlags(fl *Flags, mods ...ktransport.RTModifier) Modifier {
 		}
 
 		c.Transport = transport
+		c.Timeout = fl.Timeout
+		if fl.Retry != nil && fl.Retry.AtMost != 1 {
+			return WithRetryOptions(retry.FromFlags(fl.Retry))(c)
+		}
 		return nil
 	}
+}
+
+// New constructs an HTTP client and applies mods in order.
+func New(mods ...Modifier) (*http.Client, error) {
+	client := &http.Client{}
+	if err := Modifiers(mods).Apply(client); err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 func (cg Modifiers) Apply(base *http.Client) error {
@@ -76,6 +103,15 @@ func WithJar(jar http.CookieJar) Modifier {
 func WithTransport(rt http.RoundTripper) Modifier {
 	return func(c *http.Client) error {
 		c.Transport = rt
+		return nil
+	}
+}
+
+// WithTimeout sets the overall HTTP request timeout. A zero timeout allows
+// requests, including streaming response bodies, to run without a deadline.
+func WithTimeout(timeout time.Duration) Modifier {
+	return func(c *http.Client) error {
+		c.Timeout = timeout
 		return nil
 	}
 }
