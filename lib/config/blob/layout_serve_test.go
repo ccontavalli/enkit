@@ -114,6 +114,40 @@ func TestNewLayoutServeWorkspaceRequiresPayloadOrObjectWorkspace(t *testing.T) {
 	assert.Contains(t, err.Error(), "payload workspace is required")
 }
 
+func TestNewLayoutServeWorkspaceStatListDeleteRegistration(t *testing.T) {
+	tests := []struct {
+		name string
+		mods []LayoutServeOption
+		want []string
+	}{
+		{name: "disabled by default", want: []string{"/public/"}},
+		{name: "common prefix", mods: []LayoutServeOption{WithLayoutServeStatListDelete(true)}, want: []string{"/public/"}},
+		{name: "custom prefix", mods: []LayoutServeOption{WithLayoutServeStatListDeletePrefix("/management/")}, want: []string{"/public/", "/management/"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var registered []string
+			mods := []LayoutServeOption{
+				WithLayoutServePrefix("/public/"),
+				WithLayoutServeObjectWorkspace(NewHeaderLayoutWorkspace(WrapLoaderWorkspace(memoryWorkspaceTest()), nil)),
+			}
+			mods = append(mods, test.mods...)
+
+			workspace, err := NewLayoutServeWorkspace(
+				func(prefix string, _ func(http.ResponseWriter, *http.Request)) {
+					registered = append(registered, prefix)
+				},
+				mustParseURL(t, "https://example.test"),
+				mods...,
+			)
+
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = workspace.Close() })
+			assert.Equal(t, test.want, registered)
+		})
+	}
+}
+
 func ExampleNewLayoutServeWorkspace() {
 	mux := http.NewServeMux()
 	server := httptest.NewServer(mux)

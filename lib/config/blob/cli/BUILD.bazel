@@ -20,6 +20,7 @@ go_library(
         "//lib/config/directory",
         "//lib/kflags",
         "//lib/kflags/kcobra",
+        "//lib/khttp/kclient",
         "//lib/logger",
         "//lib/progress",
         "//lib/srand",
@@ -36,8 +37,9 @@ go_test(
     ],
     embed = [":cli"],
     deps = [
+        "//lib/config/memory",
+        "@com_github_spf13_cobra//:cobra",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
-        "@com_github_spf13_cobra//:cobra",
     ],
 )

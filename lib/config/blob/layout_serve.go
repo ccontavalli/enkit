@@ -35,9 +35,12 @@ const (
 // Most callers should use the WithLayoutServe... option functions instead of
 // constructing this struct directly.
 type LayoutServeOptions struct {
-	// Prefix is the HTTP path prefix where upload/download handlers are
+	// Prefix is the HTTP path prefix where blob handlers are
 	// registered. Empty uses DefaultServePrefix.
 	Prefix string
+	// StatListDeletePrefix enables backend-facing Stat, List, and Delete HTTP
+	// operations. A non-nil empty value uses Prefix.
+	StatListDeletePrefix *string
 	// Layout selects the object layout. Empty uses ServeLayoutHeader.
 	Layout ServeLayout
 
@@ -74,8 +77,9 @@ func (mods layoutServeOptionsList) Apply(opts *LayoutServeOptions) error {
 	return nil
 }
 
-// NewLayoutServeWorkspace builds a namespace-opening ServeWorkspace and registers
-// its HTTP upload/download handlers.
+// NewLayoutServeWorkspace builds a namespace-opening ServeWorkspace and
+// registers its upload/download handlers. Stat, List, and Delete are registered
+// only when explicitly enabled.
 //
 // Prefer this constructor for normal application-managed blob storage. It takes
 // the lower-level payload and metadata workspaces, chooses a standard object
@@ -109,12 +113,18 @@ func NewLayoutServeWorkspace(register khttp.RegisterFunc, baseURL *url.URL, mods
 	if err != nil {
 		return nil, err
 	}
+	serveMods := []ServeStoreOption{
+		WithPrefix(opts.Prefix),
+		WithCodec(opts.URLCodec),
+	}
+	if opts.StatListDeletePrefix != nil {
+		serveMods = append(serveMods, WithStatListDeletePrefix(*opts.StatListDeletePrefix))
+	}
 	serve, err := NewServeWorkspace(
 		workspace,
 		register,
 		baseURL,
-		WithPrefix(opts.Prefix),
-		WithCodec(opts.URLCodec),
+		serveMods...,
 	)
 	if err != nil {
 		_ = workspace.Close()
@@ -136,6 +146,30 @@ func defaultLayoutServeOptions() LayoutServeOptions {
 func WithLayoutServePrefix(prefix string) LayoutServeOption {
 	return func(opts *LayoutServeOptions) error {
 		opts.Prefix = prefix
+		return nil
+	}
+}
+
+// WithLayoutServeStatListDelete enables or disables serving Stat, List, and
+// Delete. Enabling uses the final upload/download prefix; disabling clears a
+// previously configured management prefix.
+func WithLayoutServeStatListDelete(enabled bool) LayoutServeOption {
+	return func(opts *LayoutServeOptions) error {
+		if !enabled {
+			opts.StatListDeletePrefix = nil
+			return nil
+		}
+		prefix := ""
+		opts.StatListDeletePrefix = &prefix
+		return nil
+	}
+}
+
+// WithLayoutServeStatListDeletePrefix enables Stat, List, and Delete at prefix.
+// An empty prefix uses the final upload/download prefix.
+func WithLayoutServeStatListDeletePrefix(prefix string) LayoutServeOption {
+	return func(opts *LayoutServeOptions) error {
+		opts.StatListDeletePrefix = &prefix
 		return nil
 	}
 }

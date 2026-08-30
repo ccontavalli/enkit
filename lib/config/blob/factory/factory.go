@@ -4,6 +4,7 @@ package factory
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/ccontavalli/enkit/lib/srand"
@@ -15,13 +16,15 @@ import (
 	configfactory "github.com/ccontavalli/enkit/lib/config/factory"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp"
+	"github.com/ccontavalli/enkit/lib/khttp/kclient"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/token"
 )
 
 const (
-	BackendSelfServe = "selfserve"
-	BackendS3        = "s3"
+	BackendSelfServe   = "selfserve"
+	BackendServeClient = "serveclient"
+	BackendS3          = "s3"
 
 	LayoutHeader  = string(blob.ServeLayoutHeader)
 	LayoutSidecar = string(blob.ServeLayoutSidecar)
@@ -36,13 +39,25 @@ const (
 
 // Flags holds the top-level blob workspace selection.
 type Flags struct {
-	// Backend selects the blob backend: "selfserve" or "s3".
+	// Backend selects the blob backend: "selfserve", "serveclient", or "s3".
 	Backend string
 	// KeyCodec selects how logical object keys are represented by backends.
 	KeyCodec string
 
-	SelfServe *SelfServeFlags
-	Remote    *RemoteFlags
+	SelfServe   *SelfServeFlags
+	ServeClient *ServeClientFlags
+	Remote      *RemoteFlags
+}
+
+// ServeClientFlags configures a client for a self-served blob endpoint.
+type ServeClientFlags struct {
+	BaseURL               string
+	StatListDeleteBaseURL string
+	Prefix                string
+	StatListDeletePrefix  string
+	URLCodec              string
+	URLToken              *blob.TokenCodecFlags
+	Client                *kclient.Flags
 }
 
 // RemoteFlags groups remote provider configuration. Additional providers such
@@ -59,11 +74,13 @@ type SelfServeFlags struct {
 	// MetadataStore configures the metadata store used by sidecar layout.
 	MetadataStore *configfactory.Flags
 
-	Layout   string
-	BaseURL  string
-	Prefix   string
-	URLCodec string
-	URLToken *blob.TokenCodecFlags
+	Layout               string
+	BaseURL              string
+	Prefix               string
+	StatListDelete       bool
+	StatListDeletePrefix string
+	URLCodec             string
+	URLToken             *blob.TokenCodecFlags
 
 	Encryption *EncryptionFlags
 }
@@ -76,15 +93,17 @@ type EncryptionFlags struct {
 
 // Options holds NewWorkspace configuration.
 type Options struct {
-	Backend   string
-	SelfServe []SelfServeModifier
-	Remote    []RemoteModifier
+	Backend     string
+	SelfServe   []SelfServeModifier
+	ServeClient []ServeClientModifier
+	Remote      []RemoteModifier
 }
 
 // SelfServeOptions holds NewSelfServeWorkspace configuration.
 type SelfServeOptions struct {
-	BaseURL string
-	Prefix  string
+	BaseURL              string
+	Prefix               string
+	StatListDeletePrefix *string
 
 	Layout          blob.ServeLayout
 	ObjectWorkspace blob.ObjectWorkspace
@@ -105,6 +124,19 @@ type SelfServeOptions struct {
 type RemoteOptions struct {
 	S3       []blobs3.Option
 	KeyCodec config.KeyCodec
+}
+
+// ServeClientOptions holds NewServeClientWorkspace configuration.
+type ServeClientOptions struct {
+	BaseURL               string
+	StatListDeleteBaseURL string
+	Prefix                string
+	StatListDeletePrefix  string
+	URLCodec              blob.URLCodec
+	URLCodecName          string
+	URLToken              *blob.TokenCodecFlags
+	HTTPClient            *http.Client
+	HTTPClientOptions     kclient.Modifiers
 }
 
 // EncryptionOptions configures self-served payload encryption.
@@ -141,6 +173,20 @@ func (mods SelfServeModifiers) Apply(opts *SelfServeOptions) error {
 	return nil
 }
 
+// ServeClientModifier configures ServeClientOptions.
+type ServeClientModifier func(*ServeClientOptions) error
+
+type ServeClientModifiers []ServeClientModifier
+
+func (mods ServeClientModifiers) Apply(opts *ServeClientOptions) error {
+	for _, mod := range mods {
+		if err := mod(opts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // RemoteModifier configures RemoteOptions.
 type RemoteModifier func(*RemoteOptions) error
 
@@ -158,10 +204,21 @@ func (mods RemoteModifiers) Apply(opts *RemoteOptions) error {
 // DefaultFlags returns the default unified blob flags.
 func DefaultFlags() *Flags {
 	return &Flags{
-		Backend:   BackendSelfServe,
-		KeyCodec:  KeyCodecEscaped,
-		SelfServe: DefaultSelfServeFlags(),
-		Remote:    DefaultRemoteFlags(),
+		Backend:     BackendSelfServe,
+		KeyCodec:    KeyCodecEscaped,
+		SelfServe:   DefaultSelfServeFlags(),
+		ServeClient: DefaultServeClientFlags(),
+		Remote:      DefaultRemoteFlags(),
+	}
+}
+
+// DefaultServeClientFlags returns the default served-endpoint client flags.
+func DefaultServeClientFlags() *ServeClientFlags {
+	return &ServeClientFlags{
+		Prefix:   blob.DefaultServePrefix,
+		URLCodec: URLCodecPlain,
+		URLToken: blob.DefaultTokenCodecFlags(),
+		Client:   kclient.DefaultFlags(),
 	}
 }
 
@@ -198,10 +255,26 @@ func DefaultEncryptionFlags() *EncryptionFlags {
 
 // Register registers unified blob flags.
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
-	set.StringVar(&f.Backend, prefix+"blob-backend", f.Backend, "Blob backend to use. selfserve stores blobs in a configured local/config loader and serves upload/download URLs through this process' HTTP handlers; s3 stores blobs directly in S3 and returns presigned S3 URLs")
+	set.StringVar(&f.Backend, prefix+"blob-backend", f.Backend, "Blob backend to use. selfserve owns local storage and HTTP handlers; serveclient accesses a self-served endpoint over HTTP; s3 accesses S3 and returns presigned URLs")
 	set.StringVar(&f.KeyCodec, prefix+"blob-key-codec", f.KeyCodec, "How logical blob keys are stored: escaped protects path separators and percent signs; raw accesses legacy unescaped physical keys")
 	f.SelfServe.Register(set, prefix)
+	f.ServeClient.Register(set, prefix)
 	f.Remote.Register(set, prefix)
+	return f
+}
+
+// Register registers served-endpoint client flags.
+func (f *ServeClientFlags) Register(set kflags.FlagSet, prefix string) *ServeClientFlags {
+	set.StringVar(&f.BaseURL, prefix+"blob-serveclient-base-url", f.BaseURL, "Base URL of the served blob endpoint")
+	set.StringVar(&f.StatListDeleteBaseURL, prefix+"blob-serveclient-stat-list-delete-base-url", f.StatListDeleteBaseURL, "Optional private base URL for List, Stat, and Delete; empty uses the upload/download base URL")
+	set.StringVar(&f.Prefix, prefix+"blob-serveclient-prefix", f.Prefix, "HTTP path prefix of the served blob endpoint")
+	set.StringVar(&f.StatListDeletePrefix, prefix+"blob-serveclient-stat-list-delete-prefix", f.StatListDeletePrefix, "Optional path prefix for List, Stat, and Delete; empty uses the upload/download prefix")
+	set.StringVar(&f.URLCodec, prefix+"blob-serveclient-url-codec", f.URLCodec, "Served blob URL protection: plain or token")
+	f.URLToken.Register(set, prefix+"blob-serveclient-url-")
+	if f.Client == nil {
+		f.Client = kclient.DefaultFlags()
+	}
+	f.Client.Register(set, prefix+"blob-serveclient-")
 	return f
 }
 
@@ -215,6 +288,8 @@ func (f *RemoteFlags) Register(set kflags.FlagSet, prefix string) *RemoteFlags {
 func (f *SelfServeFlags) Register(set kflags.FlagSet, prefix string) *SelfServeFlags {
 	set.StringVar(&f.BaseURL, prefix+"blob-selfserve-base-url", f.BaseURL, "Public base URL used to build self-served blob upload and download URLs, for example https://example.com")
 	set.StringVar(&f.Prefix, prefix+"blob-selfserve-prefix", f.Prefix, "HTTP path prefix where self-served blob upload/download handlers are registered")
+	set.BoolVar(&f.StatListDelete, prefix+"blob-selfserve-stat-list-delete", f.StatListDelete, "Expose self-served blob Stat, List, and Delete operations using the upload/download prefix")
+	set.StringVar(&f.StatListDeletePrefix, prefix+"blob-selfserve-stat-list-delete-prefix", f.StatListDeletePrefix, "Expose self-served blob Stat, List, and Delete operations at this path prefix; a non-empty value enables them")
 	set.StringVar(&f.Layout, prefix+"blob-selfserve-layout", f.Layout, "Self-served blob object layout. header stores metadata and payload in one seekable object with a clear fixed-size header; sidecar stores payload and metadata as separate records, useful for non-seekable or separately managed metadata backends; stream stores only payload bytes and does not support stored metadata/stat metadata")
 	set.StringVar(&f.URLCodec, prefix+"blob-selfserve-url-codec", f.URLCodec, "Self-served blob URL protection. plain keeps blob paths and transfer parameters readable and editable in URLs; token encrypts/signs blob paths and transfer parameters so generated URLs cannot be tampered with")
 	f.StreamStore.Register(set, prefix+"blob-selfserve-payload-")
@@ -237,7 +312,23 @@ func FromFlags(flags *Flags) Modifier {
 			WithBackend(flags.Backend),
 			WithKeyCodecName(flags.KeyCodec),
 			WithSelfServeOptions(FromSelfServeFlags(flags.SelfServe)),
+			WithServeClientOptions(FromServeClientFlags(flags.ServeClient)),
 			WithRemoteOptions(FromRemoteFlags(flags.Remote)),
+		}.Apply(opts)
+	}
+}
+
+// FromServeClientFlags validates client flags and applies client modifiers.
+func FromServeClientFlags(flags *ServeClientFlags) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		return ServeClientModifiers{
+			WithServeClientBaseURL(flags.BaseURL),
+			WithServeClientStatListDeleteBaseURL(flags.StatListDeleteBaseURL),
+			WithServeClientPrefix(flags.Prefix),
+			WithServeClientStatListDeletePrefix(flags.StatListDeletePrefix),
+			WithServeClientURLCodecName(flags.URLCodec),
+			WithServeClientURLTokenFlags(flags.URLToken),
+			WithServeClientHTTPClientOptions(kclient.FromFlags(flags.Client)),
 		}.Apply(opts)
 	}
 }
@@ -285,11 +376,15 @@ func FromSelfServeFlags(flags *SelfServeFlags) SelfServeModifier {
 		mods := SelfServeModifiers{
 			WithSelfServeBaseURL(flags.BaseURL),
 			WithSelfServePrefix(flags.Prefix),
+			WithSelfServeStatListDelete(flags.StatListDelete),
 			WithSelfServeLayout(flags.Layout),
 			WithSelfServePayloadStore(configfactory.FromFlags(flags.StreamStore)),
 			WithSelfServeMetadataStore(configfactory.FromFlags(flags.MetadataStore)),
 			WithSelfServeURLCodecName(flags.URLCodec),
 			WithSelfServeURLTokenFlags(flags.URLToken),
+		}
+		if flags.StatListDeletePrefix != "" {
+			mods = append(mods, WithSelfServeStatListDeletePrefix(flags.StatListDeletePrefix))
 		}
 		if len(flags.Encryption.Keyset) > 0 {
 			mods = append(mods, WithSelfServeEncryption(flags.Encryption.Keyset))
@@ -312,7 +407,7 @@ func WithBackend(backend string) Modifier {
 			backend = BackendSelfServe
 		}
 		switch backend {
-		case BackendSelfServe, BackendS3:
+		case BackendSelfServe, BackendServeClient, BackendS3:
 			opts.Backend = backend
 			return nil
 		default:
@@ -325,6 +420,14 @@ func WithBackend(backend string) Modifier {
 func WithSelfServeOptions(mods ...SelfServeModifier) Modifier {
 	return func(opts *Options) error {
 		opts.SelfServe = append(opts.SelfServe, mods...)
+		return nil
+	}
+}
+
+// WithServeClientOptions configures the served-endpoint client backend.
+func WithServeClientOptions(mods ...ServeClientModifier) Modifier {
+	return func(opts *Options) error {
+		opts.ServeClient = append(opts.ServeClient, mods...)
 		return nil
 	}
 }
@@ -352,6 +455,30 @@ func WithSelfServePrefix(prefix string) SelfServeModifier {
 			prefix = blob.DefaultServePrefix
 		}
 		opts.Prefix = prefix
+		return nil
+	}
+}
+
+// WithSelfServeStatListDelete enables or disables serving Stat, List, and
+// Delete. Enabling uses the final upload/download prefix; disabling clears a
+// previously configured management prefix.
+func WithSelfServeStatListDelete(enabled bool) SelfServeModifier {
+	return func(opts *SelfServeOptions) error {
+		if !enabled {
+			opts.StatListDeletePrefix = nil
+			return nil
+		}
+		prefix := ""
+		opts.StatListDeletePrefix = &prefix
+		return nil
+	}
+}
+
+// WithSelfServeStatListDeletePrefix enables Stat, List, and Delete at prefix.
+// An empty prefix uses the final upload/download prefix.
+func WithSelfServeStatListDeletePrefix(prefix string) SelfServeModifier {
+	return func(opts *SelfServeOptions) error {
+		opts.StatListDeletePrefix = &prefix
 		return nil
 	}
 }
@@ -493,6 +620,96 @@ func WithSelfServeKeyCodec(codec config.KeyCodec) SelfServeModifier {
 	}
 }
 
+// WithServeClientBaseURL sets the served endpoint base URL.
+func WithServeClientBaseURL(baseURL string) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.BaseURL = baseURL
+		return nil
+	}
+}
+
+// WithServeClientStatListDeleteBaseURL sets the optional private endpoint used
+// for List, Stat, and Delete. An empty value uses the upload/download endpoint.
+func WithServeClientStatListDeleteBaseURL(baseURL string) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.StatListDeleteBaseURL = baseURL
+		return nil
+	}
+}
+
+// WithServeClientPrefix sets the served endpoint path prefix.
+func WithServeClientPrefix(prefix string) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.Prefix = prefix
+		return nil
+	}
+}
+
+// WithServeClientStatListDeletePrefix selects the path prefix used for List,
+// Stat, and Delete. An empty value uses the upload/download prefix.
+func WithServeClientStatListDeletePrefix(prefix string) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.StatListDeletePrefix = prefix
+		return nil
+	}
+}
+
+// WithServeClientURLCodec supplies a prebuilt URL codec.
+func WithServeClientURLCodec(codec blob.URLCodec) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		if codec == nil {
+			return fmt.Errorf("serve client URL codec is required")
+		}
+		opts.URLCodec = codec
+		return nil
+	}
+}
+
+// WithServeClientURLCodecName selects plain or token URL protection.
+func WithServeClientURLCodecName(name string) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		if name == "" {
+			name = URLCodecPlain
+		}
+		switch name {
+		case URLCodecPlain, URLCodecToken:
+			opts.URLCodecName = name
+			return nil
+		default:
+			return fmt.Errorf("unknown serve client URL codec: %s", name)
+		}
+	}
+}
+
+// WithServeClientURLTokenFlags configures token URL protection.
+func WithServeClientURLTokenFlags(flags *blob.TokenCodecFlags) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.URLToken = flags
+		return nil
+	}
+}
+
+// WithServeClientHTTPClient selects the client used for direct operations.
+func WithServeClientHTTPClient(client *http.Client) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		if client == nil {
+			return fmt.Errorf("serve client HTTP client is required")
+		}
+		opts.HTTPClient = client
+		return nil
+	}
+}
+
+// WithServeClientHTTPClientOptions configures the khttp client constructed for
+// served-endpoint operations. An explicit WithServeClientHTTPClient takes
+// precedence over these options.
+func WithServeClientHTTPClientOptions(mods ...kclient.Modifier) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.HTTPClientOptions = append(opts.HTTPClientOptions, mods...)
+		return nil
+	}
+}
+
 // WithS3Options configures the S3 remote provider.
 func WithS3Options(mods ...blobs3.Option) RemoteModifier {
 	return func(opts *RemoteOptions) error {
@@ -521,11 +738,72 @@ func NewWorkspace(rng srand.Rand, register khttp.RegisterFunc, mods ...Modifier)
 	switch opts.Backend {
 	case BackendSelfServe:
 		return NewSelfServeWorkspace(rng, register, opts.SelfServe...)
+	case BackendServeClient:
+		return NewServeClientWorkspace(rng, opts.ServeClient...)
 	case BackendS3:
 		return NewRemoteWorkspace(rng, opts.Backend, opts.Remote...)
 	default:
 		return nil, fmt.Errorf("unknown blob backend: %s", opts.Backend)
 	}
+}
+
+func resolveServeURLCodec(rng srand.Rand, configured blob.URLCodec, name string, flags *blob.TokenCodecFlags, label string) (blob.URLCodec, error) {
+	if configured != nil {
+		return configured, nil
+	}
+	switch name {
+	case "", URLCodecPlain:
+		return blob.PlainCodec{}, nil
+	case URLCodecToken:
+		if rng == nil {
+			return nil, fmt.Errorf("rng is required for token %s URLs", label)
+		}
+		return blob.NewTokenCodec(blob.WithTokenRand(rng), blob.WithTokenFlags(flags))
+	default:
+		return nil, fmt.Errorf("unknown %s URL codec: %s", label, name)
+	}
+}
+
+// NewServeClientWorkspace creates a client-only workspace for a served endpoint.
+func NewServeClientWorkspace(rng srand.Rand, mods ...ServeClientModifier) (blob.Workspace, error) {
+	opts := defaultServeClientOptions()
+	if err := ServeClientModifiers(mods).Apply(&opts); err != nil {
+		return nil, err
+	}
+	if opts.BaseURL == "" {
+		return nil, fmt.Errorf("serve client base URL is required")
+	}
+	baseURL, err := url.Parse(opts.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	if baseURL.Scheme == "" || baseURL.Host == "" {
+		return nil, fmt.Errorf("serve client base URL must include scheme and host")
+	}
+	codec, err := resolveServeURLCodec(rng, opts.URLCodec, opts.URLCodecName, opts.URLToken, "serve client")
+	if err != nil {
+		return nil, err
+	}
+	serveMods := []blob.ServeOption{blob.WithPrefix(opts.Prefix), blob.WithCodec(codec)}
+	if opts.StatListDeletePrefix != "" {
+		serveMods = append(serveMods, blob.WithStatListDeletePrefix(opts.StatListDeletePrefix))
+	}
+	if opts.StatListDeleteBaseURL != "" {
+		statListDeleteBaseURL, parseErr := url.Parse(opts.StatListDeleteBaseURL)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if statListDeleteBaseURL.Scheme == "" || statListDeleteBaseURL.Host == "" {
+			return nil, fmt.Errorf("serve client stat/list/delete base URL must include scheme and host")
+		}
+		serveMods = append(serveMods, blob.WithStatListDeleteBaseURL(statListDeleteBaseURL))
+	}
+	if opts.HTTPClient != nil {
+		serveMods = append(serveMods, blob.WithHTTPClient(opts.HTTPClient))
+	} else {
+		serveMods = append(serveMods, blob.WithHTTPClientOptions(opts.HTTPClientOptions...))
+	}
+	return blob.NewServeClientWorkspace(baseURL, serveMods...)
 }
 
 // NewRemoteWorkspace creates a remote-provider blob workspace.
@@ -569,35 +847,26 @@ func NewSelfServeWorkspace(rng srand.Rand, register khttp.RegisterFunc, mods ...
 	if baseURL.Scheme == "" || baseURL.Host == "" {
 		return nil, fmt.Errorf("self-served blob base URL must include scheme and host")
 	}
-	var codec blob.URLCodec
-	if opts.URLCodec != nil {
-		codec = opts.URLCodec
-	} else {
-		switch opts.URLCodecName {
-		case "", URLCodecPlain:
-			codec = blob.PlainCodec{}
-		case URLCodecToken:
-			if rng == nil {
-				return nil, fmt.Errorf("rng is required for token blob URLs")
-			}
-			codec, err = blob.NewTokenCodec(blob.WithTokenRand(rng), blob.WithTokenFlags(opts.URLToken))
-			if err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("unknown self-served blob URL codec: %s", opts.URLCodecName)
-		}
+	codec, err := resolveServeURLCodec(rng, opts.URLCodec, opts.URLCodecName, opts.URLToken, "self-served blob")
+	if err != nil {
+		return nil, err
 	}
 	workspace, err := opts.resolveObjectWorkspace(rng)
 	if err != nil {
 		return nil, err
 	}
+	serveMods := []blob.ServeStoreOption{
+		blob.WithPrefix(opts.Prefix),
+		blob.WithCodec(codec),
+	}
+	if opts.StatListDeletePrefix != nil {
+		serveMods = append(serveMods, blob.WithStatListDeletePrefix(*opts.StatListDeletePrefix))
+	}
 	serve, err := blob.NewServeWorkspace(
 		workspace,
 		register,
 		baseURL,
-		blob.WithPrefix(opts.Prefix),
-		blob.WithCodec(codec),
+		serveMods...,
 	)
 	if err != nil {
 		return nil, errors.Join(err, workspace.Close())
@@ -631,6 +900,16 @@ func defaultSelfServeOptions() SelfServeOptions {
 		URLCodecName:  flags.URLCodec,
 		URLToken:      flags.URLToken,
 		KeyCodec:      config.DefaultKeyCodec(),
+	}
+}
+
+func defaultServeClientOptions() ServeClientOptions {
+	flags := DefaultServeClientFlags()
+	return ServeClientOptions{
+		Prefix:               flags.Prefix,
+		StatListDeletePrefix: flags.StatListDeletePrefix,
+		URLCodecName:         flags.URLCodec,
+		URLToken:             flags.URLToken,
 	}
 }
 

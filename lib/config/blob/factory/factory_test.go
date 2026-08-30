@@ -6,9 +6,11 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,6 +99,7 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	require.Equal(t, BackendSelfServe, flags.Backend)
 	require.Equal(t, KeyCodecEscaped, flags.KeyCodec)
 	require.NotNil(t, flags.SelfServe)
+	require.NotNil(t, flags.ServeClient)
 	require.NotNil(t, flags.Remote)
 	require.NotNil(t, flags.Remote.S3)
 
@@ -107,8 +110,24 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	assert.Contains(t, set.strings, "app-blob-key-codec")
 	assert.Contains(t, set.strings, "app-blob-selfserve-base-url")
 	assert.Contains(t, set.strings, "app-blob-selfserve-prefix")
+	assert.Contains(t, set.bools, "app-blob-selfserve-stat-list-delete")
+	assert.Contains(t, set.strings, "app-blob-selfserve-stat-list-delete-prefix")
 	assert.Contains(t, set.strings, "app-blob-selfserve-layout")
 	assert.Contains(t, set.strings, "app-blob-selfserve-url-codec")
+	assert.Contains(t, set.strings, "app-blob-serveclient-base-url")
+	assert.Contains(t, set.strings, "app-blob-serveclient-stat-list-delete-base-url")
+	assert.Contains(t, set.strings, "app-blob-serveclient-prefix")
+	assert.Contains(t, set.strings, "app-blob-serveclient-stat-list-delete-prefix")
+	assert.Contains(t, set.strings, "app-blob-serveclient-url-codec")
+	assert.Contains(t, set.strings, "app-blob-serveclient-http-dialect")
+	assert.Contains(t, set.durations, "app-blob-serveclient-http-timeout")
+	assert.Contains(t, set.durations, "app-blob-serveclient-http-response-header-timeout")
+	assert.Contains(t, set.durations, "app-blob-serveclient-http-retry-wait")
+	assert.Contains(t, set.ints, "app-blob-serveclient-http-retry-at-most")
+	assert.Contains(t, set.bools, "app-blob-serveclient-http-proxy-from-environment")
+	assert.Contains(t, set.byteFiles, "app-blob-serveclient-tls-root-ca")
+	assert.Contains(t, set.byteFiles, "app-blob-serveclient-tls-cert-data")
+	assert.Contains(t, set.byteFiles, "app-blob-serveclient-tls-cert-key")
 	assert.Contains(t, set.strings, "app-blob-selfserve-payload-config-store")
 	assert.Contains(t, set.strings, "app-blob-selfserve-metadata-config-store")
 	assert.Contains(t, set.strings, "app-blob-s3-bucket")
@@ -117,6 +136,159 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	assert.Contains(t, set.byteFiles, "app-blob-selfserve-encryption-keyset")
 	assert.Contains(t, set.bools, "app-blob-selfserve-url-token-deterministic-encryption")
 	assert.NotContains(t, set.bools, "app-blob-selfserve-encryption")
+}
+
+func TestSelfServeStatListDeleteFlags(t *testing.T) {
+	stringPointer := func(value string) *string { return &value }
+	tests := []struct {
+		name    string
+		enabled bool
+		prefix  string
+		want    *string
+	}{
+		{name: "disabled"},
+		{name: "common prefix", enabled: true, want: stringPointer("")},
+		{name: "custom prefix enables", prefix: "/management/", want: stringPointer("/management/")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			flags := DefaultSelfServeFlags()
+			flags.StatListDelete = test.enabled
+			flags.StatListDeletePrefix = test.prefix
+			opts := defaultSelfServeOptions()
+
+			err := FromSelfServeFlags(flags)(&opts)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, opts.StatListDeletePrefix)
+		})
+	}
+}
+
+func TestServeClientStatListDeletePrefixFlags(t *testing.T) {
+	flags := DefaultServeClientFlags()
+	flags.StatListDeletePrefix = "/management/"
+	opts := defaultServeClientOptions()
+
+	err := FromServeClientFlags(flags)(&opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, "/management/", opts.StatListDeletePrefix)
+}
+
+func TestNewSelfServeWorkspaceStatListDeleteRegistration(t *testing.T) {
+	tests := []struct {
+		name string
+		mods []SelfServeModifier
+		want []string
+	}{
+		{name: "disabled by default", want: []string{"/public/"}},
+		{name: "common prefix", mods: []SelfServeModifier{WithSelfServeStatListDelete(true)}, want: []string{"/public/"}},
+		{name: "custom prefix", mods: []SelfServeModifier{WithSelfServeStatListDeletePrefix("/management/")}, want: []string{"/public/", "/management/"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var registered []string
+			mods := []SelfServeModifier{
+				WithSelfServeBaseURL("https://example.test"),
+				WithSelfServePrefix("/public/"),
+				WithSelfServeObjectWorkspace(blob.NewHeaderLayoutWorkspace(blob.WrapLoaderWorkspace(memoryWorkspaceTest(t)), nil)),
+			}
+			mods = append(mods, test.mods...)
+
+			workspace, err := NewSelfServeWorkspace(
+				testRng(),
+				func(prefix string, _ func(http.ResponseWriter, *http.Request)) {
+					registered = append(registered, prefix)
+				},
+				mods...,
+			)
+
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = workspace.Close() })
+			assert.Equal(t, test.want, registered)
+		})
+	}
+}
+
+func TestNewWorkspaceServeClientUsesHTTP(t *testing.T) {
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	baseURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	serve, err := blob.NewServeWorkspace(
+		blob.NewHeaderLayoutWorkspace(blob.WrapLoaderWorkspace(memoryWorkspaceTest(t)), nil),
+		mux.HandleFunc,
+		baseURL,
+		blob.WithStatListDelete(true),
+	)
+	require.NoError(t, err)
+	defer serve.Close()
+
+	flags := DefaultFlags()
+	flags.Backend = BackendServeClient
+	flags.ServeClient.BaseURL = server.URL
+	workspace, err := NewWorkspace(testRng(), nil, FromFlags(flags))
+	require.NoError(t, err)
+	defer workspace.Close()
+	store, err := workspace.Open("app", "objects")
+	require.NoError(t, err)
+	upload, headers, err := store.UploadURL(blob.Key("item"))
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(mustRequest(t, http.MethodPut, upload.String(), strings.NewReader("payload"), headers))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	stat, err := store.Stat(blob.Key("item"))
+	require.NoError(t, err)
+	assert.Equal(t, int64(len("payload")), stat.Size)
+	descs, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, descs, 1)
+	assert.Equal(t, "item", descs[0].Key())
+	require.NoError(t, store.Delete(blob.Key("item")))
+}
+
+func TestNewWorkspaceServeClientUsesConfiguredRetries(t *testing.T) {
+	mux := http.NewServeMux()
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	baseURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	serve, err := blob.NewServeWorkspace(
+		blob.NewHeaderLayoutWorkspace(blob.WrapLoaderWorkspace(memoryWorkspaceTest(t)), nil),
+		mux.HandleFunc,
+		baseURL,
+		blob.WithStatListDelete(true),
+	)
+	require.NoError(t, err)
+	defer serve.Close()
+	flags := DefaultFlags()
+	flags.Backend = BackendServeClient
+	flags.ServeClient.BaseURL = server.URL
+	flags.ServeClient.Client.Retry.AtMost = 2
+	flags.ServeClient.Client.Retry.Wait = 0
+	flags.ServeClient.Client.Retry.Fuzzy = 0
+	workspace, err := NewWorkspace(testRng(), nil, FromFlags(flags))
+	require.NoError(t, err)
+	defer workspace.Close()
+	store, err := workspace.Open("app")
+	require.NoError(t, err)
+
+	descs, err := store.List()
+
+	require.NoError(t, err)
+	assert.Empty(t, descs)
+	assert.Equal(t, int32(2), attempts.Load())
 }
 
 func TestKeyCodecSelection(t *testing.T) {
@@ -215,6 +387,15 @@ func TestNewWorkspaceS3UsesRemoteFlags(t *testing.T) {
 	_, err := NewWorkspace(testRng(), nil, FromFlags(flags))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "bucket is required")
+}
+
+func TestNewWorkspaceServeClientRequiresBaseURL(t *testing.T) {
+	flags := DefaultFlags()
+	flags.Backend = BackendServeClient
+
+	_, err := NewWorkspace(testRng(), nil, FromFlags(flags))
+
+	require.EqualError(t, err, "serve client base URL is required")
 }
 
 func TestNewSelfServeHeaderWorkspaceUploadDownload(t *testing.T) {

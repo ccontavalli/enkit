@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/directory"
@@ -117,6 +118,130 @@ func (l *writerSetupFailureLayout) Stat(string) (Stat, error) {
 
 func (l *writerSetupFailureLayout) Delete(string) error { return nil }
 func (l *writerSetupFailureLayout) Close() error        { return nil }
+
+type partialStatLayout struct {
+	writerSetupFailureLayout
+	stat Stat
+}
+
+func (l *partialStatLayout) Stat(string) (Stat, error) { return l.stat, nil }
+
+func TestServeStoreStatResponseAllowsMissingChecksum(t *testing.T) {
+	modified := time.Unix(123, 0).UTC()
+	store := &ServeStore{layout: &partialStatLayout{stat: Stat{Size: 42, LastModified: modified}}}
+	response := httptest.NewRecorder()
+
+	store.handleStatFromKey("item", response)
+
+	result := response.Result()
+	require.NoError(t, result.Body.Close())
+	assert.Equal(t, http.StatusOK, result.StatusCode)
+	assert.Equal(t, "42", result.Header.Get("Content-Length"))
+	assert.Equal(t, modified.Format(http.TimeFormat), result.Header.Get("Last-Modified"))
+	assert.Empty(t, result.Header.Get("Repr-Digest"))
+}
+
+func TestNewServeStoreDefaultsToUploadDownload(t *testing.T) {
+	baseURL, err := url.Parse("https://example.test")
+	require.NoError(t, err)
+	var handler func(http.ResponseWriter, *http.Request)
+	store, err := NewServeStore(
+		&writerSetupFailureLayout{},
+		func(prefix string, registered func(http.ResponseWriter, *http.Request)) {
+			assert.Equal(t, DefaultServePrefix, prefix)
+			handler = registered
+		},
+		baseURL,
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	require.NotNil(t, handler)
+	target, err := buildCollectionURL(baseURL, DefaultServePrefix, PlainCodec{}, transferList)
+	require.NoError(t, err)
+	response := httptest.NewRecorder()
+	handler(response, httptest.NewRequest(http.MethodGet, target.String(), nil))
+
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+}
+
+func TestServeStoreRegisterUsesConfiguredOperationsAndPrefixes(t *testing.T) {
+	baseURL, err := url.Parse("https://example.test")
+	require.NoError(t, err)
+	tests := []struct {
+		name string
+		mods []ServeStoreOption
+		want []string
+	}{
+		{name: "default", want: []string{"/public/"}},
+		{name: "common", mods: []ServeStoreOption{WithStatListDelete(true)}, want: []string{"/public/"}},
+		{name: "custom", mods: []ServeStoreOption{WithStatListDeletePrefix("/management/")}, want: []string{"/public/", "/management/"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mods := append([]ServeStoreOption{WithPrefix("/public/")}, test.mods...)
+			store, err := BuildServeStore(&writerSetupFailureLayout{}, baseURL, mods...)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = store.Close() })
+			var registered []string
+
+			err = store.Register(func(prefix string, _ func(http.ResponseWriter, *http.Request)) {
+				registered = append(registered, prefix)
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, registered)
+		})
+	}
+}
+
+func TestStatListDeleteModifierOrdering(t *testing.T) {
+	baseURL, err := url.Parse("https://example.test")
+	require.NoError(t, err)
+	stringPointer := func(value string) *string { return &value }
+	tests := []struct {
+		name string
+		mods []ServeStoreOption
+		want *string
+	}{
+		{name: "custom then disabled", mods: []ServeStoreOption{WithStatListDeletePrefix("/management/"), WithStatListDelete(false)}},
+		{name: "disabled then enabled", mods: []ServeStoreOption{WithStatListDelete(false), WithStatListDelete(true)}, want: stringPointer("/public/")},
+		{name: "enabled then custom", mods: []ServeStoreOption{WithStatListDelete(true), WithStatListDeletePrefix("/management/")}, want: stringPointer("/management/")},
+		{name: "custom reset to default", mods: []ServeStoreOption{WithStatListDeletePrefix("/management/"), WithStatListDelete(false), WithStatListDelete(true)}, want: stringPointer("/public/")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			mods := append([]ServeStoreOption{WithPrefix("/public/")}, test.mods...)
+			store, err := BuildServeStore(&writerSetupFailureLayout{}, baseURL, mods...)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = store.Close() })
+			if test.want == nil {
+				assert.Nil(t, store.statListDeletePrefix)
+				return
+			}
+			require.NotNil(t, store.statListDeletePrefix)
+			assert.Equal(t, *test.want, *store.statListDeletePrefix)
+		})
+	}
+}
+
+func TestServeStoreRegisterRejectsOverlappingDistinctPrefixes(t *testing.T) {
+	baseURL, err := url.Parse("https://example.test")
+	require.NoError(t, err)
+	store, err := BuildServeStore(
+		&writerSetupFailureLayout{},
+		baseURL,
+		WithPrefix("/blobs/"),
+		WithStatListDeletePrefix("/blobs/management/"),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	registrations := 0
+
+	err = store.Register(func(string, func(http.ResponseWriter, *http.Request)) { registrations++ })
+
+	assert.ErrorContains(t, err, "overlaps")
+	assert.Zero(t, registrations)
+}
 
 func TestServeStoreUploadDownload(t *testing.T) {
 	dir := t.TempDir()

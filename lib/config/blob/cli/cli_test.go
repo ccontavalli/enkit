@@ -12,16 +12,19 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ccontavalli/enkit/lib/config/blob"
 	blobfactory "github.com/ccontavalli/enkit/lib/config/blob/factory"
+	"github.com/ccontavalli/enkit/lib/config/memory"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -544,6 +547,59 @@ func TestS3CommandsRoundTripThroughPresignedURLs(t *testing.T) {
 	runBlobCommand(t, "", append([]string{"verify", "remote", "--no-progress"}, sourceFlags...)...)
 	runBlobCommand(t, "", append([]string{"delete", "remote"}, sourceFlags...)...)
 	assert.Empty(t, runBlobCommand(t, "", append([]string{"list"}, sourceFlags...)...))
+}
+
+func TestServeClientCommandsRoundTripThroughHTTP(t *testing.T) {
+	publicMux := http.NewServeMux()
+	publicServer := httptest.NewServer(publicMux)
+	defer publicServer.Close()
+	privateMux := http.NewServeMux()
+	var privateAttempts atomic.Int32
+	privateServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if privateAttempts.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		privateMux.ServeHTTP(w, r)
+	}))
+	defer privateServer.Close()
+	baseURL, err := url.Parse(publicServer.URL)
+	require.NoError(t, err)
+	raw, err := memory.NewMarshal(memory.WithRng(rand.New(rand.NewSource(7))))
+	require.NoError(t, err)
+	serve, err := blob.BuildServeWorkspace(
+		blob.NewHeaderLayoutWorkspace(blob.WrapLoaderWorkspace(raw), nil),
+		baseURL,
+	)
+	require.NoError(t, err)
+	defer serve.Close()
+	require.NoError(t, serve.RegisterUploadDownload(publicMux.HandleFunc))
+	require.NoError(t, serve.RegisterStatListDelete(privateMux.HandleFunc))
+
+	const payload = "served remotely"
+	destination := []string{
+		"--dst-blob-backend=serveclient",
+		"--dst-blob-serveclient-base-url=" + publicServer.URL,
+		"--dst-blob-serveclient-stat-list-delete-base-url=" + privateServer.URL,
+		"--dst-app=app",
+		"--dst-namespace=objects",
+	}
+	source := []string{
+		"--src-blob-backend=serveclient",
+		"--src-blob-serveclient-base-url=" + publicServer.URL,
+		"--src-blob-serveclient-stat-list-delete-base-url=" + privateServer.URL,
+		"--src-blob-serveclient-http-retry-at-most=2",
+		"--src-blob-serveclient-http-retry-wait=0s",
+		"--src-blob-serveclient-http-retry-fuzzy=0s",
+		"--src-app=app",
+		"--src-namespace=objects",
+	}
+	runBlobCommand(t, payload, append([]string{"put", "remote", "--size=15"}, destination...)...)
+	assert.Equal(t, "remote\n", runBlobCommand(t, "", append([]string{"list"}, source...)...))
+	assert.Equal(t, int32(2), privateAttempts.Load())
+	assert.Equal(t, payload, runBlobCommand(t, "", append([]string{"get", "remote", "--output=-"}, source...)...))
+	runBlobCommand(t, "", append([]string{"delete", "remote"}, source...)...)
+	assert.Empty(t, runBlobCommand(t, "", append([]string{"list"}, source...)...))
 }
 
 func TestCopyInputEscapingAndNULMappings(t *testing.T) {

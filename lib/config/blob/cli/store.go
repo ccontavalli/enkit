@@ -17,6 +17,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config/blob"
 	blobfactory "github.com/ccontavalli/enkit/lib/config/blob/factory"
 	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/khttp/kclient"
 	"github.com/ccontavalli/enkit/lib/srand"
 )
 
@@ -46,7 +47,12 @@ type StoreFlags struct {
 }
 
 func defaultStoreFlags() *StoreFlags {
-	return &StoreFlags{Flags: blobfactory.DefaultFlags()}
+	flags := blobfactory.DefaultFlags()
+	client := flags.ServeClient.Client.HTTP
+	client.TLSHandshakeTimeout = 15 * time.Second
+	client.ResponseHeaderTimeout = 30 * time.Second
+	client.MaxIdleConns = 32
+	return &StoreFlags{Flags: flags}
 }
 
 func (f *StoreFlags) register(set kflags.FlagSet, prefix string) {
@@ -84,13 +90,27 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 			return nil, errors.Join(err, workspace.Close())
 		}
 		return &directObjectStore{layout: layout, workspace: workspace}, nil
-	case blobfactory.BackendS3:
-		workspace, err := blobfactory.NewRemoteWorkspace(
-			srand.Default,
-			f.Flags.Backend,
-			blobfactory.FromRemoteFlags(f.Flags.Remote),
-			blobfactory.WithRemoteKeyCodec(codec),
-		)
+	case blobfactory.BackendS3, blobfactory.BackendServeClient:
+		var workspace blob.Workspace
+		operationClient := client
+		if f.Flags.Backend == blobfactory.BackendS3 {
+			workspace, err = blobfactory.NewRemoteWorkspace(
+				srand.Default,
+				f.Flags.Backend,
+				blobfactory.FromRemoteFlags(f.Flags.Remote),
+				blobfactory.WithRemoteKeyCodec(codec),
+			)
+		} else {
+			operationClient, err = kclient.New(kclient.FromFlags(f.Flags.ServeClient.Client))
+			if err != nil {
+				return nil, err
+			}
+			workspace, err = blobfactory.NewServeClientWorkspace(
+				srand.Default,
+				blobfactory.FromServeClientFlags(f.Flags.ServeClient),
+				blobfactory.WithServeClientHTTPClient(operationClient),
+			)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -101,7 +121,7 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 		return &remoteObjectStore{
 			store:     store,
 			workspace: workspace,
-			client:    client,
+			client:    operationClient,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown blob backend: %s", f.Flags.Backend)
@@ -366,9 +386,7 @@ func (s *remoteObjectStore) Put(
 		return 0, errors.Join(err, body.Close())
 	}
 	req.ContentLength = expectedSize
-	for name, values := range uploadHeaders {
-		req.Header[name] = append([]string(nil), values...)
-	}
+	req.Header = uploadHeaders
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return 0, err

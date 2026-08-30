@@ -13,6 +13,7 @@ go_library(
         "//lib/config/factory",
         "//lib/kflags",
         "//lib/khttp",
+        "//lib/khttp/kclient",
         "//lib/logger",
         "//lib/srand",
         "//lib/token",

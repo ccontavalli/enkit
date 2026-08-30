@@ -109,6 +109,20 @@
 // WithCodec or WithLayoutServeURLCodec when generated URLs must prevent key or
 // transfer-parameter tampering. See ExampleServeStore for the lower-level URL
 // serving primitives.
+//
+// A process that does not own the serving storage can use
+// NewServeClientWorkspace. Its List, Stat, and Delete operations go through the
+// registered HTTP handlers, while UploadURL and DownloadURL construct the same
+// browser-compatible capability URLs as ServeStore. ServeWorkspace.Client
+// constructs a matching client when both roles are present in one process.
+// Serving constructors expose upload/download only by default. Use
+// WithStatListDelete(true) to expose management operations at the same prefix,
+// or WithStatListDeletePrefix to expose them at a distinct prefix.
+// RegisterAll explicitly exposes both groups on one mux and prefix. To keep
+// management operations on a private listener, use RegisterUploadDownload on
+// the public mux, RegisterStatListDelete on the private mux, and configure the
+// client with WithStatListDeleteBaseURL and, when needed,
+// WithStatListDeletePrefix.
 package blob
 
 import (

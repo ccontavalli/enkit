@@ -3,6 +3,7 @@ package blob
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/khttp"
+	"github.com/ccontavalli/enkit/lib/khttp/kclient"
 )
 
 // ServeStore publishes upload/download URLs and serves blob content.
@@ -50,26 +52,36 @@ const (
 )
 
 type ServeStore struct {
-	layout  ObjectLayout
-	baseURL *url.URL
-	prefix  string
-	codec   URLCodec
+	layout               ObjectLayout
+	baseURL              *url.URL
+	prefix               string
+	statListDeletePrefix *string
+	codec                URLCodec
 }
 
 type ServeWorkspace struct {
-	mu        sync.RWMutex
-	workspace ObjectWorkspace
-	baseURL   *url.URL
-	prefix    string
-	codec     URLCodec
+	mu                   sync.RWMutex
+	workspace            ObjectWorkspace
+	baseURL              *url.URL
+	prefix               string
+	statListDeletePrefix *string
+	codec                URLCodec
 }
 
-type ServeStoreOption func(*serveStoreOptions)
+// ServeOption configures served blob endpoints and their clients.
+type ServeOption func(*serveOptions)
 
-type serveStoreOptions struct {
-	prefix string
-	codec  URLCodec
-	err    error
+// ServeStoreOption is kept as an alias for source compatibility.
+type ServeStoreOption = ServeOption
+
+type serveOptions struct {
+	prefix                string
+	statListDeletePrefix  *string
+	codec                 URLCodec
+	httpClient            *http.Client
+	httpClientOptions     kclient.Modifiers
+	statListDeleteBaseURL *url.URL
+	err                   error
 }
 
 type serveObjectMetadata struct {
@@ -80,24 +92,100 @@ type serveObjectMetadata struct {
 type transferOperation string
 
 const (
-	transferRead  transferOperation = "read"
-	transferWrite transferOperation = "write"
+	transferRead   transferOperation = "read"
+	transferWrite  transferOperation = "write"
+	transferStat   transferOperation = "stat"
+	transferList   transferOperation = "list"
+	transferDelete transferOperation = "delete"
 )
 
-func WithPrefix(prefix string) ServeStoreOption {
-	return func(o *serveStoreOptions) {
+type serveOperations uint8
+
+const (
+	serveUploadDownload serveOperations = 1 << iota
+	serveStatListDelete
+	serveAll = serveUploadDownload | serveStatListDelete
+)
+
+func (allowed serveOperations) includes(op transferOperation) bool {
+	switch op {
+	case transferRead, transferWrite:
+		return allowed&serveUploadDownload != 0
+	case transferStat, transferList, transferDelete:
+		return allowed&serveStatListDelete != 0
+	default:
+		return false
+	}
+}
+
+func WithPrefix(prefix string) ServeOption {
+	return func(o *serveOptions) {
 		o.prefix = prefix
 	}
 }
 
-func WithCodec(codec URLCodec) ServeStoreOption {
-	return func(o *serveStoreOptions) {
+// WithStatListDelete enables or disables serving the backend-facing Stat,
+// List, and Delete operations. Enabling uses the final upload/download prefix;
+// disabling also clears any prefix previously supplied by
+// WithStatListDeletePrefix.
+func WithStatListDelete(enabled bool) ServeOption {
+	return func(o *serveOptions) {
+		if !enabled {
+			o.statListDeletePrefix = nil
+			return
+		}
+		prefix := ""
+		o.statListDeletePrefix = &prefix
+	}
+}
+
+// WithStatListDeletePrefix enables Stat, List, and Delete at prefix. An empty
+// prefix uses the final upload/download prefix.
+func WithStatListDeletePrefix(prefix string) ServeOption {
+	return func(o *serveOptions) {
+		o.statListDeletePrefix = &prefix
+	}
+}
+
+func WithCodec(codec URLCodec) ServeOption {
+	return func(o *serveOptions) {
 		o.codec = codec
 	}
 }
 
-func resolveServeStoreOptions(mods ...ServeStoreOption) (serveStoreOptions, error) {
-	opts := serveStoreOptions{
+// WithHTTPClient selects the client used by ServeClientWorkspace.
+func WithHTTPClient(client *http.Client) ServeOption {
+	return func(o *serveOptions) {
+		if client == nil {
+			o.err = fmt.Errorf("HTTP client is required")
+			return
+		}
+		o.httpClient = client
+	}
+}
+
+// WithHTTPClientOptions configures the khttp client constructed by
+// NewServeClientWorkspace. An explicit WithHTTPClient takes precedence.
+func WithHTTPClientOptions(mods ...kclient.Modifier) ServeOption {
+	return func(o *serveOptions) {
+		o.httpClientOptions = append(o.httpClientOptions, mods...)
+	}
+}
+
+// WithStatListDeleteBaseURL selects the endpoint used for List, Stat, and
+// Delete. When omitted, those operations use the upload/download base URL.
+func WithStatListDeleteBaseURL(baseURL *url.URL) ServeOption {
+	return func(o *serveOptions) {
+		if baseURL == nil {
+			o.err = fmt.Errorf("stat/list/delete base URL is required")
+			return
+		}
+		o.statListDeleteBaseURL = baseURL
+	}
+}
+
+func resolveServeOptions(mods ...ServeOption) (serveOptions, error) {
+	opts := serveOptions{
 		prefix: DefaultServePrefix,
 		codec:  PlainCodec{},
 	}
@@ -107,12 +195,27 @@ func resolveServeStoreOptions(mods ...ServeStoreOption) (serveStoreOptions, erro
 		}
 	}
 	if opts.err != nil {
-		return serveStoreOptions{}, opts.err
+		return serveOptions{}, opts.err
 	}
 	if opts.codec == nil {
 		opts.codec = PlainCodec{}
 	}
 	return opts, nil
+}
+
+func resolveStatListDeletePrefix(common string, configured *string) *string {
+	if configured == nil {
+		return nil
+	}
+	prefix := common
+	if strings.TrimSpace(*configured) != "" {
+		prefix = normalizePrefix(*configured)
+	}
+	return &prefix
+}
+
+func overlappingServePrefixes(first, second string) bool {
+	return strings.HasPrefix(first, second) || strings.HasPrefix(second, first)
 }
 
 // BuildServeStore constructs a ServeStore without registering any HTTP routes.
@@ -123,27 +226,70 @@ func BuildServeStore(layout ObjectLayout, baseURL *url.URL, mods ...ServeStoreOp
 	if baseURL == nil {
 		return nil, fmt.Errorf("base URL is required")
 	}
-	opts, err := resolveServeStoreOptions(mods...)
+	opts, err := resolveServeOptions(mods...)
 	if err != nil {
 		return nil, err
 	}
 	prefix := normalizePrefix(opts.prefix)
 	store := &ServeStore{
-		layout:  layout,
-		baseURL: baseURL,
-		prefix:  prefix,
-		codec:   opts.codec,
+		layout:               layout,
+		baseURL:              baseURL,
+		prefix:               prefix,
+		statListDeletePrefix: resolveStatListDeletePrefix(prefix, opts.statListDeletePrefix),
+		codec:                opts.codec,
 	}
 	return store, nil
 }
 
-// Register publishes the store's upload and download handlers.
-func (s *ServeStore) Register(register khttp.RegisterFunc) error {
+func (s *ServeStore) register(register khttp.RegisterFunc, prefix string, allowed serveOperations) error {
 	if register == nil {
 		return fmt.Errorf("register function is required")
 	}
-	register(s.prefix, s.handleRequest)
+	register(prefix, func(w http.ResponseWriter, r *http.Request) {
+		s.handleRequest(w, r, prefix, allowed)
+	})
 	return nil
+}
+
+// RegisterUploadDownload publishes only the browser-facing upload and download
+// operations. RegisterStatListDelete may use another mux with the same prefix.
+func (s *ServeStore) RegisterUploadDownload(register khttp.RegisterFunc) error {
+	return s.register(register, s.prefix, serveUploadDownload)
+}
+
+// RegisterStatListDelete publishes only the backend-facing List, Stat, and
+// Delete handlers. RegisterUploadDownload may use another mux with the same
+// prefix.
+func (s *ServeStore) RegisterStatListDelete(register khttp.RegisterFunc) error {
+	prefix := s.prefix
+	if s.statListDeletePrefix != nil {
+		prefix = *s.statListDeletePrefix
+	}
+	return s.register(register, prefix, serveStatListDelete)
+}
+
+// RegisterAll publishes every operation through one handler and path prefix.
+// Use TokenCodec if that handler is public, or use the split registration
+// methods to keep management operations on a private listener.
+func (s *ServeStore) RegisterAll(register khttp.RegisterFunc) error {
+	return s.register(register, s.prefix, serveAll)
+}
+
+// Register publishes upload/download and, when configured, Stat/List/Delete.
+func (s *ServeStore) Register(register khttp.RegisterFunc) error {
+	if s.statListDeletePrefix == nil {
+		return s.RegisterUploadDownload(register)
+	}
+	if *s.statListDeletePrefix == s.prefix {
+		return s.RegisterAll(register)
+	}
+	if overlappingServePrefixes(s.prefix, *s.statListDeletePrefix) {
+		return fmt.Errorf("upload/download prefix %q overlaps stat/list/delete prefix %q", s.prefix, *s.statListDeletePrefix)
+	}
+	if err := s.RegisterUploadDownload(register); err != nil {
+		return err
+	}
+	return s.RegisterStatListDelete(register)
 }
 
 // NewServeStore is a convenience wrapper around BuildServeStore + Register.
@@ -176,34 +322,93 @@ func BuildServeWorkspace(workspace ObjectWorkspace, baseURL *url.URL, mods ...Se
 	if baseURL == nil {
 		return nil, fmt.Errorf("base URL is required")
 	}
-	opts, err := resolveServeStoreOptions(mods...)
+	opts, err := resolveServeOptions(mods...)
 	if err != nil {
 		return nil, err
 	}
 	prefix := normalizePrefix(opts.prefix)
 	ws := &ServeWorkspace{
-		workspace: workspace,
-		baseURL:   baseURL,
-		prefix:    prefix,
-		codec:     opts.codec,
+		workspace:            workspace,
+		baseURL:              baseURL,
+		prefix:               prefix,
+		statListDeletePrefix: resolveStatListDeletePrefix(prefix, opts.statListDeletePrefix),
+		codec:                opts.codec,
 	}
 	return ws, nil
 }
 
-// Register publishes the workspace's shared upload and download handlers.
-func (s *ServeWorkspace) Register(register khttp.RegisterFunc) error {
+func (s *ServeWorkspace) register(register khttp.RegisterFunc, prefix string, allowed serveOperations) error {
 	if register == nil {
 		return fmt.Errorf("register function is required")
 	}
-	register(s.prefix, s.handleRequest)
+	register(prefix, func(w http.ResponseWriter, r *http.Request) {
+		s.handleRequest(w, r, prefix, allowed)
+	})
 	return nil
+}
+
+// RegisterUploadDownload publishes only the browser-facing upload and download
+// operations. RegisterStatListDelete may use another mux with the same prefix.
+func (s *ServeWorkspace) RegisterUploadDownload(register khttp.RegisterFunc) error {
+	return s.register(register, s.prefix, serveUploadDownload)
+}
+
+// RegisterStatListDelete publishes only the backend-facing List, Stat, and
+// Delete handlers. RegisterUploadDownload may use another mux with the same
+// prefix.
+func (s *ServeWorkspace) RegisterStatListDelete(register khttp.RegisterFunc) error {
+	prefix := s.prefix
+	if s.statListDeletePrefix != nil {
+		prefix = *s.statListDeletePrefix
+	}
+	return s.register(register, prefix, serveStatListDelete)
+}
+
+// RegisterAll publishes every operation through one handler and path prefix.
+// Use TokenCodec if that handler is public, or use the split registration
+// methods to keep management operations on a private listener.
+func (s *ServeWorkspace) RegisterAll(register khttp.RegisterFunc) error {
+	return s.register(register, s.prefix, serveAll)
+}
+
+// Register publishes upload/download and, when configured, Stat/List/Delete.
+func (s *ServeWorkspace) Register(register khttp.RegisterFunc) error {
+	if s.statListDeletePrefix == nil {
+		return s.RegisterUploadDownload(register)
+	}
+	if *s.statListDeletePrefix == s.prefix {
+		return s.RegisterAll(register)
+	}
+	if overlappingServePrefixes(s.prefix, *s.statListDeletePrefix) {
+		return fmt.Errorf("upload/download prefix %q overlaps stat/list/delete prefix %q", s.prefix, *s.statListDeletePrefix)
+	}
+	if err := s.RegisterUploadDownload(register); err != nil {
+		return err
+	}
+	return s.RegisterStatListDelete(register)
+}
+
+// Client returns a remote client configured for this workspace's endpoints.
+// The returned client does not own or close the serving workspace.
+func (s *ServeWorkspace) Client(mods ...ServeOption) (*ServeClientWorkspace, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.workspace == nil {
+		return nil, fs.ErrClosed
+	}
+	base := []ServeOption{WithPrefix(s.prefix), WithCodec(s.codec)}
+	if s.statListDeletePrefix != nil {
+		base = append(base, WithStatListDeletePrefix(*s.statListDeletePrefix))
+	}
+	base = append(base, mods...)
+	return NewServeClientWorkspace(s.baseURL, base...)
 }
 
 // NewServeWorkspace is a convenience wrapper around BuildServeWorkspace +
 // Register.
 //
 // Use NewServeWorkspace when you already have a complete ObjectWorkspace and
-// only need to expose it through upload/download HTTP handlers. If you have a
+// only need to expose it through blob HTTP handlers. If you have a
 // payload StreamWorkspace and want the library to choose and assemble the
 // standard header, sidecar, or stream object workspace, use
 // NewLayoutServeWorkspace instead.
@@ -301,11 +506,22 @@ func (s *ServeWorkspace) Open(name string, namespace ...string) (Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	mods := []ServeStoreOption{
+		WithPrefix(prefix),
+		WithCodec(s.codec),
+	}
+	if s.statListDeletePrefix != nil {
+		statListDeletePrefix, prefixErr := scopedStorePrefix(*s.statListDeletePrefix, name, namespace...)
+		if prefixErr != nil {
+			_ = layout.Close()
+			return nil, prefixErr
+		}
+		mods = append(mods, WithStatListDeletePrefix(statListDeletePrefix))
+	}
 	return BuildServeStore(
 		layout,
 		s.baseURL,
-		WithPrefix(prefix),
-		WithCodec(s.codec),
+		mods...,
 	)
 }
 
@@ -413,17 +629,78 @@ func (s *ServeStore) handleUploadToKey(
 	w.WriteHeader(http.StatusOK)
 }
 
+func (s *ServeStore) handleStatFromKey(key string, w http.ResponseWriter) {
+	stat, err := s.layout.Stat(key)
+	if err != nil {
+		switch {
+		case os.IsNotExist(err):
+			http.Error(w, err.Error(), http.StatusNotFound)
+		case errors.Is(err, ErrMetadataUnsupported):
+			http.Error(w, err.Error(), http.StatusNotImplemented)
+		default:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", stat.Size))
+	if !stat.LastModified.IsZero() {
+		w.Header().Set("Last-Modified", stat.LastModified.UTC().Format(http.TimeFormat))
+	}
+	if stat.Checksum != "" {
+		algorithm := representationDigestAlgorithm(stat.ChecksumAlgorithm)
+		w.Header().Set("Repr-Digest", fmt.Sprintf("%s=:%s:", algorithm, stat.Checksum))
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func representationDigestAlgorithm(algorithm string) string {
+	switch strings.ToLower(strings.ReplaceAll(algorithm, "-", "")) {
+	case "sha256":
+		return "sha-256"
+	case "sha512":
+		return "sha-512"
+	default:
+		return algorithm
+	}
+}
+
+func (s *ServeStore) handleDeleteFromKey(key string, w http.ResponseWriter) {
+	if err := s.layout.Delete(key); err != nil {
+		if os.IsNotExist(err) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type serveListRecord struct {
+	Key   string `json:"key_base64,omitempty"`
+	Error string `json:"error,omitempty"`
+	End   bool   `json:"end,omitempty"`
+}
+
+func (s *ServeStore) handleList(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	encoder := json.NewEncoder(w)
+	_, err := s.layout.List(WithKey(func(desc Descriptor, _ []byte) error {
+		return encoder.Encode(serveListRecord{Key: base64.RawURLEncoding.EncodeToString([]byte(desc.Key()))})
+	}))
+	if err != nil {
+		_ = encoder.Encode(serveListRecord{Error: err.Error()})
+		return
+	}
+	_ = encoder.Encode(serveListRecord{End: true})
+}
+
 func missingObjectMetadata(err error) bool {
 	return errors.Is(err, ErrMetadataUnsupported) || os.IsNotExist(err)
 }
 
-func (s *ServeStore) handleRequest(w http.ResponseWriter, r *http.Request) {
-	op, err := transferOperationForMethod(r.Method)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusMethodNotAllowed)
-		return
-	}
-	encodedKey, err := parseKey(r.URL.Path, s.prefix)
+func (s *ServeStore) handleRequest(w http.ResponseWriter, r *http.Request, prefix string, allowed serveOperations) {
+	encodedKey, err := parseKey(r.URL.Path, prefix)
 	if err != nil {
 		http.Error(w, "invalid key", http.StatusBadRequest)
 		return
@@ -433,23 +710,46 @@ func (s *ServeStore) handleRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	canonicalPath, err := decodeTransferPayload(op, payload)
+	op, canonicalPath, err := decodeTransferPayload(payload)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	key, err := parseKey(canonicalPath, s.prefix)
+	if !allowed.includes(op) {
+		http.Error(w, "invalid transfer operation", http.StatusBadRequest)
+		return
+	}
+	if !transferOperationAllowsMethod(op, r.Method) {
+		http.Error(w, "invalid transfer operation", http.StatusBadRequest)
+		return
+	}
+	if op == transferList {
+		if canonicalPath != prefix {
+			http.Error(w, "invalid list scope", http.StatusBadRequest)
+			return
+		}
+		s.handleList(w)
+		return
+	}
+	key, err := parseKey(canonicalPath, prefix)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	headers := decodeTransferHeaders(params)
-	if op == transferRead {
+	switch op {
+	case transferRead:
 		if err := checkSupportedServeHeaders("download", headers, serveDownloadHeaders); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		s.handleDownloadFromKey(key, headers, w, r)
+		return
+	case transferStat:
+		s.handleStatFromKey(key, w)
+		return
+	case transferDelete:
+		s.handleDeleteFromKey(key, w)
 		return
 	}
 	if err := checkSupportedServeHeaders("upload", headers, serveUploadHeaders); err != nil {
@@ -459,13 +759,13 @@ func (s *ServeStore) handleRequest(w http.ResponseWriter, r *http.Request) {
 	s.handleUploadToKey(key, headers, w, r)
 }
 
-func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
-	name, namespace, _, err := parseScopedKey(r.URL.Path, s.prefix)
+func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request, prefix string, allowed serveOperations) {
+	name, namespace, _, err := parseScopedKey(r.URL.Path, prefix)
 	if err != nil {
 		http.Error(w, "invalid key", http.StatusBadRequest)
 		return
 	}
-	prefix, err := scopedStorePrefix(s.prefix, name, namespace...)
+	storePrefix, err := scopedStorePrefix(prefix, name, namespace...)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -478,7 +778,7 @@ func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
 	store, err := BuildServeStore(
 		layout,
 		s.baseURL,
-		WithPrefix(prefix),
+		WithPrefix(storePrefix),
 		WithCodec(s.codec),
 	)
 	if err != nil {
@@ -487,7 +787,7 @@ func (s *ServeWorkspace) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer store.Close()
-	store.handleRequest(w, r)
+	store.handleRequest(w, r, storePrefix, allowed)
 }
 
 func uploadMetadata(expected http.Header, r *http.Request) Metadata {
@@ -547,26 +847,35 @@ func copyAndHash(dst io.Writer, src io.Reader) (int64, string, error) {
 	return size, base64.StdEncoding.EncodeToString(hash.Sum(nil)), nil
 }
 
-func transferOperationForMethod(method string) (transferOperation, error) {
-	switch method {
-	case http.MethodGet, http.MethodHead:
-		return transferRead, nil
-	case http.MethodPut, http.MethodPost:
-		return transferWrite, nil
+func transferOperationAllowsMethod(op transferOperation, method string) bool {
+	switch op {
+	case transferRead:
+		return method == http.MethodGet || method == http.MethodHead
+	case transferWrite:
+		return method == http.MethodPut || method == http.MethodPost
+	case transferStat:
+		return method == http.MethodHead
+	case transferList:
+		return method == http.MethodGet
+	case transferDelete:
+		return method == http.MethodDelete
 	default:
-		return "", fmt.Errorf("method not allowed")
+		return false
 	}
 }
 
-func decodeTransferPayload(expected transferOperation, raw string) (string, error) {
+func decodeTransferPayload(raw string) (transferOperation, string, error) {
 	op, canonicalPath, ok := strings.Cut(raw, ":")
 	if !ok || canonicalPath == "" {
-		return "", fmt.Errorf("invalid transfer payload")
+		return "", "", fmt.Errorf("invalid transfer payload")
 	}
-	if transferOperation(op) != expected {
-		return "", fmt.Errorf("invalid transfer operation")
+	operation := transferOperation(op)
+	switch operation {
+	case transferRead, transferWrite, transferStat, transferList, transferDelete:
+		return operation, canonicalPath, nil
+	default:
+		return "", "", fmt.Errorf("invalid transfer operation")
 	}
-	return canonicalPath, nil
 }
 
 func (s *ServeWorkspace) openLayout(name string, namespace ...string) (ObjectLayout, error) {
@@ -595,6 +904,21 @@ func buildTransferURL(baseURL *url.URL, prefix string, codec URLCodec, op transf
 	payload := string(op) + ":" + canonicalPath
 	params := encodeTransferHeaders(headers)
 	encoded, encodedParams, err := codec.Encode(payload, params)
+	if err != nil {
+		return nil, err
+	}
+	path := khttp.JoinPreserve(prefix, url.PathEscape(encoded))
+	u := *baseURL
+	u.Path = khttp.JoinPreserve(u.Path, path)
+	if len(encodedParams) > 0 {
+		u.RawQuery = encodedParams.Encode()
+	}
+	return &u, nil
+}
+
+func buildCollectionURL(baseURL *url.URL, prefix string, codec URLCodec, op transferOperation) (*url.URL, error) {
+	payload := string(op) + ":" + prefix
+	encoded, encodedParams, err := codec.Encode(payload, nil)
 	if err != nil {
 		return nil, err
 	}
