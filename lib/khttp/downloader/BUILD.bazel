@@ -21,9 +21,12 @@ go_test(
     srcs = ["downloader_test.go"],
     embed = [":downloader"],
     deps = [
+        "//lib/kflags",
+        "//lib/khttp/krequest",
         "//lib/khttp/ktest",
         "//lib/khttp/protocol",
         "//lib/khttp/workpool",
         "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
     ],
 )

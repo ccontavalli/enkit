@@ -2,7 +2,64 @@ package krequest
 
 import (
 	"net/http"
+	"strings"
+
+	"github.com/ccontavalli/enkit/lib/kflags"
 )
+
+// Flags configures headers and cookies added to HTTP requests.
+type Flags struct {
+	Headers []string
+	Cookies []string
+}
+
+// DefaultFlags returns the default request flags.
+func DefaultFlags() *Flags {
+	return &Flags{}
+}
+
+// Register registers repeatable HTTP header and cookie flags.
+func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
+	set.StringArrayVar(&f.Headers, prefix+"http-header", f.Headers, "HTTP header to add to each request, in 'Name: value' form (repeatable)")
+	set.StringArrayVar(&f.Cookies, prefix+"http-cookie", f.Cookies, "HTTP cookie to add to each request, in 'name=value' form (repeatable)")
+	return f
+}
+
+// FromFlags parses request flags into modifiers. Missing syntax separators are
+// reported when the client is constructed; header and cookie contents are
+// passed through without validation.
+func FromFlags(flags *Flags) (Modifiers, error) {
+	if flags == nil {
+		return nil, nil
+	}
+
+	mods := make(Modifiers, 0, len(flags.Headers)+len(flags.Cookies))
+	for _, value := range flags.Headers {
+		name, headerValue, ok := strings.Cut(value, ":")
+		name = strings.TrimSpace(name)
+		if !ok {
+			return nil, kflags.NewUsageErrorf("invalid HTTP header %q: expected 'Name: value'", value)
+		}
+		headerValue = strings.TrimSpace(headerValue)
+		if strings.EqualFold(name, "Host") {
+			mods = append(mods, SetHost(headerValue))
+		} else {
+			mods = append(mods, AddHeader(name, headerValue))
+		}
+	}
+	for _, value := range flags.Cookies {
+		name, cookieValue, ok := strings.Cut(value, "=")
+		cookie := &http.Cookie{
+			Name:  strings.TrimSpace(name),
+			Value: strings.TrimSpace(cookieValue),
+		}
+		if !ok {
+			return nil, kflags.NewUsageErrorf("invalid HTTP cookie %q: expected 'name=value'", value)
+		}
+		mods = append(mods, WithCookie(cookie))
+	}
+	return mods, nil
+}
 
 type Modifier func(req *http.Request) error
 
@@ -67,6 +124,16 @@ func DelHeader(key string) Modifier {
 func SetHeader(key, value string) Modifier {
 	return func(r *http.Request) error {
 		r.Header.Set(key, value)
+		return nil
+	}
+}
+
+// SetHeaders replaces the request's complete header collection. The supplied
+// map is assigned directly: it is not copied, and remains shared with the
+// caller and any modifiers applied afterward.
+func SetHeaders(headers http.Header) Modifier {
+	return func(r *http.Request) error {
+		r.Header = headers
 		return nil
 	}
 }

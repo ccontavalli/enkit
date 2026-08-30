@@ -29,6 +29,7 @@ type Flags struct {
 	Retry    *retry.Flags
 	Workpool *workpool.Flags
 	Client   *kclient.Flags
+	Request  *krequest.Flags
 }
 
 func DefaultFlags() *Flags {
@@ -37,6 +38,7 @@ func DefaultFlags() *Flags {
 		Retry:    retry.DefaultFlags(),
 		Workpool: workpool.DefaultFlags(),
 		Client:   kclient.DefaultFlags(),
+		Request:  krequest.DefaultFlags(),
 	}
 	return flags
 }
@@ -47,6 +49,10 @@ func (fl *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	fl.Retry.Register(set, prefix+"download-")
 	fl.Workpool.Register(set, prefix+"download-")
 	fl.Client.Register(set, prefix+"download-")
+	if fl.Request == nil {
+		fl.Request = krequest.DefaultFlags()
+	}
+	fl.Request.Register(set, prefix+"download-")
 	return fl
 }
 
@@ -60,6 +66,11 @@ func FromFlags(fl *Flags) Modifier {
 		o.retry = append(o.retry, retry.FromFlags(fl.Retry))
 		o.pool = append(o.pool, workpool.FromFlags(fl.Workpool))
 		o.client = append(o.client, kclient.FromFlags(fl.Client))
+		request, err := krequest.FromFlags(fl.Request)
+		if err != nil {
+			return err
+		}
+		o.request = append(o.request, request...)
 		return nil
 	}
 }

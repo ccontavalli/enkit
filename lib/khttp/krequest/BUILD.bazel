@@ -1,8 +1,19 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "krequest",
     srcs = ["request.go"],
     importpath = "github.com/ccontavalli/enkit/lib/khttp/krequest",
     visibility = ["//visibility:public"],
+    deps = ["//lib/kflags"],
+)
+
+go_test(
+    name = "krequest_test",
+    srcs = ["request_test.go"],
+    embed = [":krequest"],
+    deps = [
+        "//lib/kflags",
+        "@com_github_stretchr_testify//require",
+    ],
 )
