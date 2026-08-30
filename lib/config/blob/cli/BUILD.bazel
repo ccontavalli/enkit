@@ -21,6 +21,7 @@ go_library(
         "//lib/kflags",
         "//lib/kflags/kcobra",
         "//lib/khttp/kclient",
+        "//lib/khttp/krequest",
         "//lib/logger",
         "//lib/progress",
         "//lib/srand",

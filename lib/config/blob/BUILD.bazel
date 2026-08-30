@@ -23,6 +23,7 @@ go_library(
         "//lib/kflags",
         "//lib/khttp",
         "//lib/khttp/kclient",
+        "//lib/khttp/krequest",
         "//lib/multierror",
         "//lib/srand",
         "//lib/token",

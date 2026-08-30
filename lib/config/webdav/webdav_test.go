@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,9 +14,74 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/config/marshal"
+	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWebDAVRegistersRequestFlags(t *testing.T) {
+	standard := flag.NewFlagSet("webdav", flag.ContinueOnError)
+	DefaultFlags().Register(&kflags.GoFlagSet{FlagSet: standard}, "app-")
+	require.NotNil(t, standard.Lookup("app-config-store-webdav-http-header"))
+	require.NotNil(t, standard.Lookup("app-config-store-webdav-http-cookie"))
+}
+
+func TestWebDAVRequestFlagsApplyToEveryMethod(t *testing.T) {
+	type received struct {
+		method    string
+		header    string
+		operation string
+		cookie    string
+		host      string
+	}
+	requests := make(chan received, 5)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests <- received{
+			method:    req.Method,
+			header:    req.Header.Get("X-Configured"),
+			operation: req.Header.Get("X-Operation"),
+			cookie:    req.Header.Get("Cookie"),
+			host:      req.Host,
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	flags := DefaultFlags()
+	flags.URLs = []string{server.URL}
+	flags.Request = &krequest.Flags{
+		Headers: []string{"X-Configured: value", "Host: configured.example"},
+		Cookies: []string{"session=cookie"},
+	}
+	workspace, err := NewFromFlags(flags)
+	require.NoError(t, err)
+
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, "MKCOL", "PROPFIND"} {
+		resp, err := endpointRequest(
+			workspace.endpoints[0], method, "item", nil,
+			http.Header{"X-Operation": {"preserved"}},
+		)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		request := <-requests
+		require.Equal(t, method, request.method)
+		require.Equal(t, "value", request.header)
+		require.Equal(t, "preserved", request.operation)
+		require.Equal(t, "session=cookie", request.cookie)
+		require.Equal(t, "configured.example", request.host)
+	}
+}
+
+func TestWebDAVRejectsInvalidRequestFlagsAtConstruction(t *testing.T) {
+	flags := DefaultFlags()
+	flags.URLs = []string{"http://example.test"}
+	flags.Request.Headers = []string{"invalid"}
+
+	workspace, err := NewFromFlags(flags)
+	require.Error(t, err)
+	require.Nil(t, workspace)
+}
 
 type conditionalObject struct {
 	data []byte

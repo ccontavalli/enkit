@@ -18,6 +18,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/khttp"
 	"github.com/ccontavalli/enkit/lib/khttp/kclient"
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 )
 
 // ServeStore publishes upload/download URLs and serves blob content.
@@ -80,6 +81,7 @@ type serveOptions struct {
 	codec                 URLCodec
 	httpClient            *http.Client
 	httpClientOptions     kclient.Modifiers
+	requestOptions        krequest.Modifiers
 	statListDeleteBaseURL *url.URL
 	err                   error
 }
@@ -169,6 +171,14 @@ func WithHTTPClient(client *http.Client) ServeOption {
 func WithHTTPClientOptions(mods ...kclient.Modifier) ServeOption {
 	return func(o *serveOptions) {
 		o.httpClientOptions = append(o.httpClientOptions, mods...)
+	}
+}
+
+// WithRequestOptions configures every request issued by
+// NewServeClientWorkspace.
+func WithRequestOptions(mods ...krequest.Modifier) ServeOption {
+	return func(o *serveOptions) {
+		o.requestOptions = append(o.requestOptions, mods...)
 	}
 }
 

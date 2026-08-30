@@ -17,6 +17,7 @@ import (
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp"
 	"github.com/ccontavalli/enkit/lib/khttp/kclient"
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/token"
 )
@@ -58,6 +59,7 @@ type ServeClientFlags struct {
 	URLCodec              string
 	URLToken              *blob.TokenCodecFlags
 	Client                *kclient.Flags
+	Request               *krequest.Flags
 }
 
 // RemoteFlags groups remote provider configuration. Additional providers such
@@ -137,6 +139,7 @@ type ServeClientOptions struct {
 	URLToken              *blob.TokenCodecFlags
 	HTTPClient            *http.Client
 	HTTPClientOptions     kclient.Modifiers
+	RequestOptions        krequest.Modifiers
 }
 
 // EncryptionOptions configures self-served payload encryption.
@@ -219,6 +222,7 @@ func DefaultServeClientFlags() *ServeClientFlags {
 		URLCodec: URLCodecPlain,
 		URLToken: blob.DefaultTokenCodecFlags(),
 		Client:   kclient.DefaultFlags(),
+		Request:  krequest.DefaultFlags(),
 	}
 }
 
@@ -275,6 +279,10 @@ func (f *ServeClientFlags) Register(set kflags.FlagSet, prefix string) *ServeCli
 		f.Client = kclient.DefaultFlags()
 	}
 	f.Client.Register(set, prefix+"blob-serveclient-")
+	if f.Request == nil {
+		f.Request = krequest.DefaultFlags()
+	}
+	f.Request.Register(set, prefix+"blob-serveclient-")
 	return f
 }
 
@@ -321,6 +329,10 @@ func FromFlags(flags *Flags) Modifier {
 // FromServeClientFlags validates client flags and applies client modifiers.
 func FromServeClientFlags(flags *ServeClientFlags) ServeClientModifier {
 	return func(opts *ServeClientOptions) error {
+		request, err := krequest.FromFlags(flags.Request)
+		if err != nil {
+			return err
+		}
 		return ServeClientModifiers{
 			WithServeClientBaseURL(flags.BaseURL),
 			WithServeClientStatListDeleteBaseURL(flags.StatListDeleteBaseURL),
@@ -329,7 +341,17 @@ func FromServeClientFlags(flags *ServeClientFlags) ServeClientModifier {
 			WithServeClientURLCodecName(flags.URLCodec),
 			WithServeClientURLTokenFlags(flags.URLToken),
 			WithServeClientHTTPClientOptions(kclient.FromFlags(flags.Client)),
+			WithServeClientRequestOptions(request...),
 		}.Apply(opts)
+	}
+}
+
+// WithServeClientRequestOptions configures every request issued by the
+// served-endpoint client.
+func WithServeClientRequestOptions(mods ...krequest.Modifier) ServeClientModifier {
+	return func(opts *ServeClientOptions) error {
+		opts.RequestOptions = append(opts.RequestOptions, mods...)
+		return nil
 	}
 }
 
@@ -803,6 +825,7 @@ func NewServeClientWorkspace(rng srand.Rand, mods ...ServeClientModifier) (blob.
 	} else {
 		serveMods = append(serveMods, blob.WithHTTPClientOptions(opts.HTTPClientOptions...))
 	}
+	serveMods = append(serveMods, blob.WithRequestOptions(opts.RequestOptions...))
 	return blob.NewServeClientWorkspace(baseURL, serveMods...)
 }
 

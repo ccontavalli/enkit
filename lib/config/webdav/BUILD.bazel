@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//lib/config",
         "//lib/kflags",
+        "//lib/khttp/krequest",
         "//lib/logger",
         "//lib/multierror",
         "//lib/retry",
@@ -21,6 +22,8 @@ go_test(
     embed = [":webdav"],
     deps = [
         "//lib/config/marshal",
+        "//lib/kflags",
+        "//lib/khttp/krequest",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],

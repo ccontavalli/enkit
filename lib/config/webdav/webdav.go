@@ -19,6 +19,7 @@ import (
 
 	"github.com/ccontavalli/enkit/lib/config"
 	"github.com/ccontavalli/enkit/lib/kflags"
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/ccontavalli/enkit/lib/logger"
 	"github.com/ccontavalli/enkit/lib/multierror"
 	"github.com/ccontavalli/enkit/lib/retry"
@@ -268,21 +269,27 @@ type Endpoint struct {
 	Options DNSOptions
 	URL     *url.URL
 	Timeout time.Duration
+	Request krequest.Modifiers
 }
 
 // Flags configures a WebDAV loader workspace.
 type Flags struct {
 	URLs    []string
 	Timeout time.Duration
+	Request *krequest.Flags
 }
 
 func DefaultFlags() *Flags {
-	return &Flags{Timeout: 10 * time.Second}
+	return &Flags{Timeout: 10 * time.Second, Request: krequest.DefaultFlags()}
 }
 
 func (f *Flags) Register(set kflags.FlagSet, prefix string) *Flags {
 	set.StringArrayVar(&f.URLs, prefix+"config-store-webdav-url", f.URLs, "WebDAV config endpoint URL (repeatable)")
 	set.DurationVar(&f.Timeout, prefix+"config-store-webdav-timeout", f.Timeout, "WebDAV config request timeout")
+	if f.Request == nil {
+		f.Request = krequest.DefaultFlags()
+	}
+	f.Request.Register(set, prefix+"config-store-webdav-")
 	return f
 }
 
@@ -291,13 +298,17 @@ func NewFromFlags(flags *Flags, mods ...Modifier) (*Workspace, error) {
 	if flags == nil {
 		flags = DefaultFlags()
 	}
+	request, err := krequest.FromFlags(flags.Request)
+	if err != nil {
+		return nil, err
+	}
 	endpoints := make([]Endpoint, 0, len(flags.URLs))
 	for _, raw := range flags.URLs {
 		parsed, err := url.Parse(raw)
 		if err != nil {
 			return nil, fmt.Errorf("invalid WebDAV URL %q: %w", raw, err)
 		}
-		endpoints = append(endpoints, Endpoint{URL: parsed, Timeout: flags.Timeout})
+		endpoints = append(endpoints, Endpoint{URL: parsed, Timeout: flags.Timeout, Request: request})
 	}
 	return New(endpoints, mods...)
 }
@@ -423,7 +434,10 @@ func endpointRequest(endpoint Endpoint, method, relative string, body io.Reader,
 		return nil, err
 	}
 	if headers != nil {
-		req.Header = headers.Clone()
+		req.Header = headers
+	}
+	if err := endpoint.Request.Apply(req); err != nil {
+		return nil, err
 	}
 	timeout := endpoint.Timeout
 	if timeout == 0 {

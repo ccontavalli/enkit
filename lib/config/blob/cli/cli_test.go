@@ -551,7 +551,15 @@ func TestS3CommandsRoundTripThroughPresignedURLs(t *testing.T) {
 
 func TestServeClientCommandsRoundTripThroughHTTP(t *testing.T) {
 	publicMux := http.NewServeMux()
-	publicServer := httptest.NewServer(publicMux)
+	var publicRequests atomic.Int32
+	var invalidPublicRequests atomic.Int32
+	publicServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		publicRequests.Add(1)
+		if r.Header.Get("X-Blob-CLI") != "configured" || r.Header.Get("Cookie") != "session=cookie" {
+			invalidPublicRequests.Add(1)
+		}
+		publicMux.ServeHTTP(w, r)
+	}))
 	defer publicServer.Close()
 	privateMux := http.NewServeMux()
 	var privateAttempts atomic.Int32
@@ -581,6 +589,8 @@ func TestServeClientCommandsRoundTripThroughHTTP(t *testing.T) {
 		"--dst-blob-backend=serveclient",
 		"--dst-blob-serveclient-base-url=" + publicServer.URL,
 		"--dst-blob-serveclient-stat-list-delete-base-url=" + privateServer.URL,
+		"--dst-blob-serveclient-http-header=X-Blob-CLI: configured",
+		"--dst-blob-serveclient-http-cookie=session=cookie",
 		"--dst-app=app",
 		"--dst-namespace=objects",
 	}
@@ -591,6 +601,8 @@ func TestServeClientCommandsRoundTripThroughHTTP(t *testing.T) {
 		"--src-blob-serveclient-http-retry-at-most=2",
 		"--src-blob-serveclient-http-retry-wait=0s",
 		"--src-blob-serveclient-http-retry-fuzzy=0s",
+		"--src-blob-serveclient-http-header=X-Blob-CLI: configured",
+		"--src-blob-serveclient-http-cookie=session=cookie",
 		"--src-app=app",
 		"--src-namespace=objects",
 	}
@@ -600,6 +612,8 @@ func TestServeClientCommandsRoundTripThroughHTTP(t *testing.T) {
 	assert.Equal(t, payload, runBlobCommand(t, "", append([]string{"get", "remote", "--output=-"}, source...)...))
 	runBlobCommand(t, "", append([]string{"delete", "remote"}, source...)...)
 	assert.Empty(t, runBlobCommand(t, "", append([]string{"list"}, source...)...))
+	assert.GreaterOrEqual(t, publicRequests.Load(), int32(2))
+	assert.Zero(t, invalidPublicRequests.Load())
 }
 
 func TestCopyInputEscapingAndNULMappings(t *testing.T) {

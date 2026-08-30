@@ -15,9 +15,67 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestServeClientRequestOptionsApplyToManagementRequests(t *testing.T) {
+	type received struct {
+		method string
+		header string
+		cookie string
+		accept string
+	}
+	requests := make(chan received, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		requests <- received{
+			method: req.Method,
+			header: req.Header.Get("X-Configured"),
+			cookie: req.Header.Get("Cookie"),
+			accept: req.Header.Get("Accept"),
+		}
+		switch req.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = io.WriteString(w, "{\"end\":true}\n")
+		case http.MethodHead:
+			w.Header().Set("Content-Length", "0")
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(server.Close)
+	baseURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	client, err := NewServeClientWorkspace(
+		baseURL,
+		WithHTTPClient(server.Client()),
+		WithRequestOptions(
+			krequest.AddHeader("X-Configured", "value"),
+			krequest.WithCookie(&http.Cookie{Name: "session", Value: "cookie"}),
+		),
+	)
+	require.NoError(t, err)
+	store, err := client.Open("app")
+	require.NoError(t, err)
+
+	_, err = store.List()
+	require.NoError(t, err)
+	_, err = store.Stat(Key("item"))
+	require.NoError(t, err)
+	require.NoError(t, store.Delete(Key("item")))
+
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodDelete} {
+		request := <-requests
+		require.Equal(t, method, request.method)
+		require.Equal(t, "value", request.header)
+		require.Equal(t, "session=cookie", request.cookie)
+		if method == http.MethodGet {
+			require.Equal(t, "application/x-ndjson", request.accept)
+		}
+	}
+}
 
 func newServeClientTest(t *testing.T, workspace ObjectWorkspace, mods ...ServeOption) (*ServeWorkspace, *ServeClientWorkspace) {
 	t.Helper()

@@ -124,6 +124,8 @@ func TestDefaultFlagsAndRegister(t *testing.T) {
 	assert.Contains(t, set.durations, "app-blob-serveclient-http-response-header-timeout")
 	assert.Contains(t, set.durations, "app-blob-serveclient-http-retry-wait")
 	assert.Contains(t, set.ints, "app-blob-serveclient-http-retry-at-most")
+	assert.Contains(t, set.stringArrays, "app-blob-serveclient-http-header")
+	assert.Contains(t, set.stringArrays, "app-blob-serveclient-http-cookie")
 	assert.Contains(t, set.bools, "app-blob-serveclient-http-proxy-from-environment")
 	assert.Contains(t, set.byteFiles, "app-blob-serveclient-tls-root-ca")
 	assert.Contains(t, set.byteFiles, "app-blob-serveclient-tls-cert-data")
@@ -174,6 +176,31 @@ func TestServeClientStatListDeletePrefixFlags(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "/management/", opts.StatListDeletePrefix)
+}
+
+func TestServeClientRequestFlags(t *testing.T) {
+	flags := DefaultServeClientFlags()
+	flags.Request.Headers = []string{"X-Configured: value"}
+	flags.Request.Cookies = []string{"session=cookie"}
+	opts := defaultServeClientOptions()
+
+	err := FromServeClientFlags(flags)(&opts)
+	require.NoError(t, err)
+	req, err := http.NewRequest(http.MethodGet, "http://example.test", nil)
+	require.NoError(t, err)
+	require.NoError(t, opts.RequestOptions.Apply(req))
+	assert.Equal(t, "value", req.Header.Get("X-Configured"))
+	assert.Equal(t, "session=cookie", req.Header.Get("Cookie"))
+}
+
+func TestServeClientRejectsInvalidRequestFlags(t *testing.T) {
+	flags := DefaultServeClientFlags()
+	flags.Request.Headers = []string{"invalid"}
+	opts := defaultServeClientOptions()
+
+	err := FromServeClientFlags(flags)(&opts)
+	require.Error(t, err)
+	assert.Empty(t, opts.RequestOptions)
 }
 
 func TestNewSelfServeWorkspaceStatListDeleteRegistration(t *testing.T) {

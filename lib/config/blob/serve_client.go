@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/ccontavalli/enkit/lib/khttp/kclient"
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 )
 
 const maxServeClientErrorBody = 64 << 10
@@ -36,6 +37,7 @@ type ServeClientWorkspace struct {
 	statListDeletePrefix  string
 	codec                 URLCodec
 	httpClient            *http.Client
+	requestOptions        krequest.Modifiers
 }
 
 // ServeClientStore accesses one remotely served blob scope.
@@ -46,6 +48,7 @@ type ServeClientStore struct {
 	statListDeletePrefix  string
 	codec                 URLCodec
 	httpClient            *http.Client
+	requestOptions        krequest.Modifiers
 }
 
 // NewServeClientWorkspace creates a client for a remotely served blob workspace.
@@ -80,6 +83,7 @@ func NewServeClientWorkspace(baseURL *url.URL, mods ...ServeOption) (*ServeClien
 		statListDeletePrefix:  statListDeletePrefix,
 		codec:                 opts.codec,
 		httpClient:            client,
+		requestOptions:        opts.requestOptions,
 	}, nil
 }
 
@@ -105,6 +109,7 @@ func (w *ServeClientWorkspace) Open(name string, namespace ...string) (Store, er
 		statListDeletePrefix:  statListDeletePrefix,
 		codec:                 w.codec,
 		httpClient:            w.httpClient,
+		requestOptions:        w.requestOptions,
 	}, nil
 }
 
@@ -124,6 +129,9 @@ func (s *ServeClientStore) request(method string, target *url.URL, body io.Reade
 	}
 	if headers != nil {
 		req.Header = headers
+	}
+	if err := s.requestOptions.Apply(req); err != nil {
+		return nil, err
 	}
 	return s.httpClient.Do(req)
 }

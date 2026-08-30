@@ -18,6 +18,7 @@ import (
 	blobfactory "github.com/ccontavalli/enkit/lib/config/blob/factory"
 	"github.com/ccontavalli/enkit/lib/kflags"
 	"github.com/ccontavalli/enkit/lib/khttp/kclient"
+	"github.com/ccontavalli/enkit/lib/khttp/krequest"
 	"github.com/ccontavalli/enkit/lib/srand"
 )
 
@@ -93,6 +94,7 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 	case blobfactory.BackendS3, blobfactory.BackendServeClient:
 		var workspace blob.Workspace
 		operationClient := client
+		var requestOptions krequest.Modifiers
 		if f.Flags.Backend == blobfactory.BackendS3 {
 			workspace, err = blobfactory.NewRemoteWorkspace(
 				srand.Default,
@@ -101,6 +103,10 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 				blobfactory.WithRemoteKeyCodec(codec),
 			)
 		} else {
+			requestOptions, err = krequest.FromFlags(f.Flags.ServeClient.Request)
+			if err != nil {
+				return nil, err
+			}
 			operationClient, err = kclient.New(kclient.FromFlags(f.Flags.ServeClient.Client))
 			if err != nil {
 				return nil, err
@@ -122,6 +128,7 @@ func (f *StoreFlags) open(ctx context.Context, client *http.Client) (objectStore
 			store:     store,
 			workspace: workspace,
 			client:    operationClient,
+			request:   requestOptions,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown blob backend: %s", f.Flags.Backend)
@@ -290,6 +297,7 @@ type remoteObjectStore struct {
 	store     blob.Store
 	workspace blob.Workspace
 	client    *http.Client
+	request   krequest.Modifiers
 }
 
 func (s *remoteObjectStore) List(ctx context.Context, callback func(blob.Descriptor) error) error {
@@ -312,6 +320,9 @@ func (s *remoteObjectStore) OpenReader(ctx context.Context, desc blob.Descriptor
 		return nil, storedMetadata{}, err
 	}
 	req.Header.Set("Accept-Encoding", "identity")
+	if err := s.request.Apply(req); err != nil {
+		return nil, storedMetadata{}, err
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return nil, storedMetadata{}, err
@@ -387,6 +398,9 @@ func (s *remoteObjectStore) Put(
 	}
 	req.ContentLength = expectedSize
 	req.Header = uploadHeaders
+	if err := s.request.Apply(req); err != nil {
+		return 0, errors.Join(err, body.Close())
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return 0, err
