@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -254,13 +255,61 @@ func TestStatFromHeadUsesBackendChecksum(t *testing.T) {
 	assert.Equal(t, blob.Stat{Size: size, LastModified: modified, Checksum: checksum, ChecksumAlgorithm: "crc64nvme"}, stat)
 }
 
-func TestStatFromHeadRequiresChecksum(t *testing.T) {
-	_, err := statFromHead(&awss3.HeadObjectOutput{})
-	assert.EqualError(t, err, "object has no backend checksum metadata")
+func TestStatFromHeadAllowsMissingChecksum(t *testing.T) {
+	size := int64(42)
+	modified := time.Unix(123, 0)
+	stat, err := statFromHead(&awss3.HeadObjectOutput{
+		ContentLength: &size,
+		LastModified:  &modified,
+	})
+
+	assert.NoError(t, err)
+	assert.Equal(t, blob.Stat{Size: size, LastModified: modified}, stat)
 }
 
-func TestStatFromHeadRejectsClientProvidedChecksumKinds(t *testing.T) {
+func TestStatFromHeadIgnoresClientProvidedChecksumKinds(t *testing.T) {
 	checksum := "sha256value"
-	_, err := statFromHead(&awss3.HeadObjectOutput{ChecksumSHA256: &checksum})
-	assert.EqualError(t, err, "object has no backend checksum metadata")
+	size := int64(42)
+	stat, err := statFromHead(&awss3.HeadObjectOutput{
+		ChecksumSHA256: &checksum,
+		ContentLength:  &size,
+	})
+
+	assert.NoError(t, err)
+	assert.Equal(t, blob.Stat{Size: size}, stat)
+}
+
+func TestDeleteUsesAtomicExistenceCondition(t *testing.T) {
+	store := newListTestStore(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodDelete, r.Method)
+		assert.Equal(t, "*", r.Header.Get("If-Match"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	err := store.Delete(blob.Key("item"))
+
+	assert.NoError(t, err)
+}
+
+func TestDeleteMissingObjectReturnsNotExist(t *testing.T) {
+	store := newListTestStore(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>`)
+	}))
+
+	err := store.Delete(blob.Key("missing"))
+
+	assert.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestStatMissingObjectReturnsNotExist(t *testing.T) {
+	store := newListTestStore(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	_, err := store.Stat(blob.Key("missing"))
+
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

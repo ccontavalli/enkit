@@ -16,6 +16,10 @@ const (
 	headerFixedSize = 16
 )
 
+// ErrMetadataUnsupported indicates that an operation requiring a metadata
+// facility, such as ObjectReader.Metadata or Store.Stat, is not implemented by
+// the backend. Missing optional fields in an otherwise successful Stat do not
+// cause this error.
 var ErrMetadataUnsupported = errors.New("blob metadata unsupported")
 
 // Metadata describes blob attributes that affect download response headers.

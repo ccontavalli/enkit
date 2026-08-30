@@ -7,10 +7,12 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -286,9 +288,6 @@ func statFromHead(out *s3.HeadObjectOutput) (blob.Stat, error) {
 		stat.Checksum = *out.ChecksumCRC64NVME
 		stat.ChecksumAlgorithm = "crc64nvme"
 	}
-	if stat.Checksum == "" {
-		return blob.Stat{}, fmt.Errorf("object has no backend checksum metadata")
-	}
 	return stat, nil
 }
 
@@ -304,7 +303,7 @@ func (s *Store) Stat(desc blob.Descriptor) (blob.Stat, error) {
 		ChecksumMode: types.ChecksumModeEnabled,
 	})
 	if err != nil {
-		return blob.Stat{}, err
+		return blob.Stat{}, normalizeS3NotExist(err, false)
 	}
 	return statFromHead(head)
 }
@@ -404,9 +403,35 @@ func (s *Store) Delete(desc blob.Descriptor) error {
 		return err
 	}
 	_, err = s.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{
-		Bucket: aws.String(s.bucket),
-		Key:    aws.String(key),
+		Bucket:  aws.String(s.bucket),
+		Key:     aws.String(key),
+		IfMatch: aws.String("*"),
 	})
+	return normalizeS3NotExist(err, true)
+}
+
+func normalizeS3NotExist(err error, conditionalDelete bool) error {
+	if err == nil {
+		return nil
+	}
+	var responseError interface{ HTTPStatusCode() int }
+	if errors.As(err, &responseError) {
+		status := responseError.HTTPStatusCode()
+		if status == http.StatusNotFound || conditionalDelete && status == http.StatusPreconditionFailed {
+			return errors.Join(os.ErrNotExist, err)
+		}
+	}
+	var apiError interface{ ErrorCode() string }
+	if errors.As(err, &apiError) {
+		switch apiError.ErrorCode() {
+		case "NoSuchKey", "NotFound":
+			return errors.Join(os.ErrNotExist, err)
+		case "PreconditionFailed":
+			if conditionalDelete {
+				return errors.Join(os.ErrNotExist, err)
+			}
+		}
+	}
 	return err
 }
 

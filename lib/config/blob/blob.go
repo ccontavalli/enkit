@@ -220,11 +220,11 @@ type Store interface {
 
 	// Stat returns blob metadata without reading blob payload bytes.
 	//
-	// Checksum and ChecksumAlgorithm report the checksum metadata the backend
-	// computed and stored for the object. Stat must not depend on the client
-	// having provided a checksum and must not read blob payload bytes. Stores
-	// that cannot provide this metadata return ErrMetadataUnsupported; callers
-	// that require Stat must select a backend and layout that support it.
+	// Checksum and ChecksumAlgorithm report checksum metadata the backend
+	// computed and stored for the object. Both are empty when that metadata is
+	// unavailable. Stat must not depend on the client having provided a checksum
+	// and must not read blob payload bytes. Stores that cannot implement Stat at
+	// all return ErrMetadataUnsupported.
 	Stat(desc Descriptor) (Stat, error)
 
 	// DownloadURL returns a browser-compatible URL to download the blob
@@ -248,8 +248,9 @@ type Store interface {
 
 // Stat describes backend-observed blob metadata.
 //
-// Checksum and ChecksumAlgorithm always come from checksum metadata the backend
-// computed and stored for the object. Stat must not read blob payload bytes.
+// Checksum and ChecksumAlgorithm, when present, come from checksum metadata the
+// backend computed and stored for the object. Both are empty when unavailable.
+// Stat must not read blob payload bytes.
 type Stat struct {
 	Size              int64
 	LastModified      time.Time
